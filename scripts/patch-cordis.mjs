@@ -85,7 +85,13 @@ function installEntry(raw, hostPath) {
   const yamlPath = formatYamlValue(hostPath);
   const block = `- insert:\n    - id: ${MODE_ID}\n      name: ${yamlPath}\n`;
 
-  if (!raw || !raw.trim()) {
+  const nonComment = (raw || '')
+    .split(/\r?\n/)
+    .filter(l => !/^\s*#/.test(l))
+    .join('\n')
+    .trim();
+
+  if (!nonComment || nonComment === '[]') {
     return { changed: true, content: block, mode: 'created' };
   }
 
