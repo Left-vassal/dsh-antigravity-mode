@@ -11822,40 +11822,25 @@ body[data-ds-dark-theme] .ag-info-popover {
 }
 
 /* ============================================================================
-   Apple Liquid Glass v2: Real SVG Optical Refraction + Prismatic Chromatic Rim
-   + Viscous Jelly Spring Physics
+   Apple Liquid Glass v2.1: Restrained Inertial Spring Physics, Subtle Fresnel
+   Prismatic Rim & Unified Sidebar Hover/Active Geometry
    ============================================================================ */
 
-/* 1. True SVG Optical Refraction + RGB Chromatic Dispersion on Chromium/Electron */
-html.lg-optical-ready .composer-card {
-  backdrop-filter: url(#lg-refract-lens) blur(18px) saturate(210%) brightness(1.03);
-  -webkit-backdrop-filter: url(#lg-refract-lens) blur(18px) saturate(210%) brightness(1.03);
-}
-html.lg-optical-ready body[data-ds-dark-theme] .composer-card {
-  backdrop-filter: url(#lg-refract-lens) blur(22px) saturate(220%) brightness(1.08);
-  -webkit-backdrop-filter: url(#lg-refract-lens) blur(22px) saturate(220%) brightness(1.08);
-}
-
-html.lg-optical-ready .conv-header.is-lg-scrolled {
-  backdrop-filter: url(#lg-refract-lens) blur(18px) saturate(200%);
-  -webkit-backdrop-filter: url(#lg-refract-lens) blur(18px) saturate(200%);
+/* Fix: Unify sidebar hover vs active width & corner radius (remove border-inline clip mismatch) */
+.ws-row,
+.session-row {
+  border-inline: none !important;
+  margin-inline: var(--dsh-sidebar-paint-inset);
+  background-clip: border-box !important;
+  border-radius: var(--ag-r-sidebar-item) !important;
 }
 
-html.lg-optical-ready .header-pill-btn,
-html.lg-optical-ready .header-ws-chip,
-html.lg-optical-ready .chip-trigger,
-html.lg-optical-ready .pill-btn {
-  backdrop-filter: url(#lg-refract-pill) blur(12px) saturate(195%);
-  -webkit-backdrop-filter: url(#lg-refract-pill) blur(12px) saturate(195%);
-}
-
-/* 2. Prismatic Iridescent Specular Rim (Subtle Apple-style chromatic dispersion on glass edge) */
+/* Subtle cursor-reactive Fresnel rim on composer & pills (restrained, never garish) */
 .composer-card,
 .header-pill-btn,
 .header-ws-chip,
 .chip-trigger,
 .pill-btn,
-.sidebar-action-btn,
 #send {
   position: relative;
 }
@@ -11865,138 +11850,51 @@ html.lg-optical-ready .pill-btn {
   position: absolute;
   inset: 0;
   border-radius: inherit;
-  padding: 1.25px;
+  padding: 1px;
   pointer-events: none;
   z-index: 3;
   background: conic-gradient(
     from var(--lg-angle, 135deg) at 50% 50%,
-    rgba(255, 255, 255, 0.08) 0deg,
-    rgba(103, 232, 249, 0.42) 55deg,
-    rgba(129, 140, 248, 0.46) 110deg,
-    rgba(244, 114, 182, 0.34) 165deg,
-    rgba(253, 230, 138, 0.30) 210deg,
-    rgba(255, 255, 255, 0.14) 280deg,
-    rgba(255, 255, 255, 0.08) 360deg
+    rgba(255, 255, 255, 0.04) 0deg,
+    rgba(125, 211, 252, 0.24) 60deg,
+    rgba(165, 180, 252, 0.26) 120deg,
+    rgba(244, 114, 182, 0.16) 180deg,
+    rgba(255, 255, 255, 0.08) 260deg,
+    rgba(255, 255, 255, 0.04) 360deg
   );
   -webkit-mask: linear-gradient(#fff 0 0) content-box, linear-gradient(#fff 0 0);
   -webkit-mask-composite: xor;
   mask: linear-gradient(#fff 0 0) content-box, linear-gradient(#fff 0 0);
   mask-composite: exclude;
-  opacity: 0.34;
+  opacity: 0.28;
   transition: opacity 220ms ease;
 }
 
 body[data-ds-dark-theme] .composer-card::after {
-  opacity: 0.46;
+  opacity: 0.36;
 }
 
 .composer-card.is-lg-hover::after,
 .composer-card:focus-within::after {
-  opacity: 0.88;
+  opacity: 0.72;
 }
 
-.header-pill-btn::before,
-.header-ws-chip::before,
-.chip-trigger::before,
-.pill-btn::before {
-  content: "";
-  position: absolute;
-  inset: 0;
-  border-radius: inherit;
-  padding: 1px;
-  pointer-events: none;
-  background: conic-gradient(
-    from var(--lg-angle, 120deg) at 50% 50%,
-    rgba(255, 255, 255, 0.05) 0deg,
-    rgba(56, 189, 248, 0.55) 60deg,
-    rgba(168, 85, 247, 0.48) 130deg,
-    rgba(251, 191, 36, 0.36) 200deg,
-    rgba(255, 255, 255, 0.10) 290deg,
-    rgba(255, 255, 255, 0.05) 360deg
-  );
-  -webkit-mask: linear-gradient(#fff 0 0) content-box, linear-gradient(#fff 0 0);
-  -webkit-mask-composite: xor;
-  mask: linear-gradient(#fff 0 0) content-box, linear-gradient(#fff 0 0);
-  mask-composite: exclude;
-  opacity: 0;
-  transition: opacity 180ms ease;
-}
-
-.header-pill-btn.is-lg-hover::before,
-.header-ws-chip.is-lg-hover::before,
-.chip-trigger.is-lg-hover::before,
-.pill-btn.is-lg-hover::before {
-  opacity: 0.82;
-}
-
-/* 3. Apple Viscous Jelly / Gelatin Spring Button Physics */
+/* Critically-damped velocity-driven spring transform (no cartoon jelly wobble) */
 .header-pill-btn,
 .header-ws-chip,
 .chip-trigger,
-.context-trigger,
-.sidebar-action-btn,
 .pill-btn,
-#send,
-.icon-btn,
-.segmented-control button {
+#send {
   will-change: transform;
-  transition:
-    transform 240ms cubic-bezier(0.22, 1.35, 0.36, 1),
-    background-color 160ms ease,
-    border-color 160ms ease,
-    box-shadow 200ms ease;
-}
-
-.header-pill-btn.is-lg-hover,
-.header-ws-chip.is-lg-hover,
-.chip-trigger.is-lg-hover,
-.pill-btn.is-lg-hover,
-#send.is-lg-hover {
-  transform: translate3d(var(--lg-tx, 0px), var(--lg-ty, 0px), 0) scale(1.022);
-}
-
-/* Viscous liquid-gel horizontal squish when pressed */
-.header-pill-btn.is-lg-energized,
-.header-ws-chip.is-lg-energized,
-.chip-trigger.is-lg-energized,
-.context-trigger.is-lg-energized,
-.sidebar-action-btn.is-lg-energized,
-.pill-btn.is-lg-energized,
-#send.is-lg-energized,
-.icon-btn.is-lg-energized,
-.segmented-control button.is-lg-energized {
-  transform: translate3d(var(--lg-tx, 0px), calc(var(--lg-ty, 0px) + 0.5px), 0) scale(1.05, 0.905) !important;
-  transition: transform 95ms cubic-bezier(0.2, 0.9, 0.3, 1) !important;
-}
-
-/* Elastic gelatin spring overshoot on release */
-@keyframes lg-jelly-bounce {
-  0% {
-    transform: translate3d(var(--lg-tx, 0px), var(--lg-ty, 0px), 0) scale(1.05, 0.905);
-  }
-  32% {
-    transform: translate3d(var(--lg-tx, 0px), var(--lg-ty, 0px), 0) scale(0.952, 1.062);
-  }
-  58% {
-    transform: translate3d(var(--lg-tx, 0px), var(--lg-ty, 0px), 0) scale(1.024, 0.980);
-  }
-  78% {
-    transform: translate3d(var(--lg-tx, 0px), var(--lg-ty, 0px), 0) scale(0.993, 1.009);
-  }
-  100% {
-    transform: translate3d(var(--lg-tx, 0px), var(--lg-ty, 0px), 0) scale(1, 1);
-  }
-}
-
-.is-lg-bounce {
-  animation: lg-jelly-bounce 480ms cubic-bezier(0.22, 1, 0.36, 1) both !important;
+  transform: translate3d(var(--lg-tx, 0px), var(--lg-ty, 0px), 0) scale(var(--lg-scale, 1));
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .is-lg-bounce { animation: none !important; }
-  .header-pill-btn.is-lg-hover,
-  .header-ws-chip.is-lg-hover,
-  .chip-trigger.is-lg-hover,
-  .pill-btn.is-lg-hover,
-  #send.is-lg-hover { transform: none !important; }
+  .header-pill-btn,
+  .header-ws-chip,
+  .chip-trigger,
+  .pill-btn,
+  #send {
+    transform: none !important;
+  }
 }
