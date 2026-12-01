@@ -245,6 +245,7 @@ const filesToCheck = [
   'artifacts-runtime.mjs',
   'automations-runtime.mjs',
   'policy-runtime.mjs',
+  'workbench-fast-mcp.mjs',
   'speech/assets.mjs',
   'speech/wave.mjs',
   'speech/runtime.mjs',

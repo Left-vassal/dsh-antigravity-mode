@@ -400,8 +400,8 @@ body[data-ds-dark-theme] {
   --dsw-alias-button-ghost-active-border: var(--dsw-static-neutral-bluish-600);
   --dsw-alias-button-ghost-active-fill: var(--dsw-static-neutral-bluish-750);
   --dsw-alias-button-ghost-active-hover: var(--dsw-static-neutral-bluish-700);
-  --dsw-alias-button-info-fill: var(--dsw-static-deepseek-400);
-  --dsw-alias-button-info-hover: var(--dsw-static-deepseek-500);
+  --dsw-alias-button-info-fill: var(--dsw-static-deepseek-500);
+  --dsw-alias-button-info-hover: var(--dsw-static-deepseek-450);
   --dsw-alias-button-primary-dimmed: var(--dsw-static-neutral-bluish-750);
   --dsw-alias-button-primary-fill: var(--dsw-alias-brand-primary);
   --dsw-alias-button-primary-hover: var(--dsw-static-neutral-bluish-100);
@@ -664,4 +664,89 @@ body[data-ds-dark-theme] {
   0%, 100% { transform: scale(1) rotate(0deg); }
   45% { transform: scale(1.06) rotate(-4deg); }
   75% { transform: scale(0.98) rotate(2deg); }
+}
+
+/* ============================================================================
+   Apple macOS Tahoe / Liquid Glass Minimalist Design Tokens (Pure Light & Dark)
+   ============================================================================ */
+:root {
+  --ag-r-modal: 20px;
+  --ag-r-panel: 16px;
+  --ag-r-card: 12px;
+  --ag-r-row: 9px;
+  --ag-r-chip: 7px;
+
+  --ag-ease-spring: cubic-bezier(0.22, 1, 0.36, 1);
+  --ag-ease-press: cubic-bezier(0.32, 0.72, 0, 1);
+
+  /* Pure Apple Light Material */
+  --ag-glass-bg: rgba(255, 255, 255, 0.80);
+  --ag-glass-bg-strong: rgba(255, 255, 255, 0.90);
+  --ag-glass-blur: blur(26px) saturate(190%);
+  --ag-glass-border: rgba(0, 0, 0, 0.08);
+  --ag-glass-specular: inset 0 1px 0 rgba(255, 255, 255, 0.90);
+  --ag-glass-shadow: 0 20px 54px rgba(0, 0, 0, 0.11), 0 2px 10px rgba(0, 0, 0, 0.04);
+  --ag-surface-subtle: rgba(0, 0, 0, 0.035);
+  --ag-surface-hover: rgba(0, 0, 0, 0.055);
+  --ag-hairline: rgba(0, 0, 0, 0.075);
+}
+
+body[data-ds-dark-theme] {
+  /* Pure Apple Dark Material (#1C1C1E optical charcoal, never harsh #000) */
+  --ag-glass-bg: rgba(28, 28, 30, 0.78);
+  --ag-glass-bg-strong: rgba(34, 34, 36, 0.88);
+  --ag-glass-blur: blur(28px) saturate(180%);
+  --ag-glass-border: rgba(255, 255, 255, 0.10);
+  --ag-glass-specular: inset 0 1px 0 rgba(255, 255, 255, 0.13);
+  --ag-glass-shadow: 0 26px 68px rgba(0, 0, 0, 0.58), 0 2px 12px rgba(0, 0, 0, 0.34);
+  --ag-surface-subtle: rgba(255, 255, 255, 0.045);
+  --ag-surface-hover: rgba(255, 255, 255, 0.08);
+  --ag-hairline: rgba(255, 255, 255, 0.085);
+}
+
+/* ============================================================================
+   Apple Pure White & Pure OLED Black Core Surface Override (Strict 2-Theme)
+   ============================================================================ */
+body {
+  --dsw-alias-bg-base: #ffffff;
+  --dsw-alias-bg-page: #ffffff;
+  --dsw-specific-sidebar-fill: #f5f5f7;
+  --dsw-alias-bg-layer-1: #ffffff;
+  --dsw-alias-bg-layer-2: #f5f5f7;
+  --dsw-alias-bg-layer-3: #ececef;
+  --dsw-alias-card-fill: #ffffff;
+  --dsw-alias-card-fill-hover: #f5f5f7;
+  --dsw-alias-markdown-code-block: #f5f5f7;
+  --dsw-alias-label-primary: #1d1d1f;
+  --dsw-alias-label-secondary: #6e6e73;
+  --dsw-alias-label-tertiary: #86868b;
+  --dsw-alias-border-l1: rgba(0, 0, 0, 0.05);
+  --dsw-alias-border-l2: rgba(0, 0, 0, 0.08);
+  --dsw-alias-border-l3: rgba(0, 0, 0, 0.10);
+  --dsw-alias-interactive-bg-hover: rgba(0, 0, 0, 0.045);
+  --dsw-alias-interactive-bg-active: rgba(0, 0, 0, 0.075);
+}
+
+body[data-ds-dark-theme] {
+  --dsw-alias-bg-base: #000000;
+  --dsw-alias-bg-page: #000000;
+  --dsw-specific-sidebar-fill: #0a0a0c;
+  --dsw-alias-bg-layer-1: #0e0e10;
+  --dsw-alias-bg-layer-2: #151518;
+  --dsw-alias-bg-layer-3: #1d1d21;
+  --dsw-alias-card-fill: #111113;
+  --dsw-alias-card-fill-hover: #19191c;
+  --dsw-alias-markdown-code-block: #0b0b0d;
+  --dsw-alias-label-primary: #f5f5f7;
+  --dsw-alias-label-secondary: #a1a1a6;
+  --dsw-alias-label-tertiary: #6e6e73;
+  --dsw-alias-border-l1: rgba(255, 255, 255, 0.06);
+  --dsw-alias-border-l2: rgba(255, 255, 255, 0.095);
+  --dsw-alias-border-l3: rgba(255, 255, 255, 0.13);
+  --dsw-alias-interactive-bg-hover: rgba(255, 255, 255, 0.06);
+  --dsw-alias-interactive-bg-active: rgba(255, 255, 255, 0.11);
+  --ag-glass-bg: rgba(18, 18, 20, 0.80);
+  --ag-glass-bg-strong: rgba(20, 20, 22, 0.90);
+  --ag-glass-border: rgba(255, 255, 255, 0.11);
+  --ag-glass-specular: inset 0 1px 0 rgba(255, 255, 255, 0.14);
 }

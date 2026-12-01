@@ -348,10 +348,15 @@ export async function readWorkspaceFile(cwd, relPath) {
   const imageMime = IMAGE_MIMES.get(ext);
   if (imageMime && meta.size <= 4 * 1024 * 1024) {
     const buf = await readFile(target);
+    let svgText;
+    if (ext === 'svg' && meta.size <= 512000 && !buf.includes(0)) {
+      try { svgText = new TextDecoder('utf-8', { fatal: true }).decode(buf); } catch {}
+    }
     return {
       kind: 'image',
       mime: imageMime,
       dataUrl: `data:${imageMime};base64,${buf.toString('base64')}`,
+      ...(svgText !== undefined ? { content: svgText } : {}),
       size: meta.size,
       ext,
       path: rel,

@@ -97,7 +97,8 @@ export function icon(name, { size, weight = 'regular', className = '' } = {}) {
 
 let sparkSeq = 0;
 export function sparkIcon(size = 24, { animated = false, className = '' } = {}) {
-  const gradId = 'ag-spark-' + (++sparkSeq);
+  const uid = 'ag-spark-' + (++sparkSeq);
+  const clipId = uid + '-clip';
   const svg = document.createElementNS(SVG_NS, 'svg');
   svg.setAttribute('width', String(size));
   svg.setAttribute('height', String(size));
@@ -107,25 +108,70 @@ export function sparkIcon(size = 24, { animated = false, className = '' } = {}) 
   if (className) svg.setAttribute('class', className);
   if (animated) svg.style.animation = 'dsh-spark-twinkle 1.6s ease-in-out infinite';
 
+  const starD = 'M12 1.2C12.38 7.38 16.62 11.62 22.8 12C16.62 12.38 12.38 16.62 12 22.8C11.62 16.62 7.38 12.38 1.2 12C7.38 11.62 11.62 7.38 12 1.2Z';
   const defs = document.createElementNS(SVG_NS, 'defs');
-  const grad = document.createElementNS(SVG_NS, 'linearGradient');
-  grad.setAttribute('id', gradId);
-  grad.setAttribute('x1', '2');
-  grad.setAttribute('y1', '2');
-  grad.setAttribute('x2', '22');
-  grad.setAttribute('y2', '22');
-  grad.setAttribute('gradientUnits', 'userSpaceOnUse');
-  for (const [offset, color] of [['10%', '#4285F4'], ['42%', '#34A853'], ['68%', '#FBBC04'], ['92%', '#EA4335']]) {
-    const stop = document.createElementNS(SVG_NS, 'stop');
-    stop.setAttribute('offset', offset);
-    stop.setAttribute('stop-color', color);
-    grad.append(stop);
-  }
-  defs.append(grad);
-  const path = document.createElementNS(SVG_NS, 'path');
-  path.setAttribute('d', 'M12 1.5C12.35 7.45 16.55 11.65 22.5 12C16.55 12.35 12.35 16.55 12 22.5C11.65 16.55 7.45 12.35 1.5 12C7.45 11.65 11.65 7.45 12 1.5Z');
-  path.setAttribute('fill', `url(#${gradId})`);
-  svg.append(defs, path);
+
+  const clip = document.createElementNS(SVG_NS, 'clipPath');
+  clip.setAttribute('id', clipId);
+  const clipPathEl = document.createElementNS(SVG_NS, 'path');
+  clipPathEl.setAttribute('d', starD);
+  clip.append(clipPathEl);
+  defs.append(clip);
+
+  // Official Google Gemini 4-color optical radial blend:
+  // Core Gemini Blue (#3186FF) + Green (#00B95C) + Yellow (#FBBC04) + Red (#FC413D)
+  const addRadial = (id, cx, cy, r, stops) => {
+    const g = document.createElementNS(SVG_NS, 'radialGradient');
+    g.setAttribute('id', id);
+    g.setAttribute('cx', String(cx));
+    g.setAttribute('cy', String(cy));
+    g.setAttribute('r', String(r));
+    g.setAttribute('gradientUnits', 'userSpaceOnUse');
+    for (const [offset, color, opacity] of stops) {
+      const s = document.createElementNS(SVG_NS, 'stop');
+      s.setAttribute('offset', offset);
+      s.setAttribute('stop-color', color);
+      if (opacity !== undefined) s.setAttribute('stop-opacity', String(opacity));
+      g.append(s);
+    }
+    defs.append(g);
+  };
+
+  addRadial(uid + '-red', 5.2, 19.6, 13.5, [
+    ['0%', '#FC413D', 1],
+    ['52%', '#FC413D', 0.85],
+    ['100%', '#FC413D', 0]
+  ]);
+  addRadial(uid + '-yellow', 2.4, 11.2, 12.8, [
+    ['0%', '#FBBC04', 1],
+    ['48%', '#FBBC04', 0.9],
+    ['100%', '#FBBC04', 0]
+  ]);
+  addRadial(uid + '-green', 12.4, 2.2, 11.8, [
+    ['0%', '#00B95C', 1],
+    ['48%', '#00B95C', 0.85],
+    ['100%', '#00B95C', 0]
+  ]);
+
+  const group = document.createElementNS(SVG_NS, 'g');
+  group.setAttribute('clip-path', `url(#${clipId})`);
+  const mkRect = (fill) => {
+    const r = document.createElementNS(SVG_NS, 'rect');
+    r.setAttribute('x', '0');
+    r.setAttribute('y', '0');
+    r.setAttribute('width', '24');
+    r.setAttribute('height', '24');
+    r.setAttribute('fill', fill);
+    return r;
+  };
+  group.append(
+    mkRect('#3186FF'),
+    mkRect(`url(#${uid}-red)`),
+    mkRect(`url(#${uid}-yellow)`),
+    mkRect(`url(#${uid}-green)`)
+  );
+
+  svg.append(defs, group);
   return svg;
 }
 

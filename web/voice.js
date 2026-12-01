@@ -767,19 +767,108 @@ export function createVoiceController({
     return String(data.text || '').trim();
   }
 
-  // --- Live typewriter rendering into #input ---
+  // --- Live typewriter rendering into #input (edit-preserving) ---
   let live = null;
   const padFor = (before, text, after) => ({
     l: before && /[A-Za-z0-9]$/.test(before) && /^[A-Za-z0-9]/.test(text) ? ' ' : '',
     r: after && /[A-Za-z0-9]$/.test(text) && /^[A-Za-z0-9]/.test(after) ? ' ' : ''
   });
 
+  function extractAsrSuffix(frozen, full) {
+    if (!full) return '';
+    if (!frozen) return full;
+    if (full.startsWith(frozen)) return full.slice(frozen.length);
+    const cleanFrozen = frozen.replace(/[\s，。！？、,.!?；;：:]+$/, '');
+    if (cleanFrozen.length >= 2) {
+      const fLen = cleanFrozen.length;
+      for (const back of [0, 1, 2]) {
+        for (const len of [4, 3, 2]) {
+          const start = fLen - back - len;
+          if (start < 0) continue;
+          const anchor = cleanFrozen.slice(start, start + len);
+          const searchFrom = Math.max(0, start - 8);
+          const searchTo = Math.min(full.length, fLen + 10);
+          const idx = full.indexOf(anchor, searchFrom);
+          if (idx >= 0 && idx + len <= searchTo) {
+            const alignedEnd = Math.min(full.length, idx + len + back);
+            return full.slice(alignedEnd);
+          }
+        }
+      }
+    }
+    return full.length > frozen.length ? full.slice(frozen.length) : '';
+  }
+
+  function liveDetachListeners() {
+    if (!live?.field) return;
+    if (live.onCompStart) live.field.removeEventListener('compositionstart', live.onCompStart);
+    if (live.onCompEnd) live.field.removeEventListener('compositionend', live.onCompEnd);
+  }
+
+  function liveDispose() {
+    if (!live) return;
+    clearInterval(live.timer);
+    liveDetachListeners();
+    live = null;
+  }
+
   function liveBegin() {
     const field = document.getElementById('input');
     if (!field) return;
+    if (live) liveDispose();
     const start = typeof field.selectionStart === 'number' ? field.selectionStart : field.value.length;
     const end = typeof field.selectionEnd === 'number' ? field.selectionEnd : start;
-    live = { field, before: field.value.slice(0, start), after: field.value.slice(end), shown: '', target: '', timer: 0 };
+    const before = field.value.slice(0, start);
+    const after = field.value.slice(end);
+    const state = {
+      field,
+      before,
+      after,
+      frozenAsr: '',
+      fullShown: '',
+      shown: '',
+      target: '',
+      lastRendered: field.value,
+      userEdited: false,
+      composing: false,
+      timer: 0,
+      onCompStart: null,
+      onCompEnd: null
+    };
+    state.onCompStart = () => { state.composing = true; };
+    state.onCompEnd = () => {
+      state.composing = false;
+      syncUserEditIfNeeded();
+    };
+    field.addEventListener('compositionstart', state.onCompStart);
+    field.addEventListener('compositionend', state.onCompEnd);
+    live = state;
+  }
+
+  function syncUserEditIfNeeded() {
+    if (!live || live.composing) return false;
+    if (recordingOrigin && !isCurrentTarget(recordingOrigin)) return false;
+    const curVal = live.field.value;
+    if (curVal === live.lastRendered) return false;
+    // User manually edited #input while voice dictation is active:
+    // Lock everything they edited as the new prefix (keeping live.after if intact)
+    // and freeze the ASR text that has already been rendered so future speech only appends.
+    live.userEdited = true;
+    if (live.after && curVal.endsWith(live.after)) {
+      live.before = curVal.slice(0, curVal.length - live.after.length);
+    } else {
+      live.before = curVal;
+      live.after = '';
+    }
+    live.frozenAsr = live.fullShown || live.frozenAsr;
+    live.shown = '';
+    live.target = '';
+    live.lastRendered = curVal;
+    if (live.timer) {
+      clearInterval(live.timer);
+      live.timer = 0;
+    }
+    return true;
   }
 
   function composeAround(before, text, after) {
@@ -788,18 +877,31 @@ export function createVoiceController({
   }
 
   function liveRender(text) {
-    if (!live) return;
+    if (!live || live.composing) return;
     if (recordingOrigin && !isCurrentTarget(recordingOrigin)) return;
     const { field, before, after } = live;
+    const isFocused = document.activeElement === field;
+    const prevSelStart = typeof field.selectionStart === 'number' ? field.selectionStart : field.value.length;
+    const prevSelEnd = typeof field.selectionEnd === 'number' ? field.selectionEnd : prevSelStart;
+    const prevInsertEnd = field.value.length - after.length;
+    const userEditingEarlier = isFocused && (prevSelStart < prevInsertEnd || prevSelEnd < prevInsertEnd);
+
     const p = text ? padFor(before, text, after) : { l: '', r: '' };
-    field.value = before + p.l + text + p.r + after;
-    const caret = (before + p.l + text).length;
-    try { field.setSelectionRange(caret, caret); } catch {}
+    const nextVal = before + p.l + text + p.r + after;
+    field.value = nextVal;
+    live.lastRendered = nextVal;
+    if (userEditingEarlier) {
+      try { field.setSelectionRange(prevSelStart, prevSelEnd); } catch {}
+    } else {
+      const caret = (before + p.l + text).length;
+      try { field.setSelectionRange(caret, caret); } catch {}
+    }
     onInputChanged?.();
   }
 
   function liveTick() {
-    if (!live) return;
+    if (!live || live.composing) return;
+    if (syncUserEditIfNeeded()) return;
     const { shown, target } = live;
     if (shown === target) { clearInterval(live.timer); live.timer = 0; return; }
     let common = 0;
@@ -811,21 +913,27 @@ export function createVoiceController({
       const step = remain > 24 ? 3 : remain > 10 ? 2 : 1;
       live.shown = target.slice(0, shown.length + step);
     }
+    live.fullShown = live.frozenAsr + live.shown;
     liveRender(live.shown);
   }
 
-  function liveSetTarget(text) {
+  function liveSetTarget(fullAsrText) {
     if (!live) return;
-    live.target = text;
+    syncUserEditIfNeeded();
+    const nextSuffix = live.userEdited ? extractAsrSuffix(live.frozenAsr, fullAsrText) : fullAsrText;
+    live.target = nextSuffix;
     if (!live.timer) live.timer = setInterval(liveTick, 32);
   }
 
   function liveCommit(text) {
     if (!live) return null;
     clearInterval(live.timer);
+    syncUserEditIfNeeded();
     const { field, before, after } = live;
     live.shown = live.target = text;
+    live.fullShown = live.frozenAsr + text;
     liveRender(text);
+    liveDetachListeners();
     live = null;
     return { field, before, after, text };
   }
@@ -833,7 +941,9 @@ export function createVoiceController({
   function liveAbort() {
     if (!live) return;
     clearInterval(live.timer);
+    syncUserEditIfNeeded();
     liveRender('');
+    liveDetachListeners();
     live = null;
   }
 
@@ -905,13 +1015,16 @@ export function createVoiceController({
     if (uiState !== 'recording') return;
     const origin = recordingOrigin || currentTarget();
     const originKey = targetKey(origin);
+    if (live && isCurrentTarget(origin)) syncUserEditIfNeeded();
     recordingOrigin = null;
     const field = document.getElementById('input');
     const liveSnap = live
-      ? { before: live.before, after: live.after }
+      ? { before: live.before, after: live.after, frozenAsr: live.frozenAsr, userEdited: live.userEdited }
       : {
           before: field ? field.value.slice(0, typeof field.selectionStart === 'number' ? field.selectionStart : field.value.length) : '',
-          after: field ? field.value.slice(typeof field.selectionEnd === 'number' ? field.selectionEnd : field.value.length) : ''
+          after: field ? field.value.slice(typeof field.selectionEnd === 'number' ? field.selectionEnd : field.value.length) : '',
+          frozenAsr: '',
+          userEdited: false
         };
 
     uiState = 'transcribing';
@@ -934,7 +1047,7 @@ export function createVoiceController({
       }
     } catch (err) {
       if (isCurrentTarget(origin)) liveAbort();
-      else if (live) { clearInterval(live.timer); live = null; }
+      else liveDispose();
       uiState = 'idle';
       renderCaptureBar();
       updateTriggerButton();
@@ -955,43 +1068,52 @@ export function createVoiceController({
       if (!text) {
         if (originKey) pendingJobs.delete(originKey);
         if (isCurrentTarget(origin)) liveAbort();
-        else if (live) { clearInterval(live.timer); live = null; }
+        else liveDispose();
         renderCaptureBar();
         updateTriggerButton();
         onToast('未检测到有效语音内容', 'info');
         return;
       }
 
-      const rawFullText = composeAround(liveSnap.before, text, liveSnap.after);
+      if (live && isCurrentTarget(origin)) {
+        syncUserEditIfNeeded();
+        liveSnap.before = live.before;
+        liveSnap.after = live.after;
+        liveSnap.frozenAsr = live.frozenAsr;
+        liveSnap.userEdited = live.userEdited;
+      }
+
+      const effectiveSpeech = liveSnap.userEdited ? extractAsrSuffix(liveSnap.frozenAsr, text) : text;
+      const rawFullText = composeAround(liveSnap.before, effectiveSpeech, liveSnap.after);
       let committed = null;
       if (isCurrentTarget(origin)) {
         if (!live) liveBegin();
-        committed = liveCommit(text);
+        committed = liveCommit(effectiveSpeech);
       } else {
-        if (live) { clearInterval(live.timer); live = null; }
+        liveDispose();
         if (!send && origin.chatId) {
           onUpdateDraft?.(origin.chatId, null, rawFullText);
         }
       }
 
-      const useAi = getPrefs?.()?.voiceAiRefine !== false && text.length >= 2;
+      const useAi = getPrefs?.()?.voiceAiRefine !== false && effectiveSpeech.length >= 2;
 
       if (send) {
-        let finalSpeech = text;
+        let finalSpeech = effectiveSpeech;
         if (useAi) {
           if (originKey) pendingJobs.set(originKey, 'AI 正在根据上下文校正错字…');
           renderCaptureBar();
-          finalSpeech = await refineText(text, origin.chatId);
+          finalSpeech = await refineText(effectiveSpeech, origin.chatId);
         }
 
         let finalFullText = composeAround(liveSnap.before, finalSpeech, liveSnap.after).trim();
         if (isCurrentTarget(origin)) {
-          if (committed) {
+          if (committed && finalSpeech !== effectiveSpeech) {
             replaceCommitted(committed, finalSpeech);
-          } else if (field && finalSpeech !== text) {
-            const idx = field.value.lastIndexOf(text);
+          } else if (field && effectiveSpeech && finalSpeech !== effectiveSpeech) {
+            const idx = field.value.lastIndexOf(effectiveSpeech);
             if (idx >= 0) {
-              field.value = field.value.slice(0, idx) + finalSpeech + field.value.slice(idx + text.length);
+              field.value = field.value.slice(0, idx) + finalSpeech + field.value.slice(idx + effectiveSpeech.length);
               onInputChanged?.();
             }
           }
@@ -1014,19 +1136,19 @@ export function createVoiceController({
       renderCaptureBar();
       updateTriggerButton();
       if (useAi) {
-        void refineText(text, origin.chatId).then(refined => {
-          if (!refined || refined === text) return;
+        void refineText(effectiveSpeech, origin.chatId).then(refined => {
+          if (!refined || refined === effectiveSpeech) return;
           if (isCurrentTarget(origin)) {
             if (replaceCommitted(committed, refined)) onToast('AI 已根据上下文校正识别结果', 'success');
           } else if (origin.chatId) {
-            onUpdateDraft?.(origin.chatId, text, refined, composeAround(liveSnap.before, refined, liveSnap.after));
+            onUpdateDraft?.(origin.chatId, effectiveSpeech, refined, composeAround(liveSnap.before, refined, liveSnap.after));
           }
         });
       }
     } catch (err) {
       if (originKey) pendingJobs.delete(originKey);
       if (isCurrentTarget(origin)) liveAbort();
-      else if (live) { clearInterval(live.timer); live = null; }
+      else liveDispose();
       renderCaptureBar();
       updateTriggerButton();
       if (onError) onError(err, { layer: 'speech', code: err?.code || 'AG_SPEECH_ERROR' });
@@ -1040,7 +1162,7 @@ export function createVoiceController({
     const origin = recordingOrigin;
     recordingOrigin = null;
     if (!origin || isCurrentTarget(origin)) liveAbort();
-    else if (live) { clearInterval(live.timer); live = null; }
+    else liveDispose();
     uiState = 'idle';
     hostLiveLevel = 0;
     renderCaptureBar();

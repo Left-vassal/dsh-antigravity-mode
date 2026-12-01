@@ -5,9 +5,9 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Antigravity · AI 工作台</title>
   <link rel="icon" href="data:,">
-  <link rel="stylesheet" href="/tokens.css">
-  <link rel="stylesheet" href="/ui.css?v=ag7">
-  <script type="module" src="/ui.js?v=ag8"></script>
+  <link rel="stylesheet" href="/tokens.css?v=ag19">
+  <link rel="stylesheet" href="/ui.css?v=ag21">
+  <script type="module" src="/ui.js?v=ag20"></script>
 </head>
 <body>
   <div id="app-frame" class="app-frame">
@@ -38,6 +38,13 @@
           <span class="action-lead" id="new-chat-icon"></span>
           <span class="action-text">新对话</span>
           <kbd class="shortcut-kbd">⌘N</kbd>
+        </button>
+        <button type="button" id="sidebar-search-btn" class="sidebar-action-btn is-search-trigger" title="全局检索所有对话与交流内容 (⌘K)">
+          <span class="action-lead" aria-hidden="true">
+            <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.55" stroke-linecap="round" stroke-linejoin="round"><circle cx="7.2" cy="7.2" r="4.8"/><path d="M10.9 10.9L14.2 14.2"/></svg>
+          </span>
+          <span class="action-text">搜索对话</span>
+          <kbd class="shortcut-kbd">⌘K</kbd>
         </button>
       </div>
 
@@ -159,6 +166,8 @@
 
         <button type="button" id="scroll-bottom-btn" class="scroll-bottom-btn" hidden title="回到底部" aria-label="回到底部"></button>
       </section>
+
+      <aside id="turn-nav" class="turn-nav" hidden aria-label="对话进度导航"></aside>
 
       <div class="compose-area">
         <div id="todo-dock" class="todo-dock" hidden></div>
@@ -286,6 +295,10 @@
       <header class="modal-head">
         <div class="modal-head-title">
           <h2 id="settings-title">设置与工作台</h2>
+          <span id="settings-version-wrap" class="settings-version-wrap" tabindex="0" aria-label="当前版本与更新说明">
+            <span id="settings-version-pill" class="settings-version-pill">v1.1.0</span>
+            <div id="settings-version-popover" class="settings-version-popover" role="tooltip"></div>
+          </span>
           <span id="settings-saved-badge" class="settings-saved-badge" aria-live="polite"></span>
         </div>
         <button type="button" id="close-settings" class="icon-btn" aria-label="关闭设置"></button>
@@ -411,6 +424,45 @@
         <img id="lightbox-img" alt="">
         <button type="button" id="lightbox-next" class="lightbox-nav-btn is-next" aria-label="下一张" hidden></button>
       </div>
+    </div>
+  </dialog>
+
+  <dialog id="global-search-dialog" class="gsearch-dialog" aria-label="全局对话检索">
+    <div class="gsearch-shell">
+      <div class="gsearch-head">
+        <span class="gsearch-ico" aria-hidden="true">
+          <svg viewBox="0 0 18 18" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><circle cx="8" cy="8" r="5.5"/><path d="M12.2 12.2L16 16"/></svg>
+        </span>
+        <input id="gsearch-input" class="gsearch-input" type="search" placeholder="搜索所有对话标题、交流内容与项目…（支持 from:me / is:archived）" autocomplete="off" spellcheck="false">
+        <button type="button" id="gsearch-clear" class="gsearch-clear" hidden aria-label="清空搜索">清空</button>
+        <kbd class="gsearch-kbd">ESC</kbd>
+      </div>
+      <div class="gsearch-filters" id="gsearch-filters">
+        <div class="gsearch-filter-group" data-fgroup="status">
+          <button type="button" class="gsearch-chip" data-fval="all" aria-pressed="true">全部状态</button>
+          <button type="button" class="gsearch-chip" data-fval="active" aria-pressed="false">仅活跃</button>
+          <button type="button" class="gsearch-chip" data-fval="archived" aria-pressed="false">仅归档</button>
+        </div>
+        <span class="gsearch-fsep"></span>
+        <div class="gsearch-filter-group" data-fgroup="role">
+          <button type="button" class="gsearch-chip" data-fval="all" aria-pressed="true">全部发言</button>
+          <button type="button" class="gsearch-chip" data-fval="user" aria-pressed="false">我的提问</button>
+          <button type="button" class="gsearch-chip" data-fval="assistant" aria-pressed="false">AI 回复</button>
+        </div>
+        <span class="gsearch-fsep"></span>
+        <div class="gsearch-filter-group" data-fgroup="timeRange">
+          <button type="button" class="gsearch-chip" data-fval="all" aria-pressed="true">不限时间</button>
+          <button type="button" class="gsearch-chip" data-fval="7d" aria-pressed="false">近 7 天</button>
+          <button type="button" class="gsearch-chip" data-fval="30d" aria-pressed="false">近 30 天</button>
+        </div>
+        <span class="gsearch-fsep"></span>
+        <button type="button" id="gsearch-scope-btn" class="gsearch-chip" aria-pressed="false" title="仅在当前所在项目（含子文件夹）内搜索">仅当前项目</button>
+      </div>
+      <div class="gsearch-results" id="gsearch-results" role="listbox"></div>
+      <footer class="gsearch-foot">
+        <span id="gsearch-stats" class="gsearch-stats">输入关键词检索全部对话与交流记录</span>
+        <span class="gsearch-hints"><kbd>↑</kbd><kbd>↓</kbd> 选择 · <kbd>Enter</kbd> 直达消息 · <kbd>Esc</kbd> 关闭</span>
+      </footer>
     </div>
   </dialog>
 

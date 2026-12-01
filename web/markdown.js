@@ -396,10 +396,392 @@ function renderSequenceSvg(code) {
   return { svg, kindLabel: 'Mermaid 时序图' };
 }
 
+const PIE_PALETTE = ['#5b8cff', '#22c55e', '#f59e0b', '#ec4899', '#a855f7', '#06b6d4', '#f97316', '#84cc16', '#14b8a6', '#e11d48'];
+
+function renderPieSvg(code) {
+  const lines = code.split('\n').map(l => l.trim()).filter(l => l && !l.startsWith('%%'));
+  if (!/^pie\b/i.test(lines[0] || '')) return null;
+  let titleText = '';
+  const showData = /\bshowData\b/i.test(lines[0]);
+  const slices = [];
+  for (let i = 1; i < lines.length; i++) {
+    const ln = lines[i];
+    const tm = ln.match(/^title\s+(.+)$/i);
+    if (tm) { titleText = tm[1].trim(); continue; }
+    const sm = ln.match(/^["'](.+?)["']\s*:\s*([+-]?\d+(?:\.\d+)?)/);
+    if (sm) {
+      const val = Number(sm[2]);
+      if (Number.isFinite(val) && val > 0) slices.push({ label: sm[1].trim(), value: val });
+    }
+  }
+  if (!slices.length) return null;
+  const total = slices.reduce((s, x) => s + x.value, 0);
+  if (total <= 0) return null;
+
+  const r = 74;
+  const cx = 108;
+  const titleOffset = titleText ? 26 : 6;
+  const cy = titleOffset + r + 18;
+  const legendX = cx + r + 34;
+  const legendRowH = 22;
+  const legendStartY = titleOffset + 22;
+  const totalW = Math.max(400, legendX + 210);
+  const totalH = Math.max(cy + r + 24, legendStartY + slices.length * legendRowH + 18);
+
+  const svg = svgEl('svg', { class: 'mm-svg mm-pie-svg', viewBox: `0 0 ${totalW} ${totalH}`, width: totalW, height: totalH });
+  if (titleText) {
+    svg.append(svgEl('text', { x: totalW / 2, y: 20, 'text-anchor': 'middle', class: 'mm-pie-title' }, titleText.slice(0, 48)));
+  }
+
+  let angle = -Math.PI / 2;
+  slices.forEach((sl, idx) => {
+    const frac = sl.value / total;
+    const sweep = frac * Math.PI * 2;
+    const color = PIE_PALETTE[idx % PIE_PALETTE.length];
+    if (slices.length === 1 || frac >= 0.9999) {
+      svg.append(svgEl('circle', { cx, cy, r, fill: color, class: 'mm-pie-slice' }));
+    } else {
+      const x1 = cx + r * Math.cos(angle);
+      const y1 = cy + r * Math.sin(angle);
+      const x2 = cx + r * Math.cos(angle + sweep);
+      const y2 = cy + r * Math.sin(angle + sweep);
+      const largeArc = sweep > Math.PI ? 1 : 0;
+      const d = `M ${cx} ${cy} L ${x1.toFixed(2)} ${y1.toFixed(2)} A ${r} ${r} 0 ${largeArc} 1 ${x2.toFixed(2)} ${y2.toFixed(2)} Z`;
+      svg.append(svgEl('path', { d, fill: color, class: 'mm-pie-slice' }));
+    }
+    if (frac >= 0.06) {
+      const mid = angle + sweep / 2;
+      const lx = cx + r * 0.62 * Math.cos(mid);
+      const ly = cy + r * 0.62 * Math.sin(mid) + 4;
+      svg.append(svgEl('text', { x: lx.toFixed(1), y: ly.toFixed(1), 'text-anchor': 'middle', class: 'mm-pie-pct' }, `${Math.round(frac * 100)}%`));
+    }
+    angle += sweep;
+
+    const ly = legendStartY + idx * legendRowH;
+    svg.append(svgEl('rect', { x: legendX, y: ly - 10, width: 11, height: 11, rx: 3, fill: color }));
+    const pctText = `${(frac * 100).toFixed(1).replace(/\.0$/, '')}%`;
+    const legendLabel = showData
+      ? `${sl.label.slice(0, 18)} (${sl.value} · ${pctText})`
+      : `${sl.label.slice(0, 20)} (${pctText})`;
+    svg.append(svgEl('text', { x: legendX + 18, y: ly, class: 'mm-pie-legend' }, legendLabel));
+  });
+
+  return { svg, kindLabel: 'Mermaid 饼图' };
+}
+
+function renderStateSvg(code) {
+  const lines = code.split('\n').map(l => l.trim()).filter(l => l && !l.startsWith('%%'));
+  if (!/^stateDiagram(?:-v2)?\b/i.test(lines[0] || '')) return null;
+  let isHoriz = false;
+  const nodes = new Map();
+  const edges = [];
+  let startCount = 0;
+  let endCount = 0;
+
+  const ensureState = (rawId, labelOpt, shapeOpt) => {
+    const id = String(rawId || '').trim();
+    if (!id) return null;
+    if (!nodes.has(id)) {
+      nodes.set(id, { id, label: labelOpt || id, shape: shapeOpt || 'round' });
+    } else if (labelOpt && nodes.get(id).label === id) {
+      nodes.get(id).label = labelOpt;
+    }
+    return nodes.get(id);
+  };
+
+  for (let i = 1; i < lines.length; i++) {
+    const ln = lines[i];
+    if (/^direction\s+(LR|RL)\b/i.test(ln)) { isHoriz = true; continue; }
+    if (/^direction\s+(TD|TB|BT)\b/i.test(ln)) { isHoriz = false; continue; }
+    if (/^(note|end\s+note|classDef|class|style)\b/i.test(ln)) continue;
+
+    const aliasM = ln.match(/^state\s+["'](.+?)["']\s+as\s+([A-Za-z0-9_.-]+)$/i);
+    if (aliasM) { ensureState(aliasM[2], aliasM[1], 'round'); continue; }
+
+    const transM = ln.match(/^(\[\*\]|[A-Za-z0-9_.\u4e00-\u9fa5-]+)\s*-->\s*(\[\*\]|[A-Za-z0-9_.\u4e00-\u9fa5-]+)(?:\s*:\s*(.+))?$/);
+    if (transM) {
+      let fromId = transM[1];
+      let toId = transM[2];
+      const label = (transM[3] || '').trim();
+      if (fromId === '[*]') {
+        fromId = `__start_${++startCount}`;
+        ensureState(fromId, '', 'state-start');
+      } else {
+        ensureState(fromId, fromId, 'round');
+      }
+      if (toId === '[*]') {
+        toId = `__end_${++endCount}`;
+        ensureState(toId, '', 'state-end');
+      } else {
+        ensureState(toId, toId, 'round');
+      }
+      edges.push({ from: fromId, to: toId, label });
+      continue;
+    }
+
+    const descM = ln.match(/^([A-Za-z0-9_.-]+)\s*:\s*(.+)$/);
+    if (descM) {
+      const existing = ensureState(descM[1], descM[1], 'round');
+      if (existing && existing.label === existing.id) {
+        existing.label = `${descM[1]}\n${descM[2].trim()}`;
+      }
+    }
+  }
+  if (!nodes.size || !edges.length) return null;
+
+  // Layered layout (BFS from zero-indegree states)
+  const indeg = new Map();
+  const adj = new Map();
+  for (const id of nodes.keys()) { indeg.set(id, 0); adj.set(id, []); }
+  for (const e of edges) {
+    if (e.from !== e.to) {
+      adj.get(e.from)?.push(e.to);
+      indeg.set(e.to, (indeg.get(e.to) || 0) + 1);
+    }
+  }
+  const layer = new Map();
+  const queue = [];
+  for (const [id, d] of indeg.entries()) {
+    if (d === 0) { layer.set(id, 0); queue.push(id); }
+  }
+  if (!queue.length) {
+    const first = nodes.keys().next().value;
+    layer.set(first, 0);
+    queue.push(first);
+  }
+  const visited = new Set();
+  while (queue.length) {
+    const cur = queue.shift();
+    if (visited.has(cur)) continue;
+    visited.add(cur);
+    const cl = layer.get(cur) || 0;
+    for (const nxt of adj.get(cur) || []) {
+      if (!layer.has(nxt) || layer.get(nxt) < cl + 1) {
+        if (cl + 1 <= nodes.size) layer.set(nxt, cl + 1);
+      }
+      if (!visited.has(nxt)) queue.push(nxt);
+    }
+  }
+  for (const id of nodes.keys()) { if (!layer.has(id)) layer.set(id, 0); }
+
+  const groups = new Map();
+  for (const [id, lv] of layer.entries()) {
+    if (!groups.has(lv)) groups.set(lv, []);
+    groups.get(lv).push(id);
+  }
+  const sortedLevels = [...groups.keys()].sort((a, b) => a - b);
+
+  const PAD = 28;
+  const GAP_X = 56;
+  const GAP_Y = 52;
+  const pos = new Map();
+  for (const n of nodes.values()) {
+    if (n.shape === 'state-start' || n.shape === 'state-end') {
+      n.w = 24;
+      n.h = 24;
+    } else {
+      const textLines = n.label.split('\n');
+      const maxChars = Math.max(...textLines.map(s => [...s].reduce((acc, ch) => acc + (ch.charCodeAt(0) > 255 ? 1.7 : 1), 0)), 4);
+      n.w = Math.min(200, Math.max(82, Math.round(maxChars * 8.2 + 28)));
+      n.h = Math.max(36, textLines.length * 17 + 16);
+    }
+  }
+
+  let totalW = 0;
+  let totalH = 0;
+  if (isHoriz) {
+    let curX = PAD;
+    for (const lv of sortedLevels) {
+      const ids = groups.get(lv);
+      const colW = Math.max(...ids.map(id => nodes.get(id).w));
+      let curY = PAD;
+      for (const id of ids) {
+        const n = nodes.get(id);
+        pos.set(id, { x: curX + (colW - n.w) / 2, y: curY, w: n.w, h: n.h });
+        curY += n.h + GAP_Y;
+      }
+      totalH = Math.max(totalH, curY - GAP_Y + PAD);
+      curX += colW + GAP_X;
+    }
+    totalW = curX - GAP_X + PAD;
+  } else {
+    let curY = PAD;
+    for (const lv of sortedLevels) {
+      const ids = groups.get(lv);
+      const rowH = Math.max(...ids.map(id => nodes.get(id).h));
+      let curX = PAD;
+      for (const id of ids) {
+        const n = nodes.get(id);
+        pos.set(id, { x: curX, y: curY + (rowH - n.h) / 2, w: n.w, h: n.h });
+        curX += n.w + GAP_X;
+      }
+      totalW = Math.max(totalW, curX - GAP_X + PAD);
+      curY += rowH + GAP_Y;
+    }
+    totalH = curY - GAP_Y + PAD;
+    // Center each row horizontally
+    for (const lv of sortedLevels) {
+      const ids = groups.get(lv);
+      const rowMaxX = Math.max(...ids.map(id => pos.get(id).x + pos.get(id).w));
+      const rowMinX = Math.min(...ids.map(id => pos.get(id).x));
+      const shift = Math.max(0, (totalW - (rowMaxX - rowMinX)) / 2 - rowMinX);
+      for (const id of ids) pos.get(id).x += shift;
+    }
+  }
+
+  const markerId = 'mm-st-' + Math.random().toString(36).slice(2, 8);
+  const svg = svgEl('svg', { class: 'mm-svg', viewBox: `0 0 ${Math.ceil(totalW)} ${Math.ceil(totalH)}`, width: Math.ceil(totalW), height: Math.ceil(totalH) });
+  const defs = svgEl('defs');
+  const marker = svgEl('marker', { id: markerId, viewBox: '0 0 10 10', refX: '8.5', refY: '5', markerWidth: '6.5', markerHeight: '6.5', orient: 'auto-start-reverse' });
+  marker.append(svgEl('path', { d: 'M 0 1.5 L 10 5 L 0 8.5 z', class: 'mm-arrow-fill' }));
+  defs.append(marker);
+  svg.append(defs);
+
+  for (const e of edges) {
+    const a = pos.get(e.from);
+    const b = pos.get(e.to);
+    if (!a || !b) continue;
+    let d, lx, ly;
+    if (e.from === e.to) {
+      const rx = a.x + a.w;
+      const ry = a.y + a.h / 2;
+      d = `M ${rx} ${ry - 8} C ${rx + 36} ${ry - 24}, ${rx + 36} ${ry + 24}, ${rx} ${ry + 8}`;
+      lx = rx + 32;
+      ly = ry;
+    } else if (isHoriz) {
+      const x1 = a.x + a.w;
+      const y1 = a.y + a.h / 2;
+      const x2 = b.x;
+      const y2 = b.y + b.h / 2;
+      const mx = (x1 + x2) / 2;
+      d = `M ${x1} ${y1} C ${mx} ${y1}, ${mx} ${y2}, ${x2} ${y2}`;
+      lx = mx;
+      ly = (y1 + y2) / 2 - 6;
+    } else {
+      const x1 = a.x + a.w / 2;
+      const y1 = a.y + a.h;
+      const x2 = b.x + b.w / 2;
+      const y2 = b.y;
+      const my = (y1 + y2) / 2;
+      d = `M ${x1} ${y1} C ${x1} ${my}, ${x2} ${my}, ${x2} ${y2}`;
+      lx = (x1 + x2) / 2;
+      ly = my - 5;
+    }
+    svg.append(svgEl('path', { d, class: 'mm-edge', 'marker-end': `url(#${markerId})` }));
+    if (e.label) {
+      svg.append(svgEl('text', { x: lx, y: ly, 'text-anchor': 'middle', class: 'mm-edge-label' }, e.label.slice(0, 24)));
+    }
+  }
+
+  for (const [id, n] of nodes.entries()) {
+    const p = pos.get(id);
+    if (!p) continue;
+    const cx = p.x + p.w / 2;
+    const cy = p.y + p.h / 2;
+    if (n.shape === 'state-start') {
+      svg.append(svgEl('circle', { cx, cy, r: 9, class: 'mm-state-start' }));
+    } else if (n.shape === 'state-end') {
+      svg.append(svgEl('circle', { cx, cy, r: 10, class: 'mm-state-end-outer' }));
+      svg.append(svgEl('circle', { cx, cy, r: 5.5, class: 'mm-state-start' }));
+    } else {
+      svg.append(svgEl('rect', { x: p.x, y: p.y, width: p.w, height: p.h, rx: 10, class: 'mm-node-box' }));
+      const tLines = n.label.split('\n');
+      const startY = cy - ((tLines.length - 1) * 16) / 2 + 4;
+      tLines.forEach((tl, idx) => {
+        svg.append(svgEl('text', { x: cx, y: startY + idx * 16, 'text-anchor': 'middle', class: 'mm-node-text' }, tl.slice(0, 24)));
+      });
+    }
+  }
+
+  return { svg, kindLabel: 'Mermaid 状态图' };
+}
+
+let mermaidModalDialog = null;
+
+function openMermaidModal(svgNode, titleLabel, rawCode, opts = {}) {
+  if (!mermaidModalDialog) {
+    const dlg = document.createElement('dialog');
+    dlg.className = 'md-mermaid-modal';
+    dlg.addEventListener('click', (e) => { if (e.target === dlg) dlg.close(); });
+    document.body.append(dlg);
+    mermaidModalDialog = dlg;
+  }
+  const dlg = mermaidModalDialog;
+  dlg.replaceChildren();
+  let zoom = 1;
+
+  const box = document.createElement('div');
+  box.className = 'md-mermaid-modal-box';
+
+  const head = document.createElement('div');
+  head.className = 'md-mermaid-modal-head';
+  const titleEl = document.createElement('strong');
+  titleEl.textContent = titleLabel || 'Mermaid 图表';
+
+  const controls = document.createElement('div');
+  controls.className = 'md-mermaid-modal-controls';
+
+  const zoomOutBtn = document.createElement('button');
+  zoomOutBtn.type = 'button';
+  zoomOutBtn.className = 'md-mermaid-toggle';
+  zoomOutBtn.textContent = '−';
+  const zoomLbl = document.createElement('button');
+  zoomLbl.type = 'button';
+  zoomLbl.className = 'md-mermaid-toggle';
+  zoomLbl.textContent = '100%';
+  const zoomInBtn = document.createElement('button');
+  zoomInBtn.type = 'button';
+  zoomInBtn.className = 'md-mermaid-toggle';
+  zoomInBtn.textContent = '+';
+
+  const copySvgBtn = document.createElement('button');
+  copySvgBtn.type = 'button';
+  copySvgBtn.className = 'md-mermaid-toggle';
+  copySvgBtn.textContent = '复制 SVG';
+
+  const closeBtn = document.createElement('button');
+  closeBtn.type = 'button';
+  closeBtn.className = 'md-code-btn';
+  closeBtn.title = '关闭 (Esc)';
+  closeBtn.append(icon('close-outline', { size: 15 }));
+  closeBtn.onclick = () => dlg.close();
+
+  controls.append(zoomOutBtn, zoomLbl, zoomInBtn, copySvgBtn, closeBtn);
+  head.append(titleEl, controls);
+
+  const stage = document.createElement('div');
+  stage.className = 'md-mermaid-modal-stage';
+  const cloned = svgNode.cloneNode(true);
+  stage.append(cloned);
+
+  const applyZoom = (next) => {
+    zoom = Math.max(0.4, Math.min(3, Math.round(next * 100) / 100));
+    zoomLbl.textContent = Math.round(zoom * 100) + '%';
+    cloned.style.transform = zoom === 1 ? '' : `scale(${zoom})`;
+    cloned.style.transformOrigin = 'top left';
+  };
+  zoomOutBtn.onclick = () => applyZoom(zoom - 0.2);
+  zoomLbl.onclick = () => applyZoom(1);
+  zoomInBtn.onclick = () => applyZoom(zoom + 0.2);
+  copySvgBtn.onclick = async () => {
+    try {
+      const svgStr = new XMLSerializer().serializeToString(svgNode);
+      if (opts.onCopy) await opts.onCopy(svgStr);
+      else await navigator.clipboard.writeText(svgStr);
+      copySvgBtn.textContent = '已复制';
+      setTimeout(() => { copySvgBtn.textContent = '复制 SVG'; }, 1400);
+    } catch {}
+  };
+
+  box.append(head, stage);
+  dlg.append(box);
+  if (!dlg.open) dlg.showModal();
+}
+
 function createMermaidBlock(code, opts = {}) {
   const trimmed = String(code || '').trim();
   const rendered = !opts.streaming
-    ? (renderFlowchartSvg(trimmed) || renderSequenceSvg(trimmed))
+    ? (renderFlowchartSvg(trimmed) || renderSequenceSvg(trimmed) || renderPieSvg(trimmed) || renderStateSvg(trimmed))
     : null;
   if (!rendered) return createCodeBlock(code, 'mermaid', opts);
 
@@ -415,6 +797,38 @@ function createMermaidBlock(code, opts = {}) {
   const actions = document.createElement('div');
   actions.className = 'md-code-actions';
   let showSource = false;
+  let zoom = 1;
+
+  const zoomOutBtn = document.createElement('button');
+  zoomOutBtn.type = 'button';
+  zoomOutBtn.className = 'md-mermaid-toggle';
+  zoomOutBtn.title = '缩小';
+  zoomOutBtn.textContent = '−';
+
+  const zoomResetBtn = document.createElement('button');
+  zoomResetBtn.type = 'button';
+  zoomResetBtn.className = 'md-mermaid-toggle';
+  zoomResetBtn.title = '重置缩放';
+  zoomResetBtn.textContent = '100%';
+
+  const zoomInBtn = document.createElement('button');
+  zoomInBtn.type = 'button';
+  zoomInBtn.className = 'md-mermaid-toggle';
+  zoomInBtn.title = '放大';
+  zoomInBtn.textContent = '+';
+
+  const fsBtn = document.createElement('button');
+  fsBtn.type = 'button';
+  fsBtn.className = 'md-code-btn';
+  fsBtn.title = '全屏查看图表';
+  fsBtn.append(icon('fullscreen-outline', { size: 14 }));
+
+  const copySvgBtn = document.createElement('button');
+  copySvgBtn.type = 'button';
+  copySvgBtn.className = 'md-mermaid-toggle';
+  copySvgBtn.title = '复制 SVG 矢量图';
+  copySvgBtn.textContent = 'SVG';
+
   const toggleBtn = document.createElement('button');
   toggleBtn.type = 'button';
   toggleBtn.className = 'md-mermaid-toggle';
@@ -435,12 +849,32 @@ function createMermaidBlock(code, opts = {}) {
     }
   };
 
-  actions.append(toggleBtn, copyBtn);
+  actions.append(zoomOutBtn, zoomResetBtn, zoomInBtn, fsBtn, copySvgBtn, toggleBtn, copyBtn);
   head.append(title, actions);
 
   const stage = document.createElement('div');
   stage.className = 'md-mermaid-stage';
   stage.append(rendered.svg);
+
+  const applyZoom = (next) => {
+    zoom = Math.max(0.5, Math.min(2.4, Math.round(next * 100) / 100));
+    zoomResetBtn.textContent = Math.round(zoom * 100) + '%';
+    rendered.svg.style.transform = zoom === 1 ? '' : `scale(${zoom})`;
+    rendered.svg.style.transformOrigin = 'top center';
+  };
+  zoomOutBtn.onclick = () => applyZoom(zoom - 0.2);
+  zoomResetBtn.onclick = () => applyZoom(1);
+  zoomInBtn.onclick = () => applyZoom(zoom + 0.2);
+  fsBtn.onclick = () => openMermaidModal(rendered.svg, rendered.kindLabel, code, opts);
+  copySvgBtn.onclick = async () => {
+    try {
+      const svgStr = new XMLSerializer().serializeToString(rendered.svg);
+      if (opts.onCopy) await opts.onCopy(svgStr);
+      else await navigator.clipboard.writeText(svgStr);
+      copySvgBtn.textContent = '已复制';
+      setTimeout(() => { copySvgBtn.textContent = 'SVG'; }, 1400);
+    } catch {}
+  };
 
   const srcWrap = document.createElement('pre');
   srcWrap.className = 'md-code-pre';
@@ -454,10 +888,481 @@ function createMermaidBlock(code, opts = {}) {
     toggleBtn.textContent = showSource ? '图表' : '源码';
     stage.hidden = showSource;
     srcWrap.hidden = !showSource;
+    zoomOutBtn.hidden = showSource;
+    zoomResetBtn.hidden = showSource;
+    zoomInBtn.hidden = showSource;
+    fsBtn.hidden = showSource;
   };
 
   card.append(head, stage, srcWrap);
   return card;
+}
+
+// --- Native MathML LaTeX Renderer (Zero External Libraries) ---
+const MATH_NS = 'http://www.w3.org/1998/Math/MathML';
+
+function mathEl(tag, text, attrs = {}) {
+  const el = document.createElementNS(MATH_NS, tag);
+  for (const [k, v] of Object.entries(attrs)) {
+    if (v !== undefined && v !== null) el.setAttribute(k, String(v));
+  }
+  if (text !== undefined) el.textContent = String(text);
+  return el;
+}
+
+const LATEX_SYMBOLS = {
+  alpha: 'α', beta: 'β', gamma: 'γ', delta: 'δ', epsilon: 'ε', varepsilon: 'ε',
+  zeta: 'ζ', eta: 'η', theta: 'θ', vartheta: 'ϑ', iota: 'ι', kappa: 'κ',
+  lambda: 'λ', mu: 'μ', nu: 'ν', xi: 'ξ', pi: 'π', varpi: 'ϖ',
+  rho: 'ρ', varrho: 'ϱ', sigma: 'σ', varsigma: 'ς', tau: 'τ', upsilon: 'υ',
+  phi: 'φ', varphi: 'ϕ', chi: 'χ', psi: 'ψ', omega: 'ω',
+  Gamma: 'Γ', Delta: 'Δ', Theta: 'Θ', Lambda: 'Λ', Xi: 'Ξ', Pi: 'Π',
+  Sigma: 'Σ', Upsilon: 'Υ', Phi: 'Φ', Psi: 'Ψ', Omega: 'Ω',
+  infty: '∞', partial: '∂', nabla: '∇', hbar: 'ℏ', ell: 'ℓ',
+  Re: 'ℜ', Im: 'ℑ', aleph: 'ℵ', wp: '℘', emptyset: '∅', varnothing: '∅'
+};
+
+const LATEX_OPS = {
+  times: '×', cdot: '·', div: '÷', pm: '±', mp: '∓', ast: '∗', star: '⋆', circ: '∘', bullet: '•',
+  oplus: '⊕', otimes: '⊗', odot: '⊙',
+  le: '≤', leq: '≤', ge: '≥', geq: '≥', ne: '≠', neq: '≠', approx: '≈', equiv: '≡',
+  sim: '∼', simeq: '≃', cong: '≅', propto: '∝', ll: '≪', gg: '≫',
+  in: '∈', notin: '∉', ni: '∋', subset: '⊂', supset: '⊃', subseteq: '⊆', supseteq: '⊇',
+  cup: '∪', cap: '∩', setminus: '∖', land: '∧', lor: '∨', lnot: '¬', neg: '¬',
+  forall: '∀', exists: '∃', nexists: '∄', therefore: '∴', because: '∵',
+  to: '→', rightarrow: '→', leftarrow: '←', leftrightarrow: '↔', mapsto: '↦',
+  Rightarrow: '⇒', Leftarrow: '⇐', Leftrightarrow: '⇔', iff: '⇔', implies: '⇒',
+  uparrow: '↑', downarrow: '↓', ldots: '…', cdots: '⋯', vdots: '⋮', ddots: '⋱',
+  angle: '∠', perp: '⊥', parallel: '∥', mid: '|', colon: ':', comma: ',',
+  quad: '\u2001', qquad: '\u2001\u2001', ',': '\u2009', ';': '\u2005', '!': ''
+};
+
+const LATEX_BIG_OPS = {
+  sum: '∑', prod: '∏', coprod: '∐', int: '∫', iint: '∬', iiint: '∭', oint: '∮',
+  bigcup: '⋃', bigcap: '⋂', bigoplus: '⨁', bigotimes: '⨂', lim: 'lim', sup: 'sup', inf: 'inf', max: 'max', min: 'min'
+};
+
+const LATEX_FUNCS = new Set([
+  'sin', 'cos', 'tan', 'cot', 'sec', 'csc', 'arcsin', 'arccos', 'arctan',
+  'sinh', 'cosh', 'tanh', 'log', 'ln', 'lg', 'exp', 'det', 'dim', 'ker',
+  'arg', 'deg', 'gcd', 'lcm', 'Pr', 'mod', 'bmod', 'pmod'
+]);
+
+const LATEX_ACCENTS = {
+  hat: '^', widehat: '^', bar: '¯', overline: '¯', tilde: '~', widetilde: '~',
+  vec: '→', dot: '˙', ddot: '¨', acute: '´', grave: '`'
+};
+
+const BLACKBOARD_MAP = {
+  R: 'ℝ', N: 'ℕ', Z: 'ℤ', Q: 'ℚ', C: 'ℂ', P: 'ℙ', E: '𝔼', H: 'ℍ'
+};
+
+function tokenizeLatex(src) {
+  const tokens = [];
+  let i = 0;
+  const s = String(src || '');
+  while (i < s.length) {
+    const ch = s[i];
+    if (/\s/.test(ch)) { i++; continue; }
+    if (ch === '\\') {
+      if (i + 1 < s.length) {
+        const nxt = s[i + 1];
+        if (nxt === '\\') { tokens.push({ type: 'nl', value: '\\\\' }); i += 2; continue; }
+        if (/[A-Za-z]/.test(nxt)) {
+          let j = i + 1;
+          while (j < s.length && /[A-Za-z]/.test(s[j])) j++;
+          tokens.push({ type: 'cmd', value: s.slice(i + 1, j) });
+          i = j;
+          continue;
+        }
+        tokens.push({ type: 'cmd', value: nxt });
+        i += 2;
+        continue;
+      }
+      i++;
+      continue;
+    }
+    if (ch === '{' || ch === '}' || ch === '^' || ch === '_' || ch === '&') {
+      tokens.push({ type: ch, value: ch });
+      i++;
+      continue;
+    }
+    if (/[0-9]/.test(ch)) {
+      let j = i;
+      while (j < s.length && /[0-9.]/.test(s[j])) j++;
+      tokens.push({ type: 'num', value: s.slice(i, j) });
+      i = j;
+      continue;
+    }
+    if (/[A-Za-z]/.test(ch)) {
+      tokens.push({ type: 'id', value: ch });
+      i++;
+      continue;
+    }
+    tokens.push({ type: 'op', value: ch });
+    i++;
+  }
+  return tokens;
+}
+
+function renderLatexMathML(tex, displayMode = false) {
+  const tokens = tokenizeLatex(tex);
+  let pos = 0;
+  const peek = () => tokens[pos];
+  const next = () => tokens[pos++];
+
+  const parseRawGroupText = () => {
+    if (peek()?.type === '{') {
+      next();
+      let depth = 1;
+      let out = '';
+      while (pos < tokens.length && depth > 0) {
+        const t = next();
+        if (t.type === '{') { depth++; out += '{'; }
+        else if (t.type === '}') { depth--; if (depth > 0) out += '}'; }
+        else if (t.type === 'cmd') out += LATEX_SYMBOLS[t.value] || LATEX_OPS[t.value] || t.value;
+        else out += t.value;
+      }
+      return out;
+    }
+    const t = next();
+    return t ? t.value : '';
+  };
+
+  const parseEnv = (envName) => {
+    const rows = [];
+    let curRow = [];
+    let curCell = mathEl('mrow');
+    const flushCell = () => { curRow.push(curCell); curCell = mathEl('mrow'); };
+    const flushRow = () => { flushCell(); rows.push(curRow); curRow = []; };
+    while (pos < tokens.length) {
+      const t = peek();
+      if (t.type === 'cmd' && t.value === 'end') {
+        next();
+        parseRawGroupText();
+        break;
+      }
+      if (t.type === '&') { next(); flushCell(); continue; }
+      if (t.type === 'nl') { next(); flushRow(); continue; }
+      const node = parseScriptedAtom();
+      if (node) curCell.append(node);
+    }
+    if (curCell.childNodes.length || curRow.length) flushRow();
+
+    const mtable = mathEl('mtable');
+    for (const r of rows) {
+      const mtr = mathEl('mtr');
+      for (const cell of r) {
+        const mtd = mathEl('mtd');
+        mtd.append(cell);
+        mtr.append(mtd);
+      }
+      mtable.append(mtr);
+    }
+    const delims = {
+      pmatrix: ['(', ')'],
+      bmatrix: ['[', ']'],
+      Bmatrix: ['{', '}'],
+      vmatrix: ['|', '|'],
+      Vmatrix: ['‖', '‖'],
+      cases: ['{', '']
+    }[envName];
+    if (!delims) return mtable;
+    const row = mathEl('mrow');
+    if (delims[0]) row.append(mathEl('mo', delims[0], { stretchy: 'true' }));
+    row.append(mtable);
+    if (delims[1]) row.append(mathEl('mo', delims[1], { stretchy: 'true' }));
+    return row;
+  };
+
+  const parseGroupOrAtom = () => {
+    if (peek()?.type === '{') {
+      next();
+      const row = mathEl('mrow');
+      while (pos < tokens.length && peek().type !== '}') {
+        const node = parseScriptedAtom();
+        if (node) row.append(node);
+      }
+      if (peek()?.type === '}') next();
+      return row.childNodes.length === 1 ? row.firstChild : row;
+    }
+    return parseAtom();
+  };
+
+  const parseBracketOpt = () => {
+    if (peek()?.type === 'op' && peek().value === '[') {
+      next();
+      const row = mathEl('mrow');
+      while (pos < tokens.length && !(peek().type === 'op' && peek().value === ']')) {
+        const node = parseScriptedAtom();
+        if (node) row.append(node);
+      }
+      if (peek()?.type === 'op' && peek().value === ']') next();
+      return row;
+    }
+    return null;
+  };
+
+  const parseAtom = () => {
+    const t = next();
+    if (!t) return null;
+    if (t.type === '{') {
+      const row = mathEl('mrow');
+      while (pos < tokens.length && peek().type !== '}') {
+        const node = parseScriptedAtom();
+        if (node) row.append(node);
+      }
+      if (peek()?.type === '}') next();
+      return row;
+    }
+    if (t.type === '}') return null;
+    if (t.type === 'num') return mathEl('mn', t.value);
+    if (t.type === 'id') return mathEl('mi', t.value);
+    if (t.type === 'op') {
+      if (t.value === "'") return mathEl('mo', '′');
+      return mathEl('mo', t.value);
+    }
+    if (t.type === 'nl') return mathEl('mspace', undefined, { linebreak: 'newline' });
+    if (t.type === '&') return mathEl('mspace', undefined, { width: '0.6em' });
+
+    if (t.type === 'cmd') {
+      const cmd = t.value;
+      if (cmd === 'frac' || cmd === 'dfrac' || cmd === 'tfrac') {
+        const num = parseGroupOrAtom() || mathEl('mrow');
+        const den = parseGroupOrAtom() || mathEl('mrow');
+        const mfrac = mathEl('mfrac');
+        mfrac.append(num, den);
+        return mfrac;
+      }
+      if (cmd === 'binom' || cmd === 'dbinom') {
+        const num = parseGroupOrAtom() || mathEl('mrow');
+        const den = parseGroupOrAtom() || mathEl('mrow');
+        const mfrac = mathEl('mfrac', undefined, { linethickness: '0' });
+        mfrac.append(num, den);
+        const row = mathEl('mrow');
+        row.append(mathEl('mo', '('), mfrac, mathEl('mo', ')'));
+        return row;
+      }
+      if (cmd === 'sqrt') {
+        const idx = parseBracketOpt();
+        const inner = parseGroupOrAtom() || mathEl('mrow');
+        if (idx) {
+          const mroot = mathEl('mroot');
+          mroot.append(inner, idx);
+          return mroot;
+        }
+        const msqrt = mathEl('msqrt');
+        msqrt.append(inner);
+        return msqrt;
+      }
+      if (cmd === 'text' || cmd === 'textrm' || cmd === 'mbox') {
+        return mathEl('mtext', parseRawGroupText());
+      }
+      if (cmd === 'mathrm' || cmd === 'operatorname') {
+        return mathEl('mi', parseRawGroupText(), { mathvariant: 'normal' });
+      }
+      if (cmd === 'mathbf' || cmd === 'boldsymbol' || cmd === 'bm') {
+        const inner = parseGroupOrAtom() || mathEl('mrow');
+        const style = mathEl('mstyle', undefined, { mathvariant: 'bold' });
+        style.append(inner);
+        return style;
+      }
+      if (cmd === 'mathbb') {
+        const txt = parseRawGroupText();
+        const mapped = [...txt].map(c => BLACKBOARD_MAP[c] || c).join('');
+        return mathEl('mi', mapped, { mathvariant: 'double-struck' });
+      }
+      if (cmd === 'mathcal') {
+        return mathEl('mi', parseRawGroupText(), { mathvariant: 'script' });
+      }
+      if (cmd === 'left' || cmd === 'right' || cmd === 'big' || cmd === 'Big' || cmd === 'bigg' || cmd === 'Bigg') {
+        const d = next();
+        if (!d || (d.type === 'op' && d.value === '.')) return mathEl('mrow');
+        const sym = d.type === 'cmd' ? (d.value === '{' || d.value === '}' ? d.value : (LATEX_OPS[d.value] || d.value)) : d.value;
+        return mathEl('mo', sym, { stretchy: 'true' });
+      }
+      if (cmd === 'begin') {
+        const envName = parseRawGroupText().trim();
+        return parseEnv(envName);
+      }
+      if (LATEX_ACCENTS[cmd]) {
+        const base = parseGroupOrAtom() || mathEl('mrow');
+        const mover = mathEl('mover', undefined, { accent: 'true' });
+        mover.append(base, mathEl('mo', LATEX_ACCENTS[cmd]));
+        return mover;
+      }
+      if (LATEX_BIG_OPS[cmd]) {
+        const isWord = /^[a-z]+$/i.test(LATEX_BIG_OPS[cmd]);
+        const el = isWord
+          ? mathEl('mo', LATEX_BIG_OPS[cmd], { movablelimits: 'true' })
+          : mathEl('mo', LATEX_BIG_OPS[cmd], { largeop: 'true', movablelimits: 'true' });
+        el.dataset.bigop = '1';
+        return el;
+      }
+      if (LATEX_FUNCS.has(cmd)) {
+        return mathEl('mi', cmd, { mathvariant: 'normal' });
+      }
+      if (LATEX_SYMBOLS[cmd]) return mathEl('mi', LATEX_SYMBOLS[cmd]);
+      if (Object.prototype.hasOwnProperty.call(LATEX_OPS, cmd)) {
+        return LATEX_OPS[cmd] ? mathEl('mo', LATEX_OPS[cmd]) : mathEl('mrow');
+      }
+      if (cmd === '{' || cmd === '}' || cmd === '%' || cmd === '$' || cmd === '#' || cmd === '_' || cmd === '&') {
+        return mathEl('mo', cmd);
+      }
+      if (cmd === ' ') return mathEl('mspace', undefined, { width: '0.35em' });
+      return mathEl('mi', cmd);
+    }
+    return null;
+  };
+
+  const parseScriptedAtom = () => {
+    let base = parseAtom();
+    if (!base) return null;
+    let sub = null;
+    let sup = null;
+    while (peek() && (peek().type === '_' || peek().type === '^')) {
+      const kind = next().type;
+      const val = parseGroupOrAtom() || mathEl('mrow');
+      if (kind === '_') sub = val;
+      else sup = val;
+    }
+    if (!sub && !sup) return base;
+    const useUnderOver = displayMode && base.dataset?.bigop === '1';
+    if (sub && sup) {
+      const el = mathEl(useUnderOver ? 'munderover' : 'msubsup');
+      el.append(base, sub, sup);
+      return el;
+    }
+    if (sub) {
+      const el = mathEl(useUnderOver ? 'munder' : 'msub');
+      el.append(base, sub);
+      return el;
+    }
+    const el = mathEl(useUnderOver ? 'mover' : 'msup');
+    el.append(base, sup);
+    return el;
+  };
+
+  const math = mathEl('math', undefined, { display: displayMode ? 'block' : 'inline' });
+  const rootRow = mathEl('mrow');
+  while (pos < tokens.length) {
+    const node = parseScriptedAtom();
+    if (node) rootRow.append(node);
+  }
+  math.append(rootRow);
+  return math;
+}
+
+function createMathBlock(tex, opts = {}) {
+  const clean = String(tex || '').trim();
+  const box = document.createElement('div');
+  box.className = 'md-math-block';
+  box.title = '点击复制 LaTeX 源码';
+  try {
+    box.append(renderLatexMathML(clean, true));
+  } catch {
+    const pre = document.createElement('code');
+    pre.textContent = clean;
+    box.append(pre);
+  }
+  box.onclick = async () => {
+    try {
+      if (opts.onCopy) await opts.onCopy(clean);
+      else await navigator.clipboard.writeText(clean);
+      box.classList.add('is-copied');
+      setTimeout(() => box.classList.remove('is-copied'), 900);
+    } catch {}
+  };
+  return box;
+}
+
+function resolveMarkdownImageSrc(rawUrl, opts = {}) {
+  const trimmed = String(rawUrl || '').trim().replace(/^<|>$/g, '');
+  if (!trimmed) return null;
+  if (/^data:image\//i.test(trimmed) || /^https?:\/\//i.test(trimmed)) {
+    return { src: trimmed, localPath: null };
+  }
+  let localPath = trimmed;
+  if (/^file:\/\//i.test(localPath)) {
+    try { localPath = decodeURIComponent(new URL(localPath).pathname); } catch {}
+  }
+  if (opts.chatId && opts.authKey) {
+    const qs = new URLSearchParams({ path: localPath, key: opts.authKey });
+    if (opts.basePath) qs.set('base', opts.basePath);
+    return {
+      src: `/api/chats/${encodeURIComponent(opts.chatId)}/file-raw?${qs}`,
+      localPath
+    };
+  }
+  return { src: null, localPath };
+}
+
+function createInlineImage(alt, rawUrl, opts = {}) {
+  const resolved = resolveMarkdownImageSrc(rawUrl, opts);
+  const label = alt || (resolved?.localPath ? resolved.localPath.split('/').pop() : '图片');
+  if (!resolved?.src) {
+    const chip = document.createElement('button');
+    chip.type = 'button';
+    chip.className = 'md-file-chip';
+    chip.append(icon('deliver-doc', { size: 13 }), document.createTextNode(label));
+    if (resolved?.localPath && opts.onOpenFile) chip.onclick = () => opts.onOpenFile(resolved.localPath);
+    return chip;
+  }
+
+  const wrap = document.createElement('span');
+  wrap.className = 'md-img-wrap';
+  const img = document.createElement('img');
+  img.className = 'md-inline-img';
+  img.src = resolved.src;
+  img.alt = label;
+  img.loading = 'lazy';
+  img.title = label + '（点击放大查看）';
+  img.onclick = (e) => {
+    e.stopPropagation();
+    if (opts.onPreviewImage) opts.onPreviewImage(resolved.src, label);
+    else if (resolved.localPath && opts.onOpenFile) opts.onOpenFile(resolved.localPath);
+  };
+  img.onerror = () => {
+    const fallback = document.createElement('button');
+    fallback.type = 'button';
+    fallback.className = 'md-file-chip md-img-fallback';
+    fallback.title = (resolved.localPath || rawUrl) + '（图片加载失败，点击尝试在侧栏打开）';
+    fallback.append(icon('deliver-doc', { size: 13 }), document.createTextNode(`图片: ${label}`));
+    fallback.onclick = () => {
+      if (resolved.localPath) opts.onOpenFile?.(resolved.localPath);
+    };
+    wrap.replaceChildren(fallback);
+  };
+  wrap.append(img);
+  if (alt) {
+    const cap = document.createElement('span');
+    cap.className = 'md-img-caption';
+    cap.textContent = alt;
+    wrap.append(cap);
+  }
+  return wrap;
+}
+
+function findInlineMathEnd(text, startIdx) {
+  // startIdx points to opening '$'
+  if (text[startIdx + 1] === '$' || text[startIdx + 1] === ' ' || text[startIdx + 1] === '\t' || text[startIdx + 1] === '\n') {
+    return -1;
+  }
+  for (let j = startIdx + 1; j < text.length; j++) {
+    const ch = text[j];
+    if (ch === '\\') { j++; continue; }
+    if (ch === '\n') return -1;
+    if (ch === '$') {
+      if (j === startIdx + 1) return -1;
+      if (text[j - 1] === ' ' || text[j - 1] === '\t') return -1;
+      if (/[0-9]/.test(text[j + 1] || '')) return -1;
+      const inner = text.slice(startIdx + 1, j);
+      // Guard against currency ranges like "$5 to $10" where inner starts with digit + space
+      if (/^\d+(?:[.,]\d+)?\s+/.test(inner)) return -1;
+      return j;
+    }
+  }
+  return -1;
 }
 
 function createAgentEmbedBlock(rawSrc, opts = {}) {
@@ -702,6 +1607,42 @@ function renderInline(parent, text, opts) {
       }
     }
 
+    // Inline LaTeX math $...$
+    if (text[i] === '$' && (i === 0 || text[i - 1] !== '\\')) {
+      const end = findInlineMathEnd(text, i);
+      if (end > i + 1) {
+        flush();
+        const tex = text.slice(i + 1, end);
+        const span = document.createElement('span');
+        span.className = 'md-math-inline';
+        span.title = tex;
+        try {
+          span.append(renderLatexMathML(tex, false));
+        } catch {
+          span.textContent = tex;
+        }
+        parent.append(span);
+        i = end + 1;
+        continue;
+      }
+    }
+
+    // Markdown inline image ![alt](url)
+    if (text[i] === '!' && text[i + 1] === '[') {
+      const closeBracket = text.indexOf(']', i + 2);
+      if (closeBracket >= i + 2 && text[closeBracket + 1] === '(') {
+        const closeParen = findMatchingParen(text, closeBracket + 1);
+        if (closeParen > closeBracket + 1) {
+          const alt = text.slice(i + 2, closeBracket);
+          const rawUrl = text.slice(closeBracket + 2, closeParen).trim().replace(/\s+["'][^"']*["']$/, '');
+          flush();
+          parent.append(createInlineImage(alt, rawUrl, opts));
+          i = closeParen + 1;
+          continue;
+        }
+      }
+    }
+
     // Markdown link [label](url)
     if (text[i] === '[') {
       const closeBracket = text.indexOf(']', i + 1);
@@ -848,6 +1789,8 @@ function isBlockStart(line, nextLine) {
   const t = line.trim();
   if (!t) return true;
   if (/^(`{3,}|~{3,})/.test(t)) return true;
+  if (/^\$\$/.test(t)) return true;
+  if (/^<details(?:\s+[^>]*)?>/i.test(t)) return true;
   if (/^<agent-embed\b/i.test(t)) return true;
   if (/^#{1,6}\s+/.test(t)) return true;
   if (/^(\*{3,}|-{3,}|_{3,})\s*$/.test(t)) return true;
@@ -872,6 +1815,96 @@ function parseBlocks(container, lines, opts) {
       continue;
     }
 
+    // Collapsible <details><summary>...</summary>...</details>
+    const detailsOpenMatch = trimmed.match(/^<details(\s+[^>]*)?>(.*)$/i);
+    if (detailsOpenMatch) {
+      const isOpen = /\bopen\b/i.test(detailsOpenMatch[1] || '');
+      let restFirst = detailsOpenMatch[2] || '';
+      const innerLines = [];
+      let closed = false;
+      if (/<\/details>/i.test(restFirst)) {
+        const beforeClose = restFirst.replace(/<\/details>.*$/i, '');
+        if (beforeClose.trim()) innerLines.push(beforeClose);
+        closed = true;
+        i++;
+      } else {
+        if (restFirst.trim()) innerLines.push(restFirst);
+        i++;
+        let depth = 1;
+        while (i < lines.length) {
+          const cur = lines[i];
+          if (/<details(?:\s+[^>]*)?>/i.test(cur)) depth++;
+          if (/<\/details>/i.test(cur)) {
+            depth--;
+            if (depth <= 0) {
+              const before = cur.replace(/<\/details>.*$/i, '');
+              if (before.trim()) innerLines.push(before);
+              closed = true;
+              i++;
+              break;
+            }
+          }
+          innerLines.push(cur);
+          i++;
+        }
+      }
+      let summaryText = '详细信息';
+      const bodyLines = [];
+      let foundSummary = false;
+      for (let k = 0; k < innerLines.length; k++) {
+        const ln = innerLines[k];
+        if (!foundSummary) {
+          const sm = ln.match(/<summary[^>]*>([\s\S]*?)<\/summary>(.*)/i);
+          if (sm) {
+            foundSummary = true;
+            summaryText = sm[1].trim() || summaryText;
+            if (sm[2] && sm[2].trim()) bodyLines.push(sm[2]);
+            continue;
+          }
+        }
+        bodyLines.push(ln);
+      }
+      const detailsEl = document.createElement('details');
+      detailsEl.className = 'md-details';
+      if (isOpen || !closed) detailsEl.open = true;
+      const summaryEl = document.createElement('summary');
+      summaryEl.className = 'md-details-summary';
+      renderInline(summaryEl, summaryText, opts);
+      const bodyEl = document.createElement('div');
+      bodyEl.className = 'md-details-body';
+      parseBlocks(bodyEl, bodyLines, opts);
+      detailsEl.append(summaryEl, bodyEl);
+      container.append(detailsEl);
+      continue;
+    }
+
+    // Block LaTeX math: $$ ... $$ (single-line or multi-line)
+    if (trimmed.startsWith('$$')) {
+      const single = trimmed.match(/^\$\$(.+?)\$\$\s*$/);
+      if (single && single[1].trim()) {
+        container.append(createMathBlock(single[1], opts));
+        i++;
+        continue;
+      }
+      const mathLines = [];
+      const firstAfter = trimmed.slice(2).trim();
+      if (firstAfter) mathLines.push(firstAfter);
+      i++;
+      while (i < lines.length) {
+        const curT = lines[i].trim();
+        if (curT.endsWith('$$')) {
+          const before = curT.slice(0, -2).trim();
+          if (before) mathLines.push(before);
+          i++;
+          break;
+        }
+        mathLines.push(lines[i]);
+        i++;
+      }
+      container.append(createMathBlock(mathLines.join('\n'), opts));
+      continue;
+    }
+
     // Fenced code block (supports unclosed fence during streaming)
     const fenceMatch = line.match(/^\s*(`{3,}|~{3,})\s*([^\s`]*)/);
     if (fenceMatch) {
@@ -887,8 +1920,11 @@ function parseBlocks(container, lines, opts) {
         i++;
       }
       const codeStr = codeLines.join('\n');
-      if (lang.toLowerCase() === 'mermaid') {
+      const lowerLang = lang.toLowerCase();
+      if (lowerLang === 'mermaid') {
         container.append(createMermaidBlock(codeStr, opts));
+      } else if (!opts.streaming && (lowerLang === 'math' || lowerLang === 'latex' || lowerLang === 'tex')) {
+        container.append(createMathBlock(codeStr, opts));
       } else {
         container.append(createCodeBlock(codeStr, lang, opts));
       }

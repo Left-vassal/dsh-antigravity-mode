@@ -69,7 +69,10 @@ function formatThreadSummary(c) {
     messageCount: Number(c.messageCount || 0),
     updatedAt: c.updatedAt ? new Date(c.updatedAt).toISOString() : null,
     lastPreview: c.lastPreview || '',
-    isCurrent: c.id === CURRENT_CHAT_ID
+    isCurrent: c.id === CURRENT_CHAT_ID,
+    ...(c.createdBy ? { createdBy: c.createdBy } : {}),
+    ...(c.parentChatId ? { parentChatId: c.parentChatId } : {}),
+    ...(c.parentChatTitle ? { parentChatTitle: c.parentChatTitle } : {})
   };
 }
 
@@ -390,7 +393,12 @@ async function handleCreateThread(args = {}) {
   const title = String(args.title || '').trim() || undefined;
   const created = await apiRequest('/api/chats', {
     method: 'POST',
-    body: { cwd, title }
+    body: {
+      cwd,
+      title,
+      createdBy: 'ai',
+      parentChatId: CURRENT_CHAT_ID || undefined
+    }
   });
   const initialMessage = String(args.initialMessage || '').trim();
   if (!initialMessage) {

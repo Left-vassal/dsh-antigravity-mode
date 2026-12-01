@@ -69,22 +69,35 @@ window.__ModuleLoader__.load({id:'dsh-antigravity-mode-local',factory:(require)=
   }
 
   function SparkIcon(){
+    const starD='M12 1.2C12.38 7.38 16.62 11.62 22.8 12C16.62 12.38 12.38 16.62 12 22.8C11.62 16.62 7.38 12.38 1.2 12C7.38 11.62 11.62 7.38 12 1.2Z';
     return h('svg',{
       width:15,height:15,viewBox:'0 0 24 24',fill:'none','aria-hidden':'true',
       style:{flex:'none',marginRight:6,display:'block'}
     },
     h('defs',null,
-      h('linearGradient',{id:'ag-spark-grad',x1:'2',y1:'2',x2:'22',y2:'22',gradientUnits:'userSpaceOnUse'},
-        h('stop',{offset:'10%',stopColor:'#4285F4'}),
-        h('stop',{offset:'42%',stopColor:'#34A853'}),
-        h('stop',{offset:'68%',stopColor:'#FBBC04'}),
-        h('stop',{offset:'92%',stopColor:'#EA4335'})
+      h('clipPath',{id:'ag-host-spark-clip'},h('path',{d:starD})),
+      h('radialGradient',{id:'ag-host-spark-red',cx:'5.2',cy:'19.6',r:'13.5',gradientUnits:'userSpaceOnUse'},
+        h('stop',{offset:'0%',stopColor:'#FC413D',stopOpacity:'1'}),
+        h('stop',{offset:'52%',stopColor:'#FC413D',stopOpacity:'0.85'}),
+        h('stop',{offset:'100%',stopColor:'#FC413D',stopOpacity:'0'})
+      ),
+      h('radialGradient',{id:'ag-host-spark-yellow',cx:'2.4',cy:'11.2',r:'12.8',gradientUnits:'userSpaceOnUse'},
+        h('stop',{offset:'0%',stopColor:'#FBBC04',stopOpacity:'1'}),
+        h('stop',{offset:'48%',stopColor:'#FBBC04',stopOpacity:'0.9'}),
+        h('stop',{offset:'100%',stopColor:'#FBBC04',stopOpacity:'0'})
+      ),
+      h('radialGradient',{id:'ag-host-spark-green',cx:'12.4',cy:'2.2',r:'11.8',gradientUnits:'userSpaceOnUse'},
+        h('stop',{offset:'0%',stopColor:'#00B95C',stopOpacity:'1'}),
+        h('stop',{offset:'48%',stopColor:'#00B95C',stopOpacity:'0.85'}),
+        h('stop',{offset:'100%',stopColor:'#00B95C',stopOpacity:'0'})
       )
     ),
-    h('path',{
-      d:'M12 1.5C12.35 7.45 16.55 11.65 22.5 12C16.55 12.35 12.35 16.55 12 22.5C11.65 16.55 7.45 12.35 1.5 12C7.45 11.65 11.65 7.45 12 1.5Z',
-      fill:'url(#ag-spark-grad)'
-    }));
+    h('g',{clipPath:'url(#ag-host-spark-clip)'},
+      h('rect',{x:0,y:0,width:24,height:24,fill:'#3186FF'}),
+      h('rect',{x:0,y:0,width:24,height:24,fill:'url(#ag-host-spark-red)'}),
+      h('rect',{x:0,y:0,width:24,height:24,fill:'url(#ag-host-spark-yellow)'}),
+      h('rect',{x:0,y:0,width:24,height:24,fill:'url(#ag-host-spark-green)'})
+    ));
   }
 
   function encodeWav16k(samples){
@@ -458,7 +471,7 @@ window.__ModuleLoader__.load({id:'dsh-antigravity-mode-local',factory:(require)=
     const showDarwinDrag=hostEnv.platform==='darwin'&&!hostEnv.fullscreen;
     const hostDark=getComputedStyle(document.body).colorScheme==='dark'||document.body.hasAttribute('data-ds-dark-theme');
     const effectiveDark=workbenchDark!==null?workbenchDark:hostDark;
-    const opaqueBg=effectiveDark?'#151517':'#ffffff';
+    const opaqueBg=effectiveDark?'#000000':'#ffffff';
 
     function button(title,value){
       const active=selected===value;
@@ -471,13 +484,13 @@ window.__ModuleLoader__.load({id:'dsh-antigravity-mode-local',factory:(require)=
       // When Antigravity mode is active, match Antigravity's own resolved theme (dark/light)
       // instead of the DSH host's light/dark theme.
       const btnBg=selected
-        ?(active?(effectiveDark?'#2b2c32':'#ffffff'):'transparent')
+        ?(active?(effectiveDark?'#1f1f23':'#ffffff'):'transparent')
         :(active?'var(--dsw-alias-button-elevated-fill, var(--dsw-alias-interactive-bg-hover-solid))':'transparent');
       const btnBorder=selected
-        ?(active?(effectiveDark?'rgba(255,255,255,0.14)':'rgba(15,17,21,0.10)'):'transparent')
+        ?(active?(effectiveDark?'rgba(255,255,255,0.14)':'rgba(0,0,0,0.08)'):'transparent')
         :(active?'var(--dsw-alias-border-l2)':'transparent');
       const btnColor=selected
-        ?(active?(effectiveDark?'#f4f4f6':'#0f1115'):(effectiveDark?'rgba(244,244,246,0.62)':'rgba(15,17,21,0.62)'))
+        ?(active?(effectiveDark?'#f5f5f7':'#1d1d1f'):(effectiveDark?'rgba(245,245,247,0.58)':'rgba(29,29,31,0.58)'))
         :(active?'var(--dsw-alias-label-primary)':'var(--dsw-alias-label-secondary)');
       const btnShadow=selected
         ?(active?(effectiveDark?'0 1px 3px rgba(0,0,0,0.45)':'0 1px 2px rgba(15,17,21,0.08)'):'none')
@@ -539,8 +552,8 @@ window.__ModuleLoader__.load({id:'dsh-antigravity-mode-local',factory:(require)=
     const clusterStyle=selected?{
       ...cluster,
       zIndex:81,
-      background:effectiveDark?'#1e1f24':'#f3f4f6',
-      border:'0.5px solid '+(effectiveDark?'rgba(255,255,255,0.10)':'rgba(15,17,21,0.09)')
+      background:effectiveDark?'#121214':'#f5f5f7',
+      border:'0.5px solid '+(effectiveDark?'rgba(255,255,255,0.10)':'rgba(0,0,0,0.08)')
     }:{...cluster,zIndex:81};
     const layerStyle={
       ...layer,

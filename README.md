@@ -11,6 +11,7 @@
 *直连底层最新模型 · 零依赖安装 · 不修改原软件 · 随时无损卸载*
 
 <p>
+  <img src="https://img.shields.io/badge/Version-v1.1.0-2563eb?style=flat-square" alt="Version v1.1.0" />
   <img src="https://img.shields.io/badge/Platform-macOS%20(Apple%20Silicon%20%2F%20Intel)-000000?style=flat-square&logo=apple&logoColor=white" alt="macOS" />
   <img src="https://img.shields.io/badge/Setup-Zero%20npm%20Install-10b981?style=flat-square" alt="Zero npm deps" />
   <img src="https://img.shields.io/badge/Host-DeepSeek%20Harness-4f8cff?style=flat-square" alt="DeepSeek Harness" />
@@ -21,6 +22,7 @@
   <a href="#背景与定位">背景与定位</a> •
   <a href="#核心能力">核心能力</a> •
   <a href="#安装指南">安装指南</a> •
+  <a href="#更新日志">更新日志</a> •
   <a href="#日常管理">日常管理</a> •
   <a href="#常见问题">常见问题</a>
 </p>
@@ -214,6 +216,17 @@ cd ~/Tools/dsh-antigravity-mode
 4. 本地离线语音默认关闭，仅在主动启用时按需下载模型（约 200 MB）。
 
 </details>
+
+---
+
+## 更新日志
+
+本项目持续维护更新，在工作台「设置」顶部将鼠标悬停在版本号上也可随时查看当前版本的更新内容。
+
+- **`v1.1.0`（2026-12-01）**：右侧支持更完整的文档与代码富文本预览；统一深色模式按钮与底部切换栏配色；内置批量读写与搜索加速工具；设置顶部新增版本号与悬停更新说明；修复多项交互与稳定性细节。
+- **`v1.0.0`（2026-12-01）**：首个 macOS 开源正式版，支持无侵入挂载、项目分区拖拽、本地离线语音、原生蜂群看板、产物面板与一键安装/修复/卸载。
+
+完整版本记录见 [CHANGELOG.md](./CHANGELOG.md)。
 
 ---
 

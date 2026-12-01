@@ -223,7 +223,10 @@ function buildChatMetaSummary(chat) {
     previousRemote: chat.previousRemote || '',
     previousRemotes: Array.isArray(chat.previousRemotes) ? chat.previousRemotes : [],
     messageCount: msgs.length,
-    lastPreview
+    lastPreview,
+    ...(chat.createdBy ? { createdBy: chat.createdBy } : {}),
+    ...(chat.parentChatId ? { parentChatId: chat.parentChatId } : {}),
+    ...(chat.parentChatTitle ? { parentChatTitle: chat.parentChatTitle } : {})
   };
 }
 
@@ -775,41 +778,93 @@ const SEARCH_STOPWORDS = new Set([
   'the', 'and', 'for', 'that', 'this', 'with', 'from', 'have', 'are', 'was', 'were', 'can', 'will', 'how', 'what', 'why', 'please', 'help'
 ]);
 
+function parseSearchInput(rawInput) {
+  let text = String(rawInput || '').trim();
+  const parsed = { role: '', status: '', folderHint: '' };
+  if (!text) return { cleanQuery: '', ...parsed };
+  text = text.replace(/(?:^|\s)(from|role):(me|user|you|ai|assistant)\b/gi, (_, _k, v) => {
+    const lv = v.toLowerCase();
+    parsed.role = (lv === 'me' || lv === 'user' || lv === 'you') ? 'user' : 'assistant';
+    return ' ';
+  });
+  text = text.replace(/(?:^|\s)is:(archived|active)\b/gi, (_, v) => {
+    parsed.status = v.toLowerCase();
+    return ' ';
+  });
+  text = text.replace(/(?:^|\s)in:([^\s]+)/gi, (_, v) => {
+    parsed.folderHint = v.trim().toLowerCase();
+    return ' ';
+  });
+  return { cleanQuery: text.replace(/\s+/g, ' ').trim(), ...parsed };
+}
+
 function tokenizeSearchQuery(rawQuery) {
   const q = String(rawQuery || '').trim().toLowerCase();
-  if (!q) return { raw: '', tokens: [] };
+  if (!q) return { raw: '', phrases: [], tokens: [], highlightTerms: [] };
+  const phrases = q.split(/\s+/).filter(Boolean).slice(0, 8);
   const tokens = new Set();
-  // English / numeric words (length >= 2)
-  for (const m of q.matchAll(/[a-z0-9_.-]{2,}/g)) {
-    if (!SEARCH_STOPWORDS.has(m[0])) tokens.add(m[0]);
+  const highlightSet = new Set();
+  if (q.length >= 2 && q.length <= 32) highlightSet.add(q);
+  for (const p of phrases) {
+    if (p.length >= 2 && !SEARCH_STOPWORDS.has(p)) {
+      tokens.add(p);
+      highlightSet.add(p);
+    }
   }
-  // CJK segments -> bigrams and trigrams + full segment if short
+  // English / numeric / code identifiers (length >= 2)
+  for (const m of q.matchAll(/[a-z0-9_./:-]{2,}/g)) {
+    if (!SEARCH_STOPWORDS.has(m[0])) {
+      tokens.add(m[0]);
+      highlightSet.add(m[0]);
+    }
+  }
+  // CJK segments -> full segment + bigrams + trigrams
   for (const m of q.matchAll(/[\p{Script=Han}]{2,}/gu)) {
     const seg = m[0];
-    if (seg.length <= 4 && !SEARCH_STOPWORDS.has(seg)) tokens.add(seg);
+    if (!SEARCH_STOPWORDS.has(seg)) {
+      if (seg.length <= 8) tokens.add(seg);
+      highlightSet.add(seg);
+    }
     for (let i = 0; i < seg.length - 1; i++) {
       const bi = seg.slice(i, i + 2);
       if (!SEARCH_STOPWORDS.has(bi)) tokens.add(bi);
     }
+    if (seg.length >= 3) {
+      for (let i = 0; i < seg.length - 2; i++) {
+        const tri = seg.slice(i, i + 3);
+        if (!SEARCH_STOPWORDS.has(tri)) tokens.add(tri);
+      }
+    }
   }
-  if (!tokens.size && q.length >= 1) tokens.add(q);
-  return { raw: q, tokens: Array.from(tokens).slice(0, 16) };
+  if (!tokens.size && q.length >= 1) {
+    tokens.add(q);
+    highlightSet.add(q);
+  }
+  const tokenArr = Array.from(tokens).slice(0, 24);
+  const highlightTerms = Array.from(highlightSet.size ? highlightSet : tokens)
+    .sort((a, b) => b.length - a.length)
+    .slice(0, 12);
+  return { raw: q, phrases, tokens: tokenArr, highlightTerms };
 }
 
-function extractBestSnippet(text, raw, tokens, maxLen = 130) {
-  const clean = String(text || '');
+function extractBestSnippet(text, raw, tokens, maxLen = 140) {
+  const clean = String(text || '').replace(/\s+/g, ' ').trim();
+  if (!clean) return '';
   const lower = clean.toLowerCase();
   let idx = raw ? lower.indexOf(raw) : -1;
   if (idx < 0) {
-    for (const tok of tokens) {
+    // Prefer longest matching token for best visual context
+    const ordered = [...tokens].sort((a, b) => b.length - a.length);
+    for (const tok of ordered) {
       idx = lower.indexOf(tok);
       if (idx >= 0) break;
     }
   }
   if (idx < 0) return '';
-  const start = Math.max(0, idx - 28);
+  const lead = Math.min(34, Math.floor(maxLen * 0.28));
+  const start = Math.max(0, idx - lead);
   const end = Math.min(clean.length, start + maxLen);
-  return (start > 0 ? '…' : '') + clean.slice(start, end).replace(/\s+/g, ' ') + (end < clean.length ? '…' : '');
+  return (start > 0 ? '…' : '') + clean.slice(start, end) + (end < clean.length ? '…' : '');
 }
 
 function toFtsClause(term, allowPrefix = true) {
@@ -839,9 +894,33 @@ function buildFtsQueries(rawQuery, tokens, forMemory = false) {
   return { strictQuery, broadQuery };
 }
 
-function searchChatsEngine({ q, scopeCwd = '', includeSubfolders = true, excludeChatId = '', limit = 60, forMemory = false } = {}) {
-  const { raw, tokens } = tokenizeSearchQuery(q);
-  if (!raw && !tokens.length) return { results: [], folders: [] };
+function searchChatsEngine({
+  q,
+  scopeCwd = '',
+  includeSubfolders = true,
+  excludeChatId = '',
+  limit = 60,
+  forMemory = false,
+  status = 'all', // all | active | archived
+  role = 'all',   // all | user | assistant
+  timeRange = 'all' // all | 7d | 30d
+} = {}) {
+  const startedAt = Date.now();
+  const parsed = forMemory ? { cleanQuery: String(q || '').trim(), role: '', status: '', folderHint: '' } : parseSearchInput(q);
+  const effectiveStatus = parsed.status || (['active', 'archived', 'all'].includes(status) ? status : 'all');
+  const effectiveRole = parsed.role || (['user', 'assistant', 'all'].includes(role) ? role : 'all');
+  const effectiveFolderHint = parsed.folderHint || '';
+  const now = Date.now();
+  const minUpdatedAt = timeRange === '7d'
+    ? now - 7 * 86400 * 1000
+    : timeRange === '30d'
+      ? now - 30 * 86400 * 1000
+      : 0;
+
+  const { raw, phrases, tokens, highlightTerms } = tokenizeSearchQuery(parsed.cleanQuery);
+  if (!raw && !tokens.length) {
+    return { results: [], folders: [], highlightTerms: [], totalHits: 0, durationMs: Date.now() - startedAt };
+  }
 
   const allWs = listWorkspacesWithHierarchy();
   const local = canonicalLocalWorkspace();
@@ -852,25 +931,40 @@ function searchChatsEngine({ q, scopeCwd = '', includeSubfolders = true, exclude
   }
 
   const inScopeCwd = (chatCwd) => {
-    if (!canonicalScope) return true;
-    return includeSubfolders
-      ? isSameOrSubpathOf(chatCwd, canonicalScope)
-      : chatCwd === canonicalScope;
+    if (canonicalScope) {
+      const ok = includeSubfolders
+        ? isSameOrSubpathOf(chatCwd, canonicalScope)
+        : chatCwd === canonicalScope;
+      if (!ok) return false;
+    }
+    if (effectiveFolderHint) {
+      const crumbs = getFolderBreadcrumbs(chatCwd, allWs);
+      const label = (chatCwd === local ? '默认工作区' : crumbs.map(b => b.title).join(' / ')).toLowerCase();
+      if (!label.includes(effectiveFolderHint)) return false;
+    }
+    return true;
+  };
+
+  const matchesStatus = (archived) => {
+    if (forMemory) return !archived;
+    if (effectiveStatus === 'active') return !archived;
+    if (effectiveStatus === 'archived') return !!archived;
+    return true;
   };
 
   let candidateChats = null;
   if (ftsEnabled && searchChatFtsStmt) {
     try {
-      const { strictQuery, broadQuery } = buildFtsQueries(q, tokens, forMemory);
+      const { strictQuery, broadQuery } = buildFtsQueries(parsed.cleanQuery, tokens, forMemory);
       const candidateIds = new Set();
-      const candidateCap = forMemory ? 25 : Math.max(limit * 2, 60);
-      const sqlLimit = Math.max(candidateCap * 4, 160);
+      const candidateCap = forMemory ? 25 : Math.max(limit * 3, 120);
+      const sqlLimit = Math.max(candidateCap * 4, 240);
 
       const collectFromFts = (matchExpr) => {
         if (!matchExpr || candidateIds.size >= candidateCap) return;
         for (const row of searchChatFtsStmt.all(matchExpr, sqlLimit)) {
           if (excludeChatId && row.id === excludeChatId) continue;
-          if (forMemory && row.archived) continue;
+          if (!matchesStatus(row.archived)) continue;
           const chatCwd = row.cwd || local;
           if (!inScopeCwd(chatCwd)) continue;
           candidateIds.add(row.id);
@@ -883,26 +977,34 @@ function searchChatsEngine({ q, scopeCwd = '', includeSubfolders = true, exclude
         collectFromFts(broadQuery);
       }
 
-      // Also scan lightweight chat_meta titles/notes for mid-word substring hits (e.g. "gravity" -> "Antigravity")
-      if (!forMemory && raw && candidateIds.size < candidateCap) {
+      // Lightweight metadata scan for mid-word substrings & history titles
+      if (!forMemory && candidateIds.size < candidateCap) {
         for (const m of listChatMetaStmt.all()) {
           if (candidateIds.has(m.id)) continue;
           if (excludeChatId && m.id === excludeChatId) continue;
+          if (!matchesStatus(m.archived)) continue;
+          if (minUpdatedAt && (m.updatedAt || 0) < minUpdatedAt) continue;
           const chatCwd = m.cwd || local;
           if (!inScopeCwd(chatCwd)) continue;
           const tLower = String(m.title || '').toLowerCase();
           const nLower = String(m.notes || '').toLowerCase();
-          if (tLower.includes(raw) || nLower.includes(raw)) {
+          if ((raw && (tLower.includes(raw) || nLower.includes(raw))) || phrases.some(p => tLower.includes(p))) {
             candidateIds.add(m.id);
             if (candidateIds.size >= candidateCap) break;
           }
         }
       }
 
-      candidateChats = [];
-      for (const id of candidateIds) {
-        const c = readChat(get.get(id));
-        if (c) candidateChats.push(c);
+      // L3 fallback full scan when FTS recall is sparse or query contains code/mid-word patterns
+      const hasSpecialSubstr = /[_./:-]/.test(raw) || (raw.length >= 3 && candidateIds.size < 16);
+      if (!forMemory && hasSpecialSubstr) {
+        candidateChats = null;
+      } else {
+        candidateChats = [];
+        for (const id of candidateIds) {
+          const c = readChat(get.get(id));
+          if (c) candidateChats.push(c);
+        }
       }
     } catch {
       candidateChats = null;
@@ -910,63 +1012,117 @@ function searchChatsEngine({ q, scopeCwd = '', includeSubfolders = true, exclude
   }
 
   const scored = [];
+  let totalHits = 0;
   const sourceChats = candidateChats || listAllChats.all().map(readChat).filter(Boolean);
   for (const c of sourceChats) {
     if (!c) continue;
     if (excludeChatId && c.id === excludeChatId) continue;
-    if (forMemory && c.archived) continue;
+    if (!matchesStatus(c.archived)) continue;
+    if (minUpdatedAt && (c.updatedAt || 0) < minUpdatedAt) continue;
 
     const chatCwd = c.cwd || local;
     if (!inScopeCwd(chatCwd)) continue;
 
-    const titleCombined = [c.title || '', ...(Array.isArray(c.titleHistory) ? c.titleHistory : [])].join(' ');
-    const titleLower = titleCombined.toLowerCase();
+    const primaryTitleLower = String(c.title || '').toLowerCase();
+    const historyTitleLower = (Array.isArray(c.titleHistory) ? c.titleHistory.join(' ') : '').toLowerCase();
     const notesLower = String(c.notes || '').toLowerCase();
     let score = 0;
     let matchCount = 0;
+    const coveredPhrases = new Set();
 
-    if (raw && titleLower.includes(raw)) { score += 12; matchCount++; }
-    if (raw && notesLower.includes(raw)) { score += 6; matchCount++; }
+    if (effectiveRole === 'all') {
+      if (raw && primaryTitleLower.includes(raw)) { score += 28; matchCount++; }
+      else if (raw && historyTitleLower.includes(raw)) { score += 18; matchCount++; }
+      if (raw && notesLower.includes(raw)) { score += 10; matchCount++; }
 
-    for (const tok of tokens) {
-      if (titleLower.includes(tok)) { score += 4; matchCount++; }
-      if (notesLower.includes(tok)) { score += 2; matchCount++; }
+      let titleTokHits = 0;
+      for (const p of phrases) {
+        if (primaryTitleLower.includes(p)) { titleTokHits++; coveredPhrases.add(p); }
+        else if (historyTitleLower.includes(p)) { titleTokHits += 0.7; coveredPhrases.add(p); }
+        else if (notesLower.includes(p)) { coveredPhrases.add(p); }
+      }
+      if (titleTokHits > 0) {
+        score += Math.min(20, titleTokHits * 6);
+        matchCount++;
+      }
+      for (const tok of tokens) {
+        if (primaryTitleLower.includes(tok)) score += 2.5;
+        else if (notesLower.includes(tok)) score += 1;
+      }
     }
 
-    let bestMsgSnippet = '';
-    let bestMsgScore = 0;
-    let bestMsgRole = '';
+    const msgMatches = [];
     const msgs = Array.isArray(c.messages) ? c.messages : [];
     for (let i = msgs.length - 1; i >= 0; i--) {
-      const txt = String(msgs[i]?.text || '');
+      const m = msgs[i];
+      if (!m) continue;
+      if (effectiveRole !== 'all' && m.role !== effectiveRole) continue;
+      const txt = String(m.text || '');
       if (!txt) continue;
       const lower = txt.toLowerCase();
       let msgScore = 0;
-      if (raw && lower.includes(raw)) msgScore += 8;
+      if (raw && lower.includes(raw)) msgScore += 18;
+      let hitPhrases = 0;
+      for (const p of phrases) {
+        if (lower.includes(p)) {
+          hitPhrases++;
+          coveredPhrases.add(p);
+        }
+      }
+      if (hitPhrases > 0) {
+        msgScore += hitPhrases * 6;
+        if (phrases.length >= 2 && hitPhrases === phrases.length) msgScore += 10;
+      }
       let hitTokens = 0;
       for (const tok of tokens) {
         if (lower.includes(tok)) hitTokens++;
       }
-      msgScore += hitTokens * 2;
+      msgScore += Math.min(10, hitTokens * 1.8);
+
       if (msgScore > 0) {
         matchCount++;
-        score += Math.min(msgScore, 10);
-        if (msgScore > bestMsgScore) {
-          bestMsgScore = msgScore;
-          bestMsgRole = msgs[i]?.role || '';
-          bestMsgSnippet = extractBestSnippet(txt, raw, tokens, forMemory ? 360 : 120);
-        }
+        msgMatches.push({
+          msgIndex: i,
+          role: m.role || 'assistant',
+          time: m.time || c.updatedAt || 0,
+          score: msgScore,
+          snippet: extractBestSnippet(txt, raw, highlightTerms.length ? highlightTerms : tokens, forMemory ? 360 : 140)
+        });
       }
     }
 
+    if (msgMatches.length) {
+      msgMatches.sort((a, b) => (b.score !== a.score ? b.score - a.score : b.msgIndex - a.msgIndex));
+      // Best single message + logarithmic bonus for multiple hits (prevents giant noisy chats from dominating)
+      score += msgMatches[0].score + Math.log2(1 + msgMatches.length) * 3.5;
+    }
+
     if (score <= 0) continue;
-    // For automatic AI memory injection, require stronger relevance to avoid noise
-    if (forMemory && score < 4 && !titleLower.includes(raw)) continue;
+    // Full query coverage bonus across title + messages
+    if (phrases.length >= 2 && coveredPhrases.size === phrases.length) {
+      score += 16;
+    }
+    // Recency boost (smooth tie-breaker favoring recent conversations)
+    const ageMs = Math.max(0, now - (c.updatedAt || 0));
+    if (ageMs < 86400 * 1000) score += 5;
+    else if (ageMs < 7 * 86400 * 1000) score += 3.5;
+    else if (ageMs < 30 * 86400 * 1000) score += 1.5;
+    if (!c.archived) score += 2;
+
+    if (forMemory && score < 8 && !primaryTitleLower.includes(raw)) continue;
 
     const breadcrumbs = getFolderBreadcrumbs(chatCwd, allWs);
     const folderLabel = chatCwd === local
-      ? '默认工作区'
+      ? '独立对话'
       : breadcrumbs.map(b => b.title).join(' / ');
+
+    const topMatches = msgMatches.slice(0, 3).map(({ msgIndex, role: r, time, snippet }) => ({
+      msgIndex,
+      role: r,
+      time,
+      snippet
+    }));
+    totalHits += Math.max(1, matchCount);
 
     scored.push({
       id: c.id,
@@ -975,10 +1131,13 @@ function searchChatsEngine({ q, scopeCwd = '', includeSubfolders = true, exclude
       folderLabel,
       archived: !!c.archived,
       pinned: !!c.pinned,
-      snippet: bestMsgSnippet || (c.notes ? extractBestSnippet(c.notes, raw, tokens, 120) : ''),
-      role: bestMsgRole,
+      ...(c.createdBy ? { createdBy: c.createdBy } : {}),
+      snippet: topMatches[0]?.snippet || (c.notes ? extractBestSnippet(c.notes, raw, highlightTerms, 130) : ''),
+      role: topMatches[0]?.role || '',
+      bestMatchIndex: topMatches.length ? topMatches[0].msgIndex : -1,
+      matches: topMatches,
       matchCount,
-      score,
+      score: Math.round(score * 10) / 10,
       updatedAt: c.updatedAt || 0,
       messageCount: msgs.length
     });
@@ -991,7 +1150,7 @@ function searchChatsEngine({ q, scopeCwd = '', includeSubfolders = true, exclude
 
   // Also search matching project/sub-folder names
   const folders = [];
-  if (!forMemory) {
+  if (!forMemory && effectiveRole === 'all' && effectiveStatus !== 'archived') {
     for (const ws of allWs) {
       if (ws.isDefault) continue;
       if (canonicalScope && !isSameOrSubpathOf(ws.path, canonicalScope)) continue;
@@ -1012,7 +1171,10 @@ function searchChatsEngine({ q, scopeCwd = '', includeSubfolders = true, exclude
 
   return {
     results: scored.slice(0, limit),
-    folders: folders.slice(0, 15)
+    folders: folders.slice(0, 10),
+    highlightTerms,
+    totalHits,
+    durationMs: Date.now() - startedAt
   };
 }
 
@@ -1865,6 +2027,9 @@ function plain(chat, { includeMessages = true } = {}) {
     waitingApproval: Boolean(activeTurn?.approval),
     interrupted: !!chat.pending && !isWorking,
     lastError: chat.lastError || '',
+    ...(chat.createdBy ? { createdBy: chat.createdBy } : {}),
+    ...(chat.parentChatId ? { parentChatId: chat.parentChatId } : {}),
+    ...(chat.parentChatTitle ? { parentChatTitle: chat.parentChatTitle } : {}),
     hasDraft: Boolean(hasDraftStmt.get(chat.id)),
     queue: publicQueue(chat.id),
     swarm: publicSwarmSummary(swarmRuntime.getSummaryForChat(chat)),
@@ -1900,6 +2065,9 @@ function plainFromMeta(meta) {
     waitingApproval: Boolean(activeTurn?.approval),
     interrupted: !!meta.pending && !isWorking,
     lastError: meta.lastError || '',
+    ...(meta.createdBy ? { createdBy: meta.createdBy } : {}),
+    ...(meta.parentChatId ? { parentChatId: meta.parentChatId } : {}),
+    ...(meta.parentChatTitle ? { parentChatTitle: meta.parentChatTitle } : {}),
     hasDraft: Boolean(hasDraftStmt.get(meta.id)),
     queue: publicQueue(meta.id),
     swarm: publicSwarmSummary(swarmRuntime.getSummaryForChat(meta)),
@@ -2969,22 +3137,370 @@ acp.onElicitation = (id, params = {}) => {
   });
 };
 
+function isFastMcpEnabled() {
+  try {
+    const row = getKv.get('preferences');
+    const parsed = row ? JSON.parse(row.value) : {};
+    return parsed.fastMcpEnabled !== false;
+  } catch {
+    return true;
+  }
+}
+
 function buildWorkbenchMcpServers(chat) {
+  const servers = [];
   const addr = server?.address?.();
-  if (!addr || typeof addr !== 'object' || !addr.port) return [];
-  const mcpScript = join(root, 'workbench-chats-mcp.mjs');
-  if (!statSync(mcpScript, { throwIfNoEntry: false })?.isFile()) return [];
-  return [{
-    name: 'workbench_chats',
-    command: process.execPath,
-    args: [mcpScript],
-    env: [
-      { name: 'WORKBENCH_API_URL', value: `http://127.0.0.1:${addr.port}` },
-      { name: 'WORKBENCH_API_KEY', value: token },
-      { name: 'WORKBENCH_CHAT_ID', value: chat.id },
-      { name: 'WORKBENCH_CHAT_CWD', value: chat.cwd || '' }
-    ]
-  }];
+  if (addr && typeof addr === 'object' && addr.port) {
+    const mcpScript = join(root, 'workbench-chats-mcp.mjs');
+    if (statSync(mcpScript, { throwIfNoEntry: false })?.isFile()) {
+      servers.push({
+        name: 'workbench_chats',
+        command: process.execPath,
+        args: [mcpScript],
+        env: [
+          { name: 'WORKBENCH_API_URL', value: `http://127.0.0.1:${addr.port}` },
+          { name: 'WORKBENCH_API_KEY', value: token },
+          { name: 'WORKBENCH_CHAT_ID', value: chat.id },
+          { name: 'WORKBENCH_CHAT_CWD', value: chat.cwd || '' }
+        ]
+      });
+    }
+  }
+  if (isFastMcpEnabled()) {
+    const fastScript = join(root, 'workbench-fast-mcp.mjs');
+    if (statSync(fastScript, { throwIfNoEntry: false })?.isFile()) {
+      servers.push({
+        name: 'workbench_fast',
+        command: process.execPath,
+        args: [fastScript],
+        env: [
+          { name: 'WORKBENCH_CHAT_CWD', value: chat.cwd || localWorkspace }
+        ]
+      });
+    }
+  }
+  return servers;
+}
+
+function estimateTextTokens(raw) {
+  const s = typeof raw === 'string' ? raw : (raw ? JSON.stringify(raw) : '');
+  if (!s) return 0;
+  let cjk = 0;
+  for (let i = 0; i < s.length; i++) {
+    if (s.charCodeAt(i) > 0x2e7f) cjk++;
+  }
+  const ascii = s.length - cjk;
+  return Math.max(1, Math.round(cjk / 1.45 + ascii / 3.8));
+}
+
+function readTranscriptCacheTelemetry(chat) {
+  const ids = [chat?.remote, chat?.previousRemote, ...(Array.isArray(chat?.previousRemotes) ? chat.previousRemotes : [])]
+    .filter(x => typeof x === 'string' && /^[a-f0-9-]{8,}$/i.test(x));
+  if (!ids.length) return null;
+  const brainDirs = getWorkbenchBrainDirs();
+  for (const sid of ids) {
+    for (const dir of brainDirs) {
+      const logPath = join(dir, sid, '.system_generated', 'logs', 'transcript.jsonl');
+      const st = statSync(logPath, { throwIfNoEntry: false });
+      if (!st?.isFile()) continue;
+      try {
+        const text = readFileSync(logPath, 'utf8');
+        let cached = 0;
+        let promptTotal = 0;
+        for (const line of text.split('\n')) {
+          if (!line.trim()) continue;
+          let obj;
+          try { obj = JSON.parse(line); } catch { continue; }
+          const u = obj.usage || obj.token_usage || obj.metadata?.usage;
+          if (!u || typeof u !== 'object') continue;
+          const c = Number(u.cached_content_token_count ?? u.cached_tokens ?? u.cache_read_input_tokens ?? 0);
+          const p = Number(u.prompt_token_count ?? u.input_tokens ?? 0);
+          if (c > 0) cached += c;
+          if (p > 0) promptTotal += p;
+        }
+        if (promptTotal > 0) {
+          return {
+            cachedTokens: cached,
+            totalInputTokens: promptTotal,
+            hitRatePct: Math.min(100, Math.round((cached / promptTotal) * 100)),
+            source: 'transcript'
+          };
+        }
+      } catch {}
+    }
+  }
+  return null;
+}
+
+function buildContextBreakdown(chat) {
+  const msgs = Array.isArray(chat?.messages) ? chat.messages : [];
+  let userTokens = 0;
+  let assistantTokens = 0;
+  let thinkingTokens = 0;
+  let toolTokens = 0;
+  const turns = [];
+  const heavyTools = [];
+
+  let curTurn = null;
+  let turnNumber = 0;
+
+  for (const m of msgs) {
+    if (!m) continue;
+    if (m.role === 'user') {
+      turnNumber++;
+      const uTok = estimateTextTokens(m.text || '') +
+        (Array.isArray(m.attachmentsMeta) ? m.attachmentsMeta.reduce((s, a) => s + (a?.kind === 'image' ? 320 : 120), 0) : 0);
+      userTokens += uTok;
+      curTurn = {
+        turnIndex: turnNumber,
+        userPreview: String(m.text || '').replace(/\s+/g, ' ').trim().slice(0, 60),
+        userTokens: uTok,
+        assistantTokens: 0,
+        thinkingTokens: 0,
+        toolTokens: 0,
+        toolCount: 0,
+        totalTokens: uTok,
+        durationMs: 0,
+        model: ''
+      };
+      turns.push(curTurn);
+    } else if (m.role === 'assistant') {
+      if (!curTurn) {
+        turnNumber++;
+        curTurn = {
+          turnIndex: turnNumber,
+          userPreview: '（系统/接续回复）',
+          userTokens: 0,
+          assistantTokens: 0,
+          thinkingTokens: 0,
+          toolTokens: 0,
+          toolCount: 0,
+          totalTokens: 0,
+          durationMs: 0,
+          model: ''
+        };
+        turns.push(curTurn);
+      }
+      const aTok = estimateTextTokens(m.text || '');
+      assistantTokens += aTok;
+      curTurn.assistantTokens += aTok;
+      if (Number.isFinite(m.meta?.durationMs)) curTurn.durationMs += Number(m.meta.durationMs);
+      if (m.meta?.model) curTurn.model = m.meta.model;
+
+      let tThink = 0;
+      let tTool = 0;
+      for (const b of Array.isArray(m.blocks) ? m.blocks : []) {
+        if (!b) continue;
+        if (b.type === 'thinking') {
+          tThink += estimateTextTokens(b.text || '');
+        } else if (b.type === 'tool') {
+          curTurn.toolCount++;
+          const tok = estimateTextTokens(b.rawInput) + estimateTextTokens(b.rawOutput) + estimateTextTokens(b.content);
+          tTool += tok;
+          if (tok >= 80) {
+            heavyTools.push({
+              title: String(b.title || b.name || '工具调用').slice(0, 64),
+              tokens: tok,
+              turnIndex: curTurn.turnIndex
+            });
+          }
+        }
+      }
+      thinkingTokens += tThink;
+      toolTokens += tTool;
+      curTurn.thinkingTokens += tThink;
+      curTurn.toolTokens += tTool;
+      curTurn.totalTokens = curTurn.userTokens + curTurn.assistantTokens + curTurn.thinkingTokens + curTurn.toolTokens;
+    }
+  }
+
+  heavyTools.sort((a, b) => b.tokens - a.tokens);
+  const used = Number(chat?.usage?.used) || 0;
+  const size = Number(chat?.usage?.size) || 0;
+  const pct = size > 0 ? Math.min(100, Math.max(0, Math.round((used / size) * 100))) : 0;
+  const msgSum = userTokens + assistantTokens + thinkingTokens + toolTokens;
+  const baseTokens = used > msgSum ? (used - msgSum) : (turns.length ? Math.round(msgSum * 0.12) : 0);
+  const totalEstimated = msgSum + baseTokens;
+
+  let cache = readTranscriptCacheTelemetry(chat);
+  if (!cache) {
+    // Prefix cache estimate for multi-turn sessions (prior turns + system base reused on latest turn)
+    const latestTurnTokens = turns.at(-1)?.totalTokens || 0;
+    const prefixTokens = Math.max(0, totalEstimated - latestTurnTokens);
+    const totalInput = Math.max(1, totalEstimated);
+    const hitRatePct = turns.length >= 2 ? Math.min(92, Math.round((prefixTokens / totalInput) * 100)) : 0;
+    cache = {
+      cachedTokens: turns.length >= 2 ? prefixTokens : 0,
+      totalInputTokens: totalEstimated,
+      hitRatePct,
+      source: 'estimated'
+    };
+  }
+
+  const toolSharePct = totalEstimated > 0 ? Math.round((toolTokens / totalEstimated) * 100) : 0;
+  let recommendation = '';
+  let recommendCompact = false;
+  if (pct >= 75) {
+    recommendCompact = true;
+    recommendation = '上下文已超 75%，建议立即执行 /compact 压缩历史，既提速又能显著节省额度。';
+  } else if (toolSharePct >= 45 && turns.length >= 3) {
+    recommendCompact = true;
+    recommendation = `工具调用输出占用了约 ${toolSharePct}% 上下文，压缩上下文可释放大量空间。`;
+  } else if (turns.length >= 10 && pct >= 50) {
+    recommendation = '对话轮次较多，前缀缓存命中率较高；进入新子任务时可考虑 /compact 或新开对话。';
+  }
+
+  return {
+    usage: { used, size, pct },
+    composition: { userTokens, assistantTokens, thinkingTokens, toolTokens, baseTokens, totalEstimated, toolSharePct },
+    cache,
+    turns: turns.slice(-24),
+    totalTurns: turns.length,
+    heavyTools: heavyTools.slice(0, 5),
+    recommendCompact,
+    recommendation
+  };
+}
+
+let cachedUsageAnalytics = null;
+let cachedUsageAnalyticsAt = 0;
+
+function buildUsageAnalytics(days = 91) {
+  const safeDays = Math.max(14, Math.min(365, Number(days) || 91));
+  const now = Date.now();
+  if (cachedUsageAnalytics && cachedUsageAnalytics.days === safeDays && (now - cachedUsageAnalyticsAt) < 15000) {
+    return cachedUsageAnalytics;
+  }
+
+  const dayKey = (ts) => {
+    const d = new Date(ts);
+    const y = d.getFullYear();
+    const m = String(d.getMonth() + 1).padStart(2, '0');
+    const dd = String(d.getDate()).padStart(2, '0');
+    return `${y}-${m}-${dd}`;
+  };
+
+  const today = new Date();
+  today.setHours(0, 0, 0, 0);
+  const startMs = today.getTime() - (safeDays - 1) * 86400000;
+  const recent30Ms = today.getTime() - 29 * 86400000;
+
+  const dailyMap = new Map();
+  for (let i = 0; i < safeDays; i++) {
+    const k = dayKey(startMs + i * 86400000);
+    dailyMap.set(k, { date: k, turns: 0, messages: 0 });
+  }
+
+  const modelStats = new Map(); // name -> { turns, durationSum, durationCount }
+  const projectStats = new Map(); // cwd -> { path, label, chats, turns }
+  let totalChats = 0;
+  let activeChats = 0;
+  let archivedChats = 0;
+  let totalUserTurns = 0;
+  let totalAssistantTurns = 0;
+  let recentTurns30d = 0;
+  let totalDurationMs = 0;
+  let durationSamples = 0;
+  let totalEstimatedTokens = 0;
+
+  const localCwd = canonicalLocalWorkspace();
+  for (const row of db.prepare('SELECT record FROM chats').all()) {
+    let c;
+    try { c = JSON.parse(row.record); } catch { continue; }
+    totalChats++;
+    if (c.archived) archivedChats++;
+    else activeChats++;
+
+    const cwd = c.cwd || localCwd;
+    const pLabel = cwd === localCwd ? '独立对话' : (basename(cwd) || cwd);
+    let pRec = projectStats.get(cwd);
+    if (!pRec) {
+      pRec = { path: cwd, label: pLabel, chats: 0, turns: 0 };
+      projectStats.set(cwd, pRec);
+    }
+    pRec.chats++;
+
+    const msgs = Array.isArray(c.messages) ? c.messages : [];
+    for (const m of msgs) {
+      if (!m) continue;
+      totalEstimatedTokens += estimateTextTokens(m.text || '');
+      const t = Number(m.meta?.endedAt || m.time || c.updatedAt || 0);
+      if (m.role === 'user') {
+        totalUserTurns++;
+        pRec.turns++;
+        if (t >= recent30Ms) recentTurns30d++;
+        if (t >= startMs) {
+          const dk = dayKey(t);
+          const bucket = dailyMap.get(dk);
+          if (bucket) { bucket.turns++; bucket.messages++; }
+        }
+      } else if (m.role === 'assistant') {
+        totalAssistantTurns++;
+        if (t >= startMs) {
+          const dk = dayKey(t);
+          const bucket = dailyMap.get(dk);
+          if (bucket) bucket.messages++;
+        }
+        const dur = Number(m.meta?.durationMs);
+        if (Number.isFinite(dur) && dur > 0 && dur < 3600000) {
+          totalDurationMs += dur;
+          durationSamples++;
+        }
+        const mName = String(m.meta?.model || '').trim();
+        if (mName) {
+          let ms = modelStats.get(mName);
+          if (!ms) { ms = { name: mName, turns: 0, durationSum: 0, durationCount: 0 }; modelStats.set(mName, ms); }
+          ms.turns++;
+          if (Number.isFinite(dur) && dur > 0 && dur < 3600000) {
+            ms.durationSum += dur;
+            ms.durationCount++;
+          }
+        }
+      }
+    }
+  }
+
+  const heatmapRaw = [...dailyMap.values()];
+  const maxDayTurns = Math.max(1, ...heatmapRaw.map(d => d.turns));
+  const heatmap = heatmapRaw.map(d => ({
+    ...d,
+    level: d.turns === 0 ? 0 : d.turns >= Math.ceil(maxDayTurns * 0.75) ? 4 : d.turns >= Math.ceil(maxDayTurns * 0.45) ? 3 : d.turns >= Math.ceil(maxDayTurns * 0.2) ? 2 : 1
+  }));
+
+  const totalModelTurns = [...modelStats.values()].reduce((s, m) => s + m.turns, 0) || 1;
+  const models = [...modelStats.values()]
+    .sort((a, b) => b.turns - a.turns)
+    .slice(0, 8)
+    .map(m => ({
+      name: m.name,
+      turns: m.turns,
+      avgDurationMs: m.durationCount ? Math.round(m.durationSum / m.durationCount) : 0,
+      sharePct: Math.round((m.turns / totalModelTurns) * 100)
+    }));
+
+  const projects = [...projectStats.values()]
+    .sort((a, b) => b.turns - a.turns || b.chats - a.chats)
+    .slice(0, 6);
+
+  cachedUsageAnalytics = {
+    days: safeDays,
+    generatedAt: now,
+    summary: {
+      totalChats,
+      activeChats,
+      archivedChats,
+      totalUserTurns,
+      totalAssistantTurns,
+      recentTurns30d,
+      avgDurationMs: durationSamples ? Math.round(totalDurationMs / durationSamples) : 0,
+      totalEstimatedTokens
+    },
+    heatmap,
+    models,
+    projects
+  };
+  cachedUsageAnalyticsAt = now;
+  return cachedUsageAnalytics;
 }
 
 async function openChat(chat) {
@@ -3955,6 +4471,8 @@ const assets = new Map([
   ['/rightbar.js', ['rightbar.js', 'application/javascript']],
   ['/swarm-view.js', ['swarm-view.js', 'application/javascript']],
   ['/references.js', ['references.js', 'application/javascript']],
+  ['/safe-guard.js', ['safe-guard.js', 'application/javascript']],
+  ['/version.js', ['version.js', 'application/javascript']],
   ['/chat-links.mjs', ['chat-links.mjs', 'application/javascript']]
 ]);
 
@@ -3992,6 +4510,7 @@ const server = createServer(async (req, res) => {
       (req.method === 'GET' && /^\/api\/chats\/[a-f0-9-]+\/attachments\/[a-f0-9-]+$/i.test(path)) ||
       (req.method === 'GET' && /^\/api\/chats\/[a-f0-9-]+\/swarm-frame$/i.test(path)) ||
       (req.method === 'GET' && /^\/api\/chats\/[a-f0-9-]+\/artifact-raw$/i.test(path)) ||
+      (req.method === 'GET' && /^\/api\/chats\/[a-f0-9-]+\/file-raw$/i.test(path)) ||
       (req.method === 'GET' && path === '/api/data/export');
     const suppliedKey = req.headers['x-workbench-key'] || (allowQueryKey ? reqUrl.searchParams.get('key') : '');
     if (suppliedKey !== token) return json(res, 403, { error: '请从工作台窗口打开。' });
@@ -4468,8 +4987,12 @@ const server = createServer(async (req, res) => {
       const q = (reqUrl.searchParams.get('q') || '').trim();
       const scopeCwd = (reqUrl.searchParams.get('scope') || '').trim();
       const includeSubfolders = reqUrl.searchParams.get('includeSubfolders') !== '0';
-      if (!q) return json(res, 200, { results: [], folders: [] });
-      const found = searchChatsEngine({ q, scopeCwd, includeSubfolders, limit: 60 });
+      const status = (reqUrl.searchParams.get('status') || 'all').trim();
+      const role = (reqUrl.searchParams.get('role') || 'all').trim();
+      const timeRange = (reqUrl.searchParams.get('timeRange') || 'all').trim();
+      const limit = Math.max(1, Math.min(100, Number(reqUrl.searchParams.get('limit')) || 60));
+      if (!q) return json(res, 200, { results: [], folders: [], highlightTerms: [], totalHits: 0, durationMs: 0 });
+      const found = searchChatsEngine({ q, scopeCwd, includeSubfolders, status, role, timeRange, limit });
       return json(res, 200, found);
     }
 
@@ -4614,6 +5137,11 @@ const server = createServer(async (req, res) => {
 
       broadcast({ type: 'workspaces_changed' });
       return json(res, 200, { ok: true, path: target, meta });
+    }
+
+    if (path === '/api/analytics/usage' && req.method === 'GET') {
+      const days = Number(reqUrl.searchParams.get('days')) || 91;
+      return json(res, 200, buildUsageAnalytics(days));
     }
 
     if (path === '/api/data/stats' && req.method === 'GET') {
@@ -4934,10 +5462,19 @@ const server = createServer(async (req, res) => {
       const realCwd = realpathSync(location);
       const defaultSelection = readDefaultSelection();
       const customTitle = String(data.title || '').trim().slice(0, 80);
+      const createdBy = data.createdBy === 'ai' ? 'ai' : undefined;
+      const parentChatId = String(data.parentChatId || '').trim() || undefined;
+      const parentChat = parentChatId ? readChat(get.get(parentChatId)) : null;
+      const parentChatTitle = parentChatId
+        ? (String(data.parentChatTitle || parentChat?.title || '').trim().slice(0, 80) || undefined)
+        : undefined;
       const chat = {
         id: randomUUID(),
         title: customTitle || '新对话',
         ...(customTitle ? { customTitle: true } : {}),
+        ...(createdBy ? { createdBy } : {}),
+        ...(parentChatId ? { parentChatId } : {}),
+        ...(parentChatTitle ? { parentChatTitle } : {}),
         messages: [],
         cwd: realCwd,
         ...(defaultSelection ? { selection: defaultSelection } : {}),
@@ -5069,7 +5606,7 @@ const server = createServer(async (req, res) => {
       }
     }
 
-    const route = path.match(/^\/api\/chats\/([a-f0-9-]+)\/(options|send|cancel|permission|question|permission-mode|files|dirs|snapshot|messages|dispatch|rules|title|branch|flags|move|reconnect|commands|tree|file|changes|open-in|copy-file|exec|upload|queue|swarm|swarm-member|swarm-frame|overview|artifact|artifact-raw|subagent)$/);
+    const route = path.match(/^\/api\/chats\/([a-f0-9-]+)\/(options|send|cancel|permission|question|permission-mode|files|dirs|snapshot|messages|dispatch|rules|title|branch|rewind|context-breakdown|flags|move|reconnect|commands|tree|file|file-raw|changes|open-in|copy-file|exec|upload|queue|swarm|swarm-member|swarm-frame|overview|artifact|artifact-raw|subagent)$/);
     if (!route) return json(res, 404, { error: `请求的接口不存在：${path}`, code: 'AG_HTTP_404' });
     const chat = readChat(get.get(route[1]));
     if (!chat) return json(res, 404, { error: '找不到该会话。', code: 'AG_HTTP_404' });
@@ -5080,6 +5617,50 @@ const server = createServer(async (req, res) => {
         return json(res, 415, {error:'附件上传格式无效。'});
       }
       return json(res, 201, await stageAttachment(req, chat, reqUrl.searchParams));
+    }
+
+    if (action === 'context-breakdown' && req.method === 'GET') {
+      return json(res, 200, buildContextBreakdown(chat));
+    }
+
+    if (action === 'rewind' && req.method === 'POST') {
+      if (live(chat) || opened.get(chat.id)?.busy || connecting.has(chat.id)) {
+        return json(res, 409, { error: '请等待当前回复结束后再编辑历史消息。' });
+      }
+      const data = await body(req).catch(() => ({}));
+      const idx = Number(data.index);
+      const msgs = Array.isArray(chat.messages) ? chat.messages : [];
+      if (!Number.isInteger(idx) || idx < 0 || idx >= msgs.length) {
+        return json(res, 400, { error: '无效的消息位置。' });
+      }
+      if (msgs[idx]?.role !== 'user') {
+        return json(res, 400, { error: '只能编辑自己发送的历史消息。' });
+      }
+      const removedTail = msgs.slice(idx);
+      if (removedTail.length) {
+        if (!Array.isArray(chat.editBackups)) chat.editBackups = [];
+        chat.editBackups.push({ at: Date.now(), fromIndex: idx, messages: removedTail });
+        if (chat.editBackups.length > 10) chat.editBackups = chat.editBackups.slice(-10);
+      }
+      chat.messages = msgs.slice(0, idx);
+      if (chat.remote) {
+        chat.previousRemote = chat.remote;
+        if (!Array.isArray(chat.previousRemotes)) chat.previousRemotes = [];
+        if (!chat.previousRemotes.includes(chat.remote)) chat.previousRemotes.push(chat.remote);
+      }
+      delete chat.remote;
+      delete chat.pending;
+      delete chat.lastError;
+      delete chat.usage;
+      if (chat.messages.length > 0) chat.recoveryCount = chat.messages.length;
+      else delete chat.recoveryCount;
+      opened.delete(chat.id);
+      chatQueues.delete(chat.id);
+      cachedUsageAnalyticsAt = 0;
+      save(chat, { touchUpdatedAt: false });
+      archiveChat(chat);
+      broadcast({ type: 'chat_updated', chatId: chat.id, chat: plain(chat, { includeMessages: false }) });
+      return json(res, 200, { ok: true, chat: plain(chat) });
     }
 
     if (action === 'branch' && req.method === 'POST') {
@@ -5362,6 +5943,85 @@ const server = createServer(async (req, res) => {
       return json(res, 200, await readWorkspaceFile(chat.cwd, relPath));
     }
 
+    if (action === 'file-raw' && req.method === 'GET') {
+      const rawPath = String(reqUrl.searchParams.get('path') || '').trim();
+      const baseParam = String(reqUrl.searchParams.get('base') || '').trim();
+      if (!rawPath) return json(res, 400, { error: '请指定要预览的文件路径。' });
+      let resolved = null;
+      if (baseParam && !isAbsolute(rawPath) && !rawPath.startsWith('~/')) {
+        try {
+          const baseRes = await resolvePreviewOrOpenPath(chat.cwd, baseParam, false);
+          const baseDir = statSync(baseRes.target, { throwIfNoEntry: false })?.isDirectory()
+            ? baseRes.target
+            : dirname(baseRes.target);
+          resolved = await resolvePreviewOrOpenPath(baseDir, rawPath, false);
+        } catch {}
+      }
+      if (!resolved) {
+        try {
+          resolved = await resolvePreviewOrOpenPath(chat.cwd, rawPath, false);
+        } catch (err) {
+          return json(res, err?.code === 'ENOENT' ? 404 : 400, { error: err?.code === 'ENOENT' ? '找不到该文件。' : (err?.message || '无法预览该文件。') });
+        }
+      }
+      const st = statSync(resolved.target, { throwIfNoEntry: false });
+      if (!st?.isFile()) return json(res, 404, { error: '文件不存在。' });
+      const lower = resolved.target.toLowerCase();
+      const extMatch = lower.match(/(\.[a-z0-9]+)$/);
+      const ext = extMatch ? extMatch[1] : '';
+      const allowedMimes = {
+        '.html': 'text/html; charset=utf-8',
+        '.htm': 'text/html; charset=utf-8',
+        '.svg': 'image/svg+xml; charset=utf-8',
+        '.pdf': 'application/pdf',
+        '.png': 'image/png',
+        '.jpg': 'image/jpeg',
+        '.jpeg': 'image/jpeg',
+        '.webp': 'image/webp',
+        '.gif': 'image/gif',
+        '.bmp': 'image/bmp',
+        '.ico': 'image/x-icon',
+        '.avif': 'image/avif'
+      };
+      const mime = allowedMimes[ext];
+      if (!mime) return json(res, 415, { error: '不支持以此方式预览该文件类型。' });
+      const maxSize = ext === '.pdf' ? 50 * 1024 * 1024 : (ext === '.html' || ext === '.htm' || ext === '.svg' ? 4 * 1024 * 1024 : 15 * 1024 * 1024);
+      if (st.size > maxSize) return json(res, 413, { error: '文件过大，无法在工作台内直接预览。' });
+
+      if (ext === '.html' || ext === '.htm') {
+        const theme = reqUrl.searchParams.get('theme') === 'light' ? 'light' : 'dark';
+        const isDark = theme === 'dark';
+        const themeShim = `<style data-ag-theme="${theme}">:root{color-scheme:${theme};--background:${isDark ? '#151517' : '#ffffff'};--foreground:${isDark ? '#ececef' : '#18181b'};--card:${isDark ? '#1c1c20' : '#f8f9fb'};--card-border:${isDark ? '#2c2c33' : '#e4e4e7'};--border:${isDark ? '#2c2c33' : '#e4e4e7'};--muted:${isDark ? '#232329' : '#f4f4f5'};--muted-foreground:${isDark ? '#9898a6' : '#71717a'};--primary:#5b8cff;--primary-foreground:#ffffff;--accent:${isDark ? '#262938' : '#eef2ff'};--link:#6da2ff;--success:#22c55e;--warning:#f59e0b;--error:#ef4444;}html,body{background:var(--background);color:var(--foreground);font-family:-apple-system,BlinkMacSystemFont,"SF Pro Text","PingFang SC",sans-serif;margin:0;padding:12px;box-sizing:border-box;}</style>`;
+        let html = readFileSync(resolved.target, 'utf8');
+        if (/<head[^>]*>/i.test(html)) html = html.replace(/<head[^>]*>/i, m => m + themeShim);
+        else html = themeShim + html;
+        const buf = Buffer.from(html, 'utf8');
+        res.writeHead(200, {
+          'Content-Type': mime,
+          'Content-Length': String(buf.length),
+          'Cache-Control': 'no-store',
+          'Content-Security-Policy': "default-src 'self' 'unsafe-inline' 'unsafe-eval' data: blob:; img-src 'self' data: blob: https:; frame-ancestors 'self'",
+          'X-Content-Type-Options': 'nosniff'
+        });
+        return res.end(buf);
+      }
+
+      const headers = {
+        'Content-Type': mime,
+        'Content-Length': String(st.size),
+        'Cache-Control': ext === '.pdf' ? 'private, max-age=120' : 'private, max-age=300',
+        'X-Content-Type-Options': 'nosniff'
+      };
+      if (ext === '.svg') {
+        headers['Content-Security-Policy'] = "default-src 'none'; style-src 'unsafe-inline'; img-src data:; frame-ancestors 'self'";
+      } else if (ext === '.pdf') {
+        headers['Content-Disposition'] = 'inline';
+      }
+      res.writeHead(200, headers);
+      createReadStream(resolved.target).pipe(res);
+      return;
+    }
+
     if (action === 'changes' && req.method === 'GET') {
       return json(res, 200, await workspaceChanges(chat.cwd, chat.touchedPaths || []));
     }
@@ -5467,7 +6127,7 @@ const server = createServer(async (req, res) => {
       return json(res, 200, result);
     }
 
-    if (live(chat) && !active.has(chat.remote) && !['files', 'dirs', 'tree', 'file', 'changes', 'commands', 'open-in', 'swarm', 'swarm-member', 'swarm-frame', 'overview', 'artifact', 'artifact-raw', 'subagent', 'messages', 'flags', 'title', 'dispatch'].includes(action)) {
+    if (live(chat) && !active.has(chat.remote) && !['files', 'dirs', 'tree', 'file', 'file-raw', 'changes', 'commands', 'open-in', 'swarm', 'swarm-member', 'swarm-frame', 'overview', 'artifact', 'artifact-raw', 'subagent', 'context-breakdown', 'messages', 'flags', 'title', 'dispatch'].includes(action)) {
       return json(res, 409, { error: '该会话正在另一个窗口运行。' });
     }
 
