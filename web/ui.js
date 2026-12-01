@@ -4023,8 +4023,8 @@ function createMessageActions(msg, msgIdx, isLatest, isUser) {
       editBtn.append(icon('edit-outline', { size: 15 }));
       editBtn.onclick = () => {
         if (!chat || running) return;
-        const bubbleEl = editBtn.closest('.msg-user')?.querySelector('.msg-user-bubble');
-        editingBubbleWidth = bubbleEl ? Math.ceil(bubbleEl.getBoundingClientRect().width) : 0;
+        const bubbleEl = editBtn.closest('.msg-user-row, article')?.querySelector('.msg-user-bubble');
+        editingBubbleWidth = bubbleEl ? Math.max(220, Math.ceil(bubbleEl.getBoundingClientRect().width)) : 0;
         editingMessageKey = `${chat.id}:${msgIdx}`;
         renderMessages(false);
       };
