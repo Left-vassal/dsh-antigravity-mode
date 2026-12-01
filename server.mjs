@@ -4472,6 +4472,7 @@ const assets = new Map([
   ['/swarm-view.js', ['swarm-view.js', 'application/javascript']],
   ['/references.js', ['references.js', 'application/javascript']],
   ['/safe-guard.js', ['safe-guard.js', 'application/javascript']],
+  ['/liquid-glass.js', ['liquid-glass.js', 'application/javascript']],
   ['/version.js', ['version.js', 'application/javascript']],
   ['/chat-links.mjs', ['chat-links.mjs', 'application/javascript']]
 ]);

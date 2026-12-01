@@ -10,6 +10,7 @@ import { createBeeSprite } from './swarm-view.js';
 import { createVoiceController } from './voice.js?v=ag4';
 import { createErrorCenter, WorkbenchApiError } from './error-center.js';
 import { createSafeGuard } from './safe-guard.js?v=ag14';
+import { initLiquidGlass } from './liquid-glass.js?v=ag23';
 import { WORKBENCH_RELEASE } from './version.js?v=ag20';
 
 const guard = createSafeGuard({
@@ -19,6 +20,7 @@ const guard = createSafeGuard({
     } catch {}
   }
 });
+guard.safeSync('液态玻璃交互', () => initLiquidGlass());
 
 const $ = sel => document.querySelector(sel);
 const domEl = (tag, className, text) => {

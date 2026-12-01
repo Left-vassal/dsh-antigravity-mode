@@ -11,7 +11,8 @@
 *直连底层最新模型 · 零依赖安装 · 不修改原软件 · 随时无损卸载*
 
 <p>
-  <img src="https://img.shields.io/badge/Version-v1.1.0-2563eb?style=flat-square" alt="Version v1.1.0" />
+  <img src="https://img.shields.io/badge/Version-v1.2.0-2563eb?style=flat-square" alt="Version v1.2.0" />
+  <img src="https://img.shields.io/badge/Design-Apple%20Liquid%20Glass-6366f1?style=flat-square" alt="Apple Liquid Glass" />
   <img src="https://img.shields.io/badge/Platform-macOS%20(Apple%20Silicon%20%2F%20Intel)-000000?style=flat-square&logo=apple&logoColor=white" alt="macOS" />
   <img src="https://img.shields.io/badge/Setup-Zero%20npm%20Install-10b981?style=flat-square" alt="Zero npm deps" />
   <img src="https://img.shields.io/badge/Host-DeepSeek%20Harness-4f8cff?style=flat-square" alt="DeepSeek Harness" />
@@ -221,9 +222,18 @@ cd ~/Tools/dsh-antigravity-mode
 
 ## 更新日志
 
+> [!NOTE]
+> **🎉 `v1.2.0` 重大更新（2026-12-02）—— 全面引入苹果液态玻璃（Liquid Glass）视觉体系**
+>
+> 这一版是我自己用下来最满意的一次打磨。我不想让它只是「能用」，我希望它一打开就能配得上苹果笔记本的屏幕质感：
+> - **全新苹果液态玻璃质感**：鼠标划过输入框、顶栏胶囊、侧栏与各类卡片时，表面实时追踪光标折射出细腻克制的镜面高光，按钮按压自带干脆的微物理回弹手感；
+> - **滚动自适应毛玻璃顶栏**：阅读长对话向下滑动时，顶栏平滑浮现通透的玻璃层次感；亮/暗双模式独立调光，纯原生轻量实现、不掉帧不耗电，并自动尊重系统「减弱动态效果」；
+> - **界面悬停显隐与细节精修**：次要操作按需悬停渐显，平时极简留白；动效层独立隔离保护，稳稳不影响核心对话。
+
 本项目持续维护更新，在工作台「设置」顶部将鼠标悬停在版本号上也可随时查看当前版本的更新内容。
 
-- **`v1.1.0`（2026-12-01）**：右侧支持更完整的文档与代码富文本预览；统一深色模式按钮与底部切换栏配色；内置批量读写与搜索加速工具；设置顶部新增版本号与悬停更新说明；修复多项交互与稳定性细节。
+- **`v1.2.0`（2026-12-02）**：**重大更新** — 全面引入苹果液态玻璃（Liquid Glass）视觉与光学指针交互体系、滚动自适应毛玻璃顶栏、界面悬停显隐优化与多项稳定性修复。
+- **`v1.1.0`（2026-12-01）**：右侧支持更完整的文档与代码富文本预览；统一深色模式按钮与底部切换栏配色；内置批量读写与搜索加速工具；设置顶部新增版本号与悬停更新说明。
 - **`v1.0.0`（2026-12-01）**：首个 macOS 开源正式版，支持无侵入挂载、项目分区拖拽、本地离线语音、原生蜂群看板、产物面板与一键安装/修复/卸载。
 
 完整版本记录见 [CHANGELOG.md](./CHANGELOG.md)。

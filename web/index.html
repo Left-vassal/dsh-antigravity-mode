@@ -5,9 +5,9 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Antigravity · AI 工作台</title>
   <link rel="icon" href="data:,">
-  <link rel="stylesheet" href="/tokens.css?v=ag19">
-  <link rel="stylesheet" href="/ui.css?v=ag21">
-  <script type="module" src="/ui.js?v=ag20"></script>
+  <link rel="stylesheet" href="/tokens.css?v=ag24">
+  <link rel="stylesheet" href="/ui.css?v=ag24">
+  <script type="module" src="/ui.js?v=ag24"></script>
 </head>
 <body>
   <div id="app-frame" class="app-frame">
@@ -485,5 +485,15 @@
       <footer id="error-dialog-actions" class="err-dialog-actions"></footer>
     </div>
   </dialog>
+  <!-- Apple iOS 26 Liquid Glass Optical Refraction Filter (Chromium/Electron GPU-accelerated) -->
+  <svg width="0" height="0" style="position:fixed;pointer-events:none;opacity:0" aria-hidden="true">
+    <defs>
+      <filter id="ag-liquid-glass-refract" x="-5%" y="-5%" width="110%" height="110%" color-interpolation-filters="sRGB">
+        <feTurbulence type="fractalNoise" baseFrequency="0.012 0.018" numOctaves="2" seed="7" result="noise"/>
+        <feGaussianBlur in="noise" stdDeviation="2.5" result="smoothNoise"/>
+        <feDisplacementMap in="SourceGraphic" in2="smoothNoise" scale="10" xChannelSelector="R" yChannelSelector="G"/>
+      </filter>
+    </defs>
+  </svg>
 </body>
 </html>
