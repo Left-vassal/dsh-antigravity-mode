@@ -1,0 +1,603 @@
+import { readdir, readFile, realpath, stat, mkdtemp, writeFile, open } from 'node:fs/promises';
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
+import { join, dirname, relative, isAbsolute, basename, extname } from 'node:path';
+import { homedir } from 'node:os';
+import { CLI_INSTALL_DIR, SKILLS_DIR } from './config.mjs';
+
+const runExec = promisify(execFile);
+const skills = SKILLS_DIR;
+const defaultInstallDir = CLI_INSTALL_DIR;
+const ignored = new Set(['node_modules', 'venv', '.venv', 'build', 'dist', '__pycache__', '.git']);
+
+const MCP_FALLBACK_META = {
+  'chrome-devtools': {
+    displayName: 'Chrome DevTools 调试',
+    description: '连接本机 Chrome 检查网页、DOM 与网络请求'
+  }
+};
+
+let cachedMcpCatalog = null;
+let cachedMcpCatalogAt = 0;
+
+const IMAGE_MIMES = new Map([
+  ['png', 'image/png'],
+  ['jpg', 'image/jpeg'],
+  ['jpeg', 'image/jpeg'],
+  ['webp', 'image/webp'],
+  ['gif', 'image/gif'],
+  ['svg', 'image/svg+xml']
+]);
+
+let cachedCatalog = null;
+let cachedCatalogAt = 0;
+
+export async function skillNames() {
+  try {
+    return (await readdir(skills, { withFileTypes: true }))
+      .filter(e => !e.name.startsWith('.') && (e.isDirectory() || e.isSymbolicLink()))
+      .map(e => e.name)
+      .sort();
+  } catch {
+    return [];
+  }
+}
+
+async function readHead(filePath, maxBytes = 4096) {
+  const fh = await open(filePath, 'r');
+  try {
+    const buf = Buffer.alloc(maxBytes);
+    const { bytesRead } = await fh.read(buf, 0, maxBytes, 0);
+    return buf.subarray(0, bytesRead).toString('utf8');
+  } finally {
+    await fh.close();
+  }
+}
+
+function parseSkillDescription(head) {
+  const fm = head.match(/^---\s*\r?\n([\s\S]*?)\r?\n---/);
+  if (fm) {
+    const yaml = fm[1];
+    const lines = yaml.split(/\r?\n/);
+    for (let i = 0; i < lines.length; i++) {
+      const m = lines[i].match(/^description\s*:\s*(.*)$/);
+      if (!m) continue;
+      let val = m[1].trim();
+      if (val === '|' || val === '>' || val === '|-' || val === '>-') {
+        const collected = [];
+        for (let j = i + 1; j < lines.length; j++) {
+          if (/^\s+/.test(lines[j])) collected.push(lines[j].trim());
+          else if (!lines[j].trim()) continue;
+          else break;
+        }
+        return collected.join(' ').trim().slice(0, 220);
+      }
+      val = val.replace(/^(['"])(.*)\1$/, '$2').trim();
+      if (val) return val.slice(0, 220);
+    }
+  }
+  const body = fm ? head.slice(fm[0].length) : head;
+  for (const line of body.split(/\r?\n/)) {
+    const trimmed = line.trim();
+    if (!trimmed || trimmed.startsWith('#') || trimmed.startsWith('---')) continue;
+    return trimmed.slice(0, 220);
+  }
+  return '';
+}
+
+export async function skillCatalog() {
+  const now = Date.now();
+  if (cachedCatalog && now - cachedCatalogAt < 30000) return cachedCatalog;
+  const names = await skillNames();
+  const items = await Promise.all(names.map(async (name) => {
+    let description = '';
+    try {
+      let folder = join(skills, name);
+      try { folder = await realpath(join(folder, 'origin')); } catch {}
+      const skillFile = await realpath(join(folder, 'SKILL.md'));
+      // Avoid opening iCloud Mobile Documents targets during catalog scan so FileProvider never stalls Node's fs threadpool.
+      if (!skillFile.includes('/Library/Mobile Documents/')) {
+        const st = await stat(skillFile);
+        if (st.isFile() && (st.size === 0 || st.blocks > 0)) {
+          const head = await readHead(skillFile, 4096);
+          description = parseSkillDescription(head);
+        }
+      }
+    } catch {}
+    return { name, description };
+  }));
+  cachedCatalog = items;
+  cachedCatalogAt = now;
+  return items;
+}
+
+export function invalidateMcpCatalogCache() {
+  cachedMcpCatalog = null;
+  cachedMcpCatalogAt = 0;
+}
+
+export async function readSkillDetail(name) {
+  const safeName = String(name || '').trim();
+  if (!safeName || safeName.startsWith('.') || /[\/\\]/.test(safeName)) {
+    throw Error('无效的技能名称。');
+  }
+  const names = await skillNames();
+  if (!names.includes(safeName)) throw Error(`找不到技能：${safeName}`);
+  let folder = join(skills, safeName);
+  try { folder = await realpath(join(folder, 'origin')); } catch {}
+  const skillFile = await realpath(join(folder, 'SKILL.md'));
+  const content = await readFile(skillFile, 'utf8');
+  return { name: safeName, path: skillFile, content: content.slice(0, 60000), truncated: content.length > 60000 };
+}
+
+export async function mcpCatalog(installDir = defaultInstallDir) {
+  const now = Date.now();
+  if (cachedMcpCatalog && now - cachedMcpCatalogAt < 30000) return cachedMcpCatalog;
+  let servers = {};
+  const cfgPath = process.env.WORKBENCH_MCP_CONFIG || join(installDir, 'profile/.agents/mcp_config.json');
+  try {
+    const raw = await readFile(cfgPath, 'utf8');
+    servers = JSON.parse(raw)?.mcpServers || {};
+  } catch {
+    return [];
+  }
+  const items = await Promise.all(Object.entries(servers).map(async ([id, cfg]) => {
+    const fallback = MCP_FALLBACK_META[id] || {};
+    let displayName = fallback.displayName || '';
+    let description = fallback.description || '';
+    try {
+      const args = Array.isArray(cfg?.args) ? cfg.args : [];
+      const mcpJsonPath = args.find(a => typeof a === 'string' && a.endsWith('/.mcp.json'));
+      if (mcpJsonPath) {
+        const pluginJsonPath = join(dirname(mcpJsonPath), '.codex-plugin/plugin.json');
+        const plugin = JSON.parse(await readFile(pluginJsonPath, 'utf8'));
+        const iface = plugin?.interface || {};
+        displayName = String(iface.displayName || plugin?.name || displayName).trim();
+        description = String(iface.shortDescription || plugin?.description || description).trim();
+      }
+    } catch {}
+    const url = typeof cfg?.url === 'string' ? cfg.url : (typeof cfg?.serverUrl === 'string' ? cfg.serverUrl : '');
+    return {
+      id,
+      displayName,
+      description,
+      enabled: cfg?.disabled !== true,
+      transport: url ? 'http' : 'stdio',
+      command: typeof cfg?.command === 'string' ? cfg.command : '',
+      url,
+      timeoutSeconds: Number(cfg?.timeoutSeconds) || 0
+    };
+  }));
+  cachedMcpCatalog = items;
+  cachedMcpCatalogAt = now;
+  return items;
+}
+
+const INTERNAL_ARCHIVE_DIR = '对话记录';
+const UUID_ARCHIVE_MD_RE = /(?:^|\/)对话记录\/[a-f0-9-]{32,}\.md$/i;
+
+export async function directories(cwd) {
+  const dirs = [], queue = [''];
+  for (let i = 0; i < queue.length && i < 200 && dirs.length < 300; i++) {
+    const dir = queue[i];
+    for (const e of await readdir(join(cwd, dir), { withFileTypes: true }).catch(() => [])) {
+      if (e.name.startsWith('.') || ignored.has(e.name) || e.name === INTERNAL_ARCHIVE_DIR || e.isSymbolicLink()) continue;
+      if (e.isDirectory()) {
+        const p = join(dir, e.name);
+        dirs.push(p);
+        queue.push(p);
+      }
+    }
+  }
+  return dirs.sort();
+}
+
+export async function files(cwd) {
+  const paths = [], queue = [''];
+  for (let i = 0; i < queue.length && i < 400 && paths.length < 2500; i++) {
+    const dir = queue[i];
+    for (const e of await readdir(join(cwd, dir), { withFileTypes: true }).catch(() => [])) {
+      if (e.name.startsWith('.') || ignored.has(e.name) || e.isSymbolicLink()) continue;
+      const path = join(dir, e.name);
+      if (e.isDirectory()) {
+        if (e.name === INTERNAL_ARCHIVE_DIR) continue;
+        queue.push(path);
+      } else if (e.isFile() && paths.length < 2500) {
+        if (UUID_ARCHIVE_MD_RE.test(path)) continue;
+        paths.push(path);
+      }
+    }
+  }
+  return paths.sort();
+}
+
+function expandHome(rawPath) {
+  if (rawPath === '~') return homedir();
+  if (rawPath.startsWith('~/')) return join(homedir(), rawPath.slice(2));
+  return rawPath;
+}
+
+export async function resolveInsideWorkspace(cwd, relPath = '', allowRoot = false) {
+  const root = await realpath(cwd);
+  const cleaned = String(relPath || '').replace(/^\/+/, '');
+  if (!cleaned) {
+    if (allowRoot) return { root, target: root, rel: '' };
+    throw Error('请选择工作区内的文件或目录。');
+  }
+  const target = await realpath(join(root, cleaned));
+  const rel = relative(root, target);
+  if (rel.startsWith('..') || isAbsolute(rel) || (!allowRoot && !rel)) {
+    throw Error('路径超出了当前工作区。');
+  }
+  return { root, target, rel };
+}
+
+export async function resolvePreviewOrOpenPath(cwd, rawPath, allowRoot = false) {
+  const input = String(rawPath || '').trim();
+  if (!input) {
+    if (allowRoot) {
+      const r = await resolveInsideWorkspace(cwd, '', true);
+      return { ...r, absPath: r.target, outsideWorkspace: false };
+    }
+    throw Error('请选择要查看的文件或目录。');
+  }
+  const expanded = expandHome(input);
+  if (isAbsolute(expanded)) {
+    const root = await realpath(cwd);
+    const target = await realpath(expanded);
+    const rel = relative(root, target);
+    const inside = !rel.startsWith('..') && !isAbsolute(rel);
+    return {
+      root,
+      target,
+      rel: inside ? (rel || '.') : target,
+      absPath: target,
+      outsideWorkspace: !inside
+    };
+  }
+  const r = await resolveInsideWorkspace(cwd, input, allowRoot);
+  return { ...r, absPath: r.target, outsideWorkspace: false };
+}
+
+export async function listTree(cwd, relDir = '', showHidden = false) {
+  const { root, target, rel } = await resolveInsideWorkspace(cwd, relDir, true);
+  const targetStat = await stat(target);
+  if (!targetStat.isDirectory()) throw Error('目标路径不是目录。');
+  const rawEntries = await readdir(target, { withFileTypes: true });
+  const filtered = rawEntries.filter((e) => {
+    if (e.name === '.DS_Store') return false;
+    if (!showHidden && (e.name.startsWith('.') || ignored.has(e.name))) return false;
+    return true;
+  });
+
+  const enriched = [];
+  for (const e of filtered) {
+    if (enriched.length >= 500) break;
+    const full = join(target, e.name);
+    let isDir = e.isDirectory();
+    let size = 0;
+    let mtime = 0;
+    try {
+      const resolved = e.isSymbolicLink() ? await realpath(full) : full;
+      const rRel = relative(root, resolved);
+      if (rRel.startsWith('..') || isAbsolute(rRel)) continue;
+      const st = await stat(resolved);
+      isDir = st.isDirectory();
+      size = st.size;
+      mtime = Math.round(st.mtimeMs);
+    } catch {
+      continue;
+    }
+    const entryRel = relative(root, full);
+    const ext = isDir ? '' : extname(e.name).toLowerCase().slice(1);
+    enriched.push({ name: e.name, path: entryRel, isDir, size, ext, mtime });
+  }
+
+  enriched.sort((a, b) => {
+    if (a.isDir !== b.isDir) return a.isDir ? -1 : 1;
+    return a.name.localeCompare(b.name, 'zh-CN', { numeric: true, sensitivity: 'base' });
+  });
+
+  return { dir: rel, entries: enriched, truncated: filtered.length > 500 };
+}
+
+export async function readWorkspaceFile(cwd, relPath) {
+  const { target, rel, outsideWorkspace } = await resolvePreviewOrOpenPath(cwd, relPath, false);
+  const meta = await stat(target);
+  if (meta.isDirectory()) {
+    const rawEntries = await readdir(target, { withFileTypes: true });
+    const filtered = rawEntries.filter(e => e.name !== '.DS_Store');
+    const entries = [];
+    for (const e of filtered) {
+      if (entries.length >= 200) break;
+      const full = join(target, e.name);
+      let isDir = e.isDirectory();
+      let size = 0;
+      try {
+        const st = await stat(full);
+        isDir = st.isDirectory();
+        size = st.size;
+      } catch {
+        continue;
+      }
+      const entryPath = outsideWorkspace ? full : (rel === '.' ? e.name : join(rel, e.name));
+      entries.push({
+        name: e.name,
+        path: entryPath,
+        absPath: full,
+        isDir,
+        size,
+        ext: isDir ? '' : extname(e.name).toLowerCase().slice(1)
+      });
+    }
+    entries.sort((a, b) => {
+      if (a.isDir !== b.isDir) return a.isDir ? -1 : 1;
+      return a.name.localeCompare(b.name, 'zh-CN', { numeric: true, sensitivity: 'base' });
+    });
+    return {
+      kind: 'directory',
+      path: rel,
+      absPath: target,
+      outsideWorkspace,
+      entries,
+      truncated: filtered.length > 200
+    };
+  }
+  if (!meta.isFile()) throw Error('只能预览普通文件或目录。');
+  const ext = extname(target).toLowerCase().slice(1);
+  const imageMime = IMAGE_MIMES.get(ext);
+  if (imageMime && meta.size <= 4 * 1024 * 1024) {
+    const buf = await readFile(target);
+    return {
+      kind: 'image',
+      mime: imageMime,
+      dataUrl: `data:${imageMime};base64,${buf.toString('base64')}`,
+      size: meta.size,
+      ext,
+      path: rel,
+      absPath: target,
+      outsideWorkspace
+    };
+  }
+  if (meta.size <= 512000) {
+    const buf = await readFile(target);
+    if (!buf.includes(0)) {
+      try {
+        const content = new TextDecoder('utf-8', { fatal: true }).decode(buf);
+        const lineCount = content ? content.split(/\r?\n/).length : 0;
+        return { kind: 'text', content, ext, size: meta.size, lineCount, path: rel, absPath: target, outsideWorkspace };
+      } catch {}
+    }
+  }
+  return { kind: 'binary', size: meta.size, ext, path: rel, absPath: target, outsideWorkspace };
+}
+
+function parseNumstatZ(output, map) {
+  const tokens = output.split('\0').filter(Boolean);
+  for (let i = 0; i < tokens.length; i++) {
+    const line = tokens[i];
+    const parts = line.split('\t');
+    if (parts.length < 3) continue;
+    const added = parts[0] === '-' ? 0 : (Number.parseInt(parts[0], 10) || 0);
+    const deleted = parts[1] === '-' ? 0 : (Number.parseInt(parts[1], 10) || 0);
+    let filePath = parts.slice(2).join('\t');
+    if (!filePath && i + 2 < tokens.length) {
+      // git -z rename: "<add>\t<del>\t\0<old>\0<new>"
+      filePath = tokens[i + 2];
+      i += 2;
+    }
+    if (filePath) {
+      const prev = map.get(filePath) || { added: 0, deleted: 0 };
+      map.set(filePath, { added: prev.added + added, deleted: prev.deleted + deleted });
+    }
+  }
+}
+
+async function gitCommand(cwd, args, timeout = 3000) {
+  const { stdout } = await runExec('git', ['-c', 'core.quotePath=false', ...args], {
+    cwd, timeout, maxBuffer: 4 * 1024 * 1024
+  });
+  return stdout;
+}
+
+export async function workspaceChanges(cwd, touchedPaths = []) {
+  const root = await realpath(cwd);
+  let isGit = false;
+  try {
+    const res = await gitCommand(root, ['rev-parse', '--is-inside-work-tree'], 3000);
+    isGit = res.trim() === 'true';
+  } catch {}
+
+  if (!isGit) {
+    const seen = new Set();
+    const fallbackFiles = [];
+    for (const raw of touchedPaths || []) {
+      if (typeof raw !== 'string' || !raw.trim()) continue;
+      try {
+        const candidate = isAbsolute(raw) ? await realpath(raw) : await realpath(join(root, raw));
+        const rel = relative(root, candidate);
+        if (!rel || rel.startsWith('..') || isAbsolute(rel) || seen.has(rel)) continue;
+        seen.add(rel);
+        const st = await stat(candidate).catch(() => null);
+        fallbackFiles.push({
+          path: rel,
+          status: st ? 'M' : 'D',
+          added: 0,
+          deleted: 0,
+          diff: ''
+        });
+      } catch {}
+    }
+    return { isGit: false, files: fallbackFiles };
+  }
+
+  let hasHead = false;
+  try {
+    await gitCommand(root, ['rev-parse', '--verify', 'HEAD'], 2000);
+    hasHead = true;
+  } catch {}
+
+  const statusRaw = await gitCommand(root, ['status', '--porcelain=v1', '-uall', '-z'], 4000).catch(() => '');
+  const parts = statusRaw.split('\0');
+  const changed = [];
+  for (let i = 0; i < parts.length; i++) {
+    const entry = parts[i];
+    if (!entry || entry.length < 4) continue;
+    const xy = entry.slice(0, 2);
+    const filePath = entry.slice(3);
+    if (xy[0] === 'R' || xy[0] === 'C' || xy[1] === 'R' || xy[1] === 'C') i++;
+    const status = xy === '??' ? '?' : (xy.trim()[0] || 'M');
+    changed.push({ path: filePath, status });
+  }
+
+  const statMap = new Map();
+  if (hasHead) {
+    const numOut = await gitCommand(root, ['diff', 'HEAD', '--numstat', '-z'], 4000).catch(() => '');
+    parseNumstatZ(numOut, statMap);
+  } else {
+    const stagedOut = await gitCommand(root, ['diff', '--cached', '--numstat', '-z'], 4000).catch(() => '');
+    parseNumstatZ(stagedOut, statMap);
+  }
+
+  const filesOut = [];
+  for (const item of changed.slice(0, 60)) {
+    const counts = statMap.get(item.path) || { added: 0, deleted: 0 };
+    let diff = '';
+    if (item.status === '?') {
+      try {
+        const full = await realpath(join(root, item.path));
+        const rel = relative(root, full);
+        if (!rel.startsWith('..') && !isAbsolute(rel)) {
+          const st = await stat(full);
+          if (st.isFile() && st.size <= 256000) {
+            const buf = await readFile(full);
+            if (!buf.includes(0)) {
+              const text = new TextDecoder('utf-8', { fatal: true }).decode(buf);
+              const lines = text.split(/\r?\n/);
+              counts.added = lines.length;
+              diff = `--- /dev/null\n+++ b/${item.path}\n@@ -0,0 +1,${lines.length} @@\n` +
+                lines.map(l => '+' + l).join('\n');
+            }
+          }
+        }
+      } catch {}
+    } else {
+      const diffArgs = hasHead
+        ? ['diff', 'HEAD', '--', item.path]
+        : ['diff', '--cached', '--', item.path];
+      diff = await gitCommand(root, diffArgs, 4000).catch(() => '');
+    }
+    if (diff.length > 65536) diff = diff.slice(0, 65536) + '\n...（Diff 过长已截断）';
+    filesOut.push({
+      path: item.path,
+      status: item.status,
+      added: counts.added,
+      deleted: counts.deleted,
+      diff
+    });
+  }
+
+  return { isGit: true, files: filesOut, total: changed.length };
+}
+
+async function textFile(path) {
+  const meta = await stat(path);
+  if (!meta.isFile() || meta.size > 512000) throw Error('请选择 500 KB 以内的文本文件。');
+  const buf = await readFile(path);
+  if (buf.includes(0)) throw Error('该文件不是可读取的文本。');
+  return new TextDecoder('utf-8', { fatal: true }).decode(buf);
+}
+
+export async function makePrompt(chat, text, attachments = [], activeTools = null) {
+  const blocks = [{ type: 'text', text }];
+  const names = new Set(await skillNames());
+  const requested = new Set(Array.from(text.matchAll(/(?:^|\s)\/([^\s，。；]+)/gu), m => m[1]).filter(n => names.has(n)));
+  if (Array.isArray(activeTools?.skills)) {
+    for (const s of activeTools.skills) {
+      const sName = String(s || '').trim().replace(/^\//, '');
+      if (names.has(sName)) requested.add(sName);
+    }
+  }
+  for (const n of requested) {
+    let folder = join(skills, n);
+    try { folder = await realpath(join(folder, 'origin')); } catch {}
+    const path = await realpath(join(folder, 'SKILL.md'));
+    blocks.push({ type: 'text', text: '用户选择了技能 ' + n + '。请遵循下列技能正文，配套文件相对于 ' + path + '。\n' + await textFile(path) });
+  }
+  const mcpMatches = Array.from(text.matchAll(/\[MCP:\s*([^\]]+)\]/g), m => m[1].trim());
+  const atMcpMatches = Array.from(text.matchAll(/@MCP\{([^}\n]+)\}/g), m => m[1].trim());
+  const pillMcps = Array.isArray(activeTools?.mcps) ? activeTools.mcps.map(x => String(x || '').trim()).filter(Boolean) : [];
+  if (mcpMatches.length || atMcpMatches.length || pillMcps.length) {
+    const catalog = await mcpCatalog();
+    const byId = new Map(catalog.map(item => [item.id, item]));
+    const selectedMcps = new Set();
+    for (const raw of mcpMatches) {
+      const paren = raw.match(/\(([^()\s]+)\)\s*$/);
+      const id = paren ? paren[1] : raw;
+      if (byId.has(id)) selectedMcps.add(id);
+    }
+    for (const id of [...atMcpMatches, ...pillMcps]) {
+      if (byId.has(id)) selectedMcps.add(id);
+    }
+    for (const id of selectedMcps) {
+      const item = byId.get(id);
+      const label = item.displayName && item.displayName !== id ? `「${item.displayName}」（${id}）` : `「${id}」`;
+      blocks.push({
+        type: 'text',
+        text: `用户指定使用 MCP 插件${label}。请优先调用 MCP 服务器 ${id} 提供的工具完成当前任务。`
+      });
+    }
+  }
+  // @目录{relDir} folder references
+  for (const dirRel of new Set(Array.from(text.matchAll(/@目录\{([^}\n]+)\}/g), m => m[1].trim()))) {
+    try {
+      const target = await realpath(join(chat.cwd, dirRel));
+      const rel = relative(chat.cwd, target);
+      if (!rel || rel.startsWith('..') || isAbsolute(rel)) continue;
+      const entries = (await readdir(target, { withFileTypes: true }))
+        .filter(e => !e.name.startsWith('.') && !ignored.has(e.name))
+        .slice(0, 80)
+        .map(e => (e.isDirectory() ? e.name + '/' : e.name));
+      blocks.push({
+        type: 'text',
+        text: `用户引用了工作区文件夹 ${rel}/（绝对路径：${target}），包含条目：\n${entries.join('\n') || '（空目录）'}`
+      });
+    } catch {}
+  }
+  // @规则{AGENTS.md} explicit rule reference
+  if (/@规则\{[^}\n]*\}/.test(text)) {
+    try {
+      const rulePath = join(chat.cwd, 'AGENTS.md');
+      const content = await textFile(rulePath);
+      blocks.push({ type: 'text', text: `用户显式引用了项目规则（${rulePath}）：\n${content}` });
+    } catch {}
+  }
+  for (const name of new Set(Array.from(text.matchAll(/@\{([^}\n]+)\}/g), m => m[1]))) {
+    const path = await realpath(join(chat.cwd, name)); const rel = relative(chat.cwd, path);
+    if (!rel || rel.startsWith('..') || isAbsolute(rel) || rel.split('/').some(x => x.startsWith('.'))) throw Error('引用超出了当前工作区。');
+    blocks.push({ type: 'text', text: '用户引用的文件 ' + rel + '\n' + await textFile(path) });
+  }
+  if (!Array.isArray(attachments)) throw Error('附件列表格式无效。');
+  for (const f of attachments) {
+    if (f.localPath) {
+      blocks.push({
+        type:'text',
+        text:'用户附加了本地文件 ' + JSON.stringify(f.name) + '（' + f.size + ' 字节）。文件路径：' +
+          f.localPath + '\n请根据当前任务使用文件工具按需读取或分析该文件。'
+      });
+      continue;
+    }
+    if (typeof f.name !== 'string' || typeof f.data !== 'string') throw Error('附件格式无效。');
+    if (['image/png', 'image/jpeg', 'image/webp'].includes(f.mime)) {
+      blocks.push({ type: 'image', mimeType: f.mime, data: f.data });
+    } else if (f.mime === 'text/plain') blocks.push({ type: 'text', text: '用户添加的文本附件 ' + f.name + '\n' + f.data });
+    else if (f.mime === 'application/octet-stream') {
+      const dir = await mkdtemp(join(chat.cwd, '.antigravity-upload-'));
+      const name = basename(f.name).replace(/[^\p{L}\p{N}._ -]/gu, '_').slice(0, 160);
+      const path = join(dir, (!name || name === '.' || name === '..') ? '附件' : name);
+      await writeFile(path, Buffer.from(f.data, 'base64'), { flag: 'wx', mode: 0o600 });
+      blocks.push({ type: 'text', text: '用户添加的本地附件：' + path });
+    } else throw Error('附件格式无效。');
+  }
+  return blocks;
+}

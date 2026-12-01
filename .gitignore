@@ -1,0 +1,22 @@
+# macOS
+.DS_Store
+.AppleDouble
+.LSOverride
+
+# Python virtual environment & bytecode (local speech engine)
+speech/.venv/
+speech/__pycache__/
+*.py[cod]
+
+# Node / local overrides
+node_modules/
+harness-plugin/node_modules/
+harness-plugin/desktop-before-mode.yml
+
+# Backups & logs
+*.bak.*
+*.log
+*.sqlite
+*.sqlite-journal
+*.sqlite-wal
+*.sqlite-shm

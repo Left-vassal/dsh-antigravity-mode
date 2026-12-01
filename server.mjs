@@ -1,0 +1,5897 @@
+import { createSseBroadcaster } from './sse-broadcast.mjs';
+import { chatLinks } from './web/chat-links.mjs';
+import { DatabaseSync } from 'node:sqlite';
+import { createServer } from 'node:http';
+import { randomBytes, randomUUID } from 'node:crypto';
+import { execFile, spawn } from 'node:child_process';
+import { promisify } from 'node:util';
+import { createInterface } from 'node:readline';
+import { createReadStream, createWriteStream, appendFileSync, readFileSync, writeFileSync, renameSync, mkdirSync, realpathSync, statSync, readdirSync, unlinkSync } from 'node:fs';
+import { mkdtemp, mkdir, readFile, writeFile, copyFile, cp, realpath, stat, unlink, rmdir, rm, readdir } from 'node:fs/promises';
+import { pipeline } from 'node:stream/promises';
+import { Readable } from 'node:stream';
+import { homedir } from 'node:os';
+import { join, isAbsolute, basename, dirname, relative, sep } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import {
+  skillNames, skillCatalog, readSkillDetail, mcpCatalog, invalidateMcpCatalogCache, files, directories, makePrompt,
+  listTree, readWorkspaceFile, workspaceChanges, resolveInsideWorkspace, resolvePreviewOrOpenPath
+} from './context.mjs';
+import { Antigravity } from './acp.mjs';
+import { createSpeechRuntime } from './speech/runtime.mjs';
+import { createSwarmRuntime } from './swarm/runtime.mjs';
+import { createTitleRuntime, buildInstantFallbackTitle, hasChineseChars } from './title-runtime.mjs';
+import { createArtifactsRuntime } from './artifacts-runtime.mjs';
+import { listAutomations, upsertAutomation, toggleAutomation, deleteAutomation } from './automations-runtime.mjs';
+import {
+  DEFAULT_SECURITY_POLICY, normalizePolicyPatch,
+  readGlobalSecurityPolicy, writeGlobalSecurityPolicy, setMcpServerEnabled
+} from './policy-runtime.mjs';
+import {
+  AGY_BIN,
+  ATTACHMENTS_DIR,
+  CLI_APP_DIR,
+  CLI_INSTALL_DIR,
+  CLI_STATE_DIR,
+  DATA_DIR,
+  DRAFTS_DIR,
+  HISTORY_DB,
+  LOCAL_WORKSPACE,
+  PROJECT_ROOT,
+  ROOT_DIR,
+  STATE_FILE,
+  USER_PATH
+} from './config.mjs';
+import {
+  createIncidentLogger,
+  defaultCodeForHttpStatus,
+  extractUpstreamHttpStatus,
+  httpStatusInfo,
+  makeRequestId
+} from './errors.mjs';
+
+const runFile = promisify(execFile);
+const root = ROOT_DIR;
+const dataDir = DATA_DIR;
+const localWorkspace = LOCAL_WORKSPACE;
+const draftsDir = DRAFTS_DIR;
+const attachmentsDir = ATTACHMENTS_DIR;
+mkdirSync(localWorkspace, { recursive: true, mode: 0o700 });
+mkdirSync(draftsDir, { recursive: true, mode: 0o700 });
+mkdirSync(attachmentsDir, { recursive: true, mode: 0o700 });
+const stateFile = STATE_FILE;
+const historyPath = HISTORY_DB;
+const db = new DatabaseSync(historyPath);
+db.exec(`
+  PRAGMA busy_timeout=5000;
+  PRAGMA journal_mode=WAL;
+  CREATE TABLE IF NOT EXISTS chats(id TEXT PRIMARY KEY, record TEXT NOT NULL, rev INTEGER NOT NULL DEFAULT 0);
+  CREATE TABLE IF NOT EXISTS workspaces(path TEXT PRIMARY KEY, title TEXT, addedAt INTEGER NOT NULL);
+  CREATE TABLE IF NOT EXISTS kv(key TEXT PRIMARY KEY, value TEXT NOT NULL);
+  CREATE TABLE IF NOT EXISTS drafts(chatId TEXT PRIMARY KEY, text TEXT NOT NULL DEFAULT '', attachments TEXT NOT NULL DEFAULT '[]', updatedAt INTEGER NOT NULL DEFAULT 0);
+  CREATE TABLE IF NOT EXISTS chat_meta(
+    id TEXT PRIMARY KEY,
+    rev INTEGER NOT NULL DEFAULT 0,
+    ftsRev INTEGER NOT NULL DEFAULT -1,
+    rowOrder INTEGER NOT NULL DEFAULT 0,
+    cwd TEXT NOT NULL DEFAULT '',
+    title TEXT NOT NULL DEFAULT '',
+    notes TEXT NOT NULL DEFAULT '',
+    archived INTEGER NOT NULL DEFAULT 0,
+    pinned INTEGER NOT NULL DEFAULT 0,
+    updatedAt INTEGER NOT NULL DEFAULT 0,
+    messageCount INTEGER NOT NULL DEFAULT 0,
+    lastPreview TEXT NOT NULL DEFAULT '',
+    remote TEXT NOT NULL DEFAULT '',
+    summaryJson TEXT NOT NULL
+  );
+  CREATE INDEX IF NOT EXISTS idx_chat_meta_cwd ON chat_meta(cwd);
+  CREATE INDEX IF NOT EXISTS idx_chat_meta_remote ON chat_meta(remote);
+  CREATE INDEX IF NOT EXISTS idx_chat_meta_order ON chat_meta(rowOrder DESC);
+`);
+
+let ftsEnabled = false;
+try {
+  db.exec(`
+    CREATE VIRTUAL TABLE IF NOT EXISTS chat_fts USING fts5(
+      chatId UNINDEXED,
+      title,
+      notes,
+      body,
+      tokenize='unicode61 remove_diacritics 2'
+    );
+  `);
+  ftsEnabled = true;
+} catch {
+  ftsEnabled = false;
+}
+
+const add = db.prepare('INSERT OR IGNORE INTO chats(id,record) VALUES(?,?)');
+try {
+  const legacy = JSON.parse(readFileSync(stateFile, 'utf8'));
+  db.exec('BEGIN IMMEDIATE');
+  try {
+    for (const row of legacy.slice().reverse()) add.run(row.id, JSON.stringify(row));
+    db.exec('COMMIT');
+  } catch (error) {
+    db.exec('ROLLBACK');
+    throw error;
+  }
+} catch (error) {
+  if (error.code !== 'ENOENT') throw error;
+}
+
+const get = db.prepare('SELECT record,rev FROM chats WHERE id=?');
+const getChatRevision = db.prepare('SELECT rev FROM chats WHERE id=?');
+const getChatRowOrder = db.prepare('SELECT rowid FROM chats WHERE id=?');
+const getSwarmSessions = db.prepare(`
+  SELECT rev, CASE WHEN json_valid(record)
+    THEN json_extract(record, '$.remote', '$.previousRemote', '$.previousRemotes')
+  END AS sessions FROM chats WHERE id=?
+`);
+const put = db.prepare('UPDATE chats SET record=?, rev=rev+1 WHERE id=? AND rev=?');
+const delChat = db.prepare('DELETE FROM chats WHERE id=?');
+const listAllChats = db.prepare('SELECT record,rev FROM chats ORDER BY rowid DESC');
+const listChatHeadersStmt = db.prepare('SELECT id, rev, rowid FROM chats');
+const upsertChatMetaStmt = db.prepare(`
+  INSERT INTO chat_meta(id, rev, ftsRev, rowOrder, cwd, title, notes, archived, pinned, updatedAt, messageCount, lastPreview, remote, summaryJson)
+  VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+  ON CONFLICT(id) DO UPDATE SET
+    rev=excluded.rev,
+    ftsRev=CASE WHEN excluded.ftsRev >= 0 THEN excluded.ftsRev ELSE chat_meta.ftsRev END,
+    rowOrder=CASE WHEN excluded.rowOrder > 0 THEN excluded.rowOrder ELSE chat_meta.rowOrder END,
+    cwd=excluded.cwd,
+    title=excluded.title,
+    notes=excluded.notes,
+    archived=excluded.archived,
+    pinned=excluded.pinned,
+    updatedAt=excluded.updatedAt,
+    messageCount=excluded.messageCount,
+    lastPreview=excluded.lastPreview,
+    remote=excluded.remote,
+    summaryJson=excluded.summaryJson
+`);
+const deleteChatMetaStmt = db.prepare('DELETE FROM chat_meta WHERE id=?');
+const listChatMetaStmt = db.prepare('SELECT id, rev, ftsRev, rowOrder, cwd, title, notes, archived, pinned, updatedAt, messageCount, lastPreview, remote, summaryJson FROM chat_meta ORDER BY rowOrder DESC');
+const listChatMetaHeadersStmt = db.prepare('SELECT id, rev, ftsRev, rowOrder FROM chat_meta');
+const findChatIdByRemoteStmt = db.prepare('SELECT id FROM chat_meta WHERE remote=? LIMIT 1');
+const listDistinctMetaCwdsStmt = db.prepare("SELECT DISTINCT cwd FROM chat_meta WHERE cwd != ''");
+const deleteChatFtsStmt = ftsEnabled ? db.prepare('DELETE FROM chat_fts WHERE chatId=?') : null;
+const insertChatFtsStmt = ftsEnabled ? db.prepare('INSERT INTO chat_fts(chatId, title, notes, body) VALUES(?,?,?,?)') : null;
+const searchChatFtsStmt = ftsEnabled ? db.prepare(`
+  SELECT m.id, m.cwd, m.archived
+  FROM chat_fts f
+  JOIN chat_meta m ON m.id = f.chatId
+  WHERE chat_fts MATCH ?
+  ORDER BY bm25(chat_fts, 10.0, 5.0, 1.0), m.updatedAt DESC
+  LIMIT ?
+`) : null;
+const addWorkspace = db.prepare('INSERT OR IGNORE INTO workspaces(path, title, addedAt) VALUES(?,?,?)');
+const removeWorkspaceStmt = db.prepare('DELETE FROM workspaces WHERE path=?');
+const listWorkspacesStmt = db.prepare('SELECT path, title, addedAt FROM workspaces ORDER BY addedAt ASC');
+const getKv = db.prepare('SELECT value FROM kv WHERE key=?');
+const setKv = db.prepare('INSERT INTO kv(key, value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value');
+const getDraftStmt = db.prepare('SELECT text, attachments, updatedAt FROM drafts WHERE chatId=?');
+const upsertDraftStmt = db.prepare('INSERT INTO drafts(chatId, text, attachments, updatedAt) VALUES(?,?,?,?) ON CONFLICT(chatId) DO UPDATE SET text=excluded.text, attachments=excluded.attachments, updatedAt=excluded.updatedAt');
+const deleteDraftStmt = db.prepare('DELETE FROM drafts WHERE chatId=?');
+const hasDraftStmt = db.prepare("SELECT 1 FROM drafts WHERE chatId=? AND (length(text) > 0 OR (attachments != '[]' AND length(attachments) > 2)) LIMIT 1");
+
+const permissionMode = chat => chat.permissionMode ?? 'turbo';
+function nearLimit(chat) {
+  return !!(chat.messages?.length && !chat.successor && chat.usage?.size > 0 && chat.usage.used / chat.usage.size >= 0.97);
+}
+
+const CJK_CHAR_RE = /([\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}])/gu;
+const MAX_FTS_BODY_CHARS = 1_500_000;
+const CHAT_INDEX_VERSION = 'v2';
+
+function normalizeForFts(text) {
+  return String(text || '')
+    .toLowerCase()
+    .replace(CJK_CHAR_RE, ' $1 ')
+    .replace(/[^\p{L}\p{N}]+/gu, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function buildChatMetaSummary(chat) {
+  const msgs = Array.isArray(chat.messages) ? chat.messages : [];
+  const lastMsg = msgs.length ? msgs[msgs.length - 1] : null;
+  const lastPreview = lastMsg
+    ? String(lastMsg.text || '').replace(/\s+/g, ' ').trim().slice(0, 110)
+    : '';
+  return {
+    id: chat.id,
+    permissionMode: permissionMode(chat),
+    archived: !!chat.archived,
+    pinned: !!chat.pinned,
+    title: chat.title || '新对话',
+    customTitle: !!chat.customTitle,
+    titleHistory: Array.isArray(chat.titleHistory) ? chat.titleHistory.slice(-12) : [],
+    cwd: chat.cwd || '',
+    managed: !!chat.managed,
+    notes: chat.notes || '',
+    successor: chat.successor,
+    nearLimit: nearLimit(chat),
+    usage: chat.usage,
+    plan: chat.plan || [],
+    touchedPaths: chat.touchedPaths || [],
+    updatedAt: chat.updatedAt || 0,
+    pending: chat.pending,
+    lastError: chat.lastError || '',
+    remote: chat.remote || '',
+    previousRemote: chat.previousRemote || '',
+    previousRemotes: Array.isArray(chat.previousRemotes) ? chat.previousRemotes : [],
+    messageCount: msgs.length,
+    lastPreview
+  };
+}
+
+function extractChatBodyForFts(chat) {
+  const msgs = Array.isArray(chat.messages) ? chat.messages : [];
+  if (!msgs.length) return '';
+  const parts = [];
+  let total = 0;
+  for (let i = msgs.length - 1; i >= 0; i--) {
+    const txt = String(msgs[i]?.text || '').trim();
+    if (!txt) continue;
+    if (total + txt.length > MAX_FTS_BODY_CHARS) {
+      const remain = MAX_FTS_BODY_CHARS - total;
+      if (remain > 0) parts.push(txt.slice(-remain));
+      break;
+    }
+    parts.push(txt);
+    total += txt.length + 1;
+  }
+  parts.reverse();
+  return parts.join('\n');
+}
+
+function upsertChatIndex(chat, rowOrder = 0, { updateFts = true } = {}) {
+  const summary = buildChatMetaSummary(chat);
+  const rev = Number.isInteger(chat.rev) ? chat.rev : 0;
+  const ftsRev = (ftsEnabled && updateFts) ? rev : -1;
+  upsertChatMetaStmt.run(
+    summary.id,
+    rev,
+    ftsRev,
+    Number(rowOrder) || 0,
+    summary.cwd,
+    summary.title,
+    summary.notes,
+    summary.archived ? 1 : 0,
+    summary.pinned ? 1 : 0,
+    summary.updatedAt,
+    summary.messageCount,
+    summary.lastPreview,
+    summary.remote,
+    JSON.stringify(summary)
+  );
+  if (ftsEnabled && updateFts) {
+    const ftsTitle = [summary.title, ...(summary.titleHistory || [])].filter(Boolean).join(' ');
+    deleteChatFtsStmt.run(summary.id);
+    insertChatFtsStmt.run(
+      summary.id,
+      normalizeForFts(ftsTitle),
+      normalizeForFts(summary.notes),
+      normalizeForFts(extractChatBodyForFts(chat))
+    );
+  }
+}
+
+function removeChatIndex(chatId) {
+  deleteChatMetaStmt.run(chatId);
+  if (ftsEnabled) deleteChatFtsStmt.run(chatId);
+}
+
+function readChat(row) {
+  if (!row) return;
+  const chat = JSON.parse(row.record);
+  Object.defineProperty(chat, 'rev', { value: row.rev, writable: true, configurable: true });
+  return chat;
+}
+
+function insertChat(chat) {
+  const info = add.run(chat.id, JSON.stringify(chat));
+  Object.defineProperty(chat, 'rev', { value: 0, writable: true, configurable: true });
+  const rowOrder = Number(info?.lastInsertRowid) || Number(getChatRowOrder.get(chat.id)?.rowid) || 0;
+  try { upsertChatIndex(chat, rowOrder, { updateFts: true }); } catch {}
+}
+
+function deriveLastMessageTime(chat) {
+  let latest = 0;
+  for (const m of chat?.messages || []) {
+    const t = Number(m?.meta?.endedAt || m?.time || 0);
+    if (Number.isFinite(t) && t > latest) latest = t;
+  }
+  return latest;
+}
+
+function save(chat, { updateFts = true, touchUpdatedAt = false } = {}) {
+  if (touchUpdatedAt || !chat.updatedAt) {
+    chat.updatedAt = Date.now();
+  }
+  if (put.run(JSON.stringify(chat), chat.id, chat.rev).changes !== 1) {
+    throw Error('会话已在另一窗口更新，请重新打开该会话。');
+  }
+  chat.rev++;
+  try {
+    const rowOrder = Number(getChatRowOrder.get(chat.id)?.rowid) || 0;
+    upsertChatIndex(chat, rowOrder, { updateFts });
+  } catch {}
+}
+
+function deleteChatRecord(chatId) {
+  delChat.run(chatId);
+  try { removeChatIndex(chatId); } catch {}
+}
+
+// One-time safe cleanup: drop ghost duplicate assistant messages created by historical session/load replay.
+try {
+  if (getKv.get('ghost_replay_cleaned_v1')?.value !== '1') {
+    for (const ch of listChatHeadersStmt.all()) {
+      const row = get.get(ch.id);
+      let parsed;
+      try { parsed = readChat(row); } catch { continue; }
+      const msgs = Array.isArray(parsed?.messages) ? parsed.messages : [];
+      if (msgs.length < 2) continue;
+      const seenAsstTexts = new Set();
+      const prevAsstTexts = [];
+      const cleaned = [];
+      let removed = 0;
+      for (let i = 0; i < msgs.length; i++) {
+        const m = msgs[i];
+        if (m?.role === 'assistant') {
+          const t = String(m.text || '').trim();
+          const prevRole = cleaned.at(-1)?.role;
+          const isBgGhost = Boolean(m.meta?.backgroundWakeup && !m.meta?.model && prevRole === 'assistant');
+          if (isBgGhost && t) {
+            const concat = prevAsstTexts.join('');
+            const lastAsst = prevAsstTexts.at(-1) || '';
+            const isExactReplay = seenAsstTexts.has(t) ||
+              (concat && (t === concat || concat.includes(t))) ||
+              (lastAsst.length >= 100 && t.includes(lastAsst));
+            if (isExactReplay) {
+              removed++;
+              continue;
+            }
+          }
+          if (t) {
+            seenAsstTexts.add(t);
+            prevAsstTexts.push(t);
+          }
+        }
+        cleaned.push(m);
+      }
+      if (removed > 0) {
+        parsed.messages = cleaned;
+        put.run(JSON.stringify(parsed), parsed.id, parsed.rev);
+      }
+    }
+    setKv.run('ghost_replay_cleaned_v1', '1');
+  }
+} catch {}
+
+// One-time safe repair: restore updatedAt to last real message time for chats falsely bumped by view/click saves.
+try {
+  if (getKv.get('repair_updated_at_v1')?.value !== '1') {
+    for (const ch of listChatHeadersStmt.all()) {
+      const row = get.get(ch.id);
+      let parsed;
+      try { parsed = readChat(row); } catch { continue; }
+      const lastMsgTime = deriveLastMessageTime(parsed);
+      if (lastMsgTime > 0 && (!parsed.updatedAt || parsed.updatedAt > lastMsgTime + 5 * 60 * 1000)) {
+        parsed.updatedAt = lastMsgTime;
+        put.run(JSON.stringify(parsed), parsed.id, parsed.rev);
+      }
+    }
+    setKv.run('repair_updated_at_v1', '1');
+  }
+} catch {}
+
+// Reconcile chat_meta and chat_fts indexes incrementally against chats(id, rev, rowid).
+function syncChatIndex() {
+  try {
+    const versionMismatch = getKv.get('chat_index_version')?.value !== CHAT_INDEX_VERSION;
+    const chatHeaders = listChatHeadersStmt.all();
+    const metaHeaders = versionMismatch ? [] : listChatMetaHeadersStmt.all();
+    const metaById = new Map(metaHeaders.map(m => [m.id, m]));
+    const chatIdSet = new Set(chatHeaders.map(c => c.id));
+
+    const toDelete = [];
+    for (const m of metaHeaders) {
+      if (!chatIdSet.has(m.id)) toDelete.push(m.id);
+    }
+    const toIndex = [];
+    for (const ch of chatHeaders) {
+      const m = metaById.get(ch.id);
+      const needsMeta = !m || m.rev !== ch.rev || m.rowOrder !== ch.rowid;
+      const needsFts = ftsEnabled && (!m || m.ftsRev !== ch.rev);
+      if (needsMeta || needsFts) toIndex.push(ch);
+    }
+
+    if (!versionMismatch && !toDelete.length && !toIndex.length) return;
+
+    db.exec('BEGIN IMMEDIATE');
+    try {
+      if (versionMismatch) {
+        db.exec('DELETE FROM chat_meta');
+        if (ftsEnabled) db.exec('DELETE FROM chat_fts');
+      }
+      for (const id of toDelete) removeChatIndex(id);
+      for (const ch of toIndex) {
+        const row = get.get(ch.id);
+        const parsed = readChat(row);
+        if (parsed) upsertChatIndex(parsed, ch.rowid, { updateFts: true });
+      }
+      if (versionMismatch) setKv.run('chat_index_version', CHAT_INDEX_VERSION);
+      db.exec('COMMIT');
+    } catch (error) {
+      db.exec('ROLLBACK');
+      throw error;
+    }
+  } catch {}
+}
+syncChatIndex();
+
+// Seed workspaces table non-destructively from localWorkspace and indexed chats.
+try {
+  const realLocal = realpathSync(localWorkspace);
+  addWorkspace.run(realLocal, '默认工作区', Date.now());
+  for (const { cwd } of listDistinctMetaCwdsStmt.all()) {
+    try { if (cwd) addWorkspace.run(cwd, basename(cwd) || cwd, Date.now()); } catch {}
+  }
+} catch {}
+
+function live(chat) {
+  if (!chat.pending) return false;
+  if (chat.pending === process.pid) return active.has(chat.remote);
+  try { process.kill(chat.pending, 0); return true; } catch { return false; }
+}
+
+const incidentLogger = createIncidentLogger({
+  dataDir,
+  rootDir: root,
+  getRuntimeSnapshot: () => ({
+    acpConnected: Boolean(typeof acp !== 'undefined' && acp?.initialized),
+    openedSessions: typeof opened !== 'undefined' ? opened.size : 0,
+    activeTurns: typeof active !== 'undefined' ? active.size : 0,
+    pendingPermissions: typeof permissions !== 'undefined' ? permissions.size : 0,
+    pendingQuestions: typeof questions !== 'undefined' ? questions.size : 0,
+    sseClients: typeof sseClients !== 'undefined' ? sseClients.size : 0,
+    speech: typeof speech !== 'undefined' ? speech?.status?.() : null
+  })
+});
+const diagnostics = line => incidentLogger.logRuntime('INFO', 'server', line);
+diagnostics('本机工作台启动');
+
+const projectRoot = PROJECT_ROOT;
+const PROJECT_COLORS = new Set(['blue', 'purple', 'green', 'amber', 'rose', 'teal', 'slate']);
+const IGNORED_SUBDIRS = new Set(['对话记录', 'node_modules', '.git', '.venv', 'venv', 'dist', 'build', '__pycache__']);
+
+function canonicalProjectRoot() {
+  try {
+    mkdirSync(projectRoot, { recursive: true, mode: 0o700 });
+    return realpathSync(projectRoot);
+  } catch {
+    return projectRoot;
+  }
+}
+
+function canonicalLocalWorkspace() {
+  try { return realpathSync(localWorkspace); } catch { return localWorkspace; }
+}
+
+function isSubpathOf(child, parent) {
+  if (!child || !parent) return false;
+  const rel = relative(parent, child);
+  return Boolean(rel) && !rel.startsWith('..') && !isAbsolute(rel);
+}
+
+function isSameOrSubpathOf(child, parent) {
+  if (!child || !parent) return false;
+  if (child === parent) return true;
+  return isSubpathOf(child, parent);
+}
+
+function readProjectMetaMap() {
+  try {
+    const row = getKv.get('project_meta');
+    const parsed = row ? JSON.parse(row.value) : {};
+    return parsed && typeof parsed === 'object' ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+function writeProjectMetaMap(map) {
+  setKv.run('project_meta', JSON.stringify(map || {}));
+}
+
+function getProjectMeta(folderPath) {
+  const map = readProjectMetaMap();
+  const raw = map[folderPath] || {};
+  return {
+    color: PROJECT_COLORS.has(raw.color) ? raw.color : 'blue',
+    memoryEnabled: raw.memoryEnabled !== false,
+    description: typeof raw.description === 'string' ? raw.description : ''
+  };
+}
+
+function setProjectMeta(folderPath, patch = {}) {
+  const map = readProjectMetaMap();
+  const prev = map[folderPath] || {};
+  const next = { ...prev };
+  if (patch.color !== undefined) {
+    next.color = PROJECT_COLORS.has(patch.color) ? patch.color : 'blue';
+  }
+  if (typeof patch.memoryEnabled === 'boolean') {
+    next.memoryEnabled = patch.memoryEnabled;
+  }
+  if (typeof patch.description === 'string') {
+    next.description = patch.description.trim().slice(0, 200);
+  }
+  map[folderPath] = next;
+  writeProjectMetaMap(map);
+  return getProjectMeta(folderPath);
+}
+
+function isProjectManagedDir(dirPath) {
+  if (!dirPath) return false;
+  const local = canonicalLocalWorkspace();
+  if (dirPath === local) return false;
+  const pRoot = canonicalProjectRoot();
+  if (isSubpathOf(dirPath, pRoot)) return true;
+  if (statSync(join(dirPath, '对话记录'), { throwIfNoEntry: false })?.isDirectory()) return true;
+  if (statSync(join(dirPath, 'AGENTS.md'), { throwIfNoEntry: false })?.isFile()) return true;
+  return false;
+}
+
+function scanManagedSubfolders(baseDir, outSet, depth = 0) {
+  if (depth > 6) return;
+  let entries;
+  try { entries = readdirSync(baseDir, { withFileTypes: true }); } catch { return; }
+  for (const e of entries) {
+    if (!e.isDirectory() || e.name.startsWith('.') || IGNORED_SUBDIRS.has(e.name)) continue;
+    const full = join(baseDir, e.name);
+    let real;
+    try { real = realpathSync(full); } catch { continue; }
+    if (!isSubpathOf(real, baseDir)) continue;
+    const hasLog = statSync(join(real, '对话记录'), { throwIfNoEntry: false })?.isDirectory();
+    const hasAgents = statSync(join(real, 'AGENTS.md'), { throwIfNoEntry: false })?.isFile();
+    if (hasLog || hasAgents) {
+      outSet.add(real);
+      scanManagedSubfolders(real, outSet, depth + 1);
+    }
+  }
+}
+
+function listWorkspacesWithHierarchy() {
+  const local = canonicalLocalWorkspace();
+  const pRoot = canonicalProjectRoot();
+  const metaMap = readProjectMetaMap();
+  const rawRows = listWorkspacesStmt.all();
+  const byPath = new Map();
+
+  for (const row of rawRows) {
+    if (!row?.path) continue;
+    let real = row.path;
+    try {
+      if (!statSync(row.path, { throwIfNoEntry: false })?.isDirectory()) continue;
+      real = realpathSync(row.path);
+    } catch { continue; }
+    byPath.set(real, {
+      path: real,
+      title: real === local ? '默认工作区' : (row.title || basename(real) || real),
+      addedAt: row.addedAt || 0
+    });
+  }
+
+  // Also discover managed projects directly inside projectRoot and nested managed subfolders
+  const discovered = new Set();
+  if (statSync(pRoot, { throwIfNoEntry: false })?.isDirectory()) {
+    scanManagedSubfolders(pRoot, discovered, 0);
+  }
+  for (const p of Array.from(byPath.keys())) {
+    if (p !== local) scanManagedSubfolders(p, discovered, 0);
+  }
+  for (const p of discovered) {
+    if (!byPath.has(p)) {
+      byPath.set(p, { path: p, title: basename(p) || p, addedAt: Date.now() });
+    }
+  }
+
+  const allPaths = Array.from(byPath.keys()).filter(p => p !== local);
+  const result = [];
+
+  for (const ws of byPath.values()) {
+    const isDefault = ws.path === local;
+    let parentPath = null;
+    if (!isDefault) {
+      // Nearest registered ancestor workspace
+      for (const candidate of allPaths) {
+        if (candidate === ws.path) continue;
+        if (isSubpathOf(ws.path, candidate)) {
+          if (!parentPath || candidate.length > parentPath.length) {
+            parentPath = candidate;
+          }
+        }
+      }
+    }
+
+    // Compute root project path & depth
+    let rootProjectPath = isDefault ? null : ws.path;
+    let depth = 0;
+    let cur = parentPath;
+    const seen = new Set([ws.path]);
+    while (cur && !seen.has(cur)) {
+      seen.add(cur);
+      rootProjectPath = cur;
+      depth++;
+      // find parent of cur
+      let nextParent = null;
+      for (const candidate of allPaths) {
+        if (candidate === cur) continue;
+        if (isSubpathOf(cur, candidate)) {
+          if (!nextParent || candidate.length > nextParent.length) nextParent = candidate;
+        }
+      }
+      cur = nextParent;
+    }
+
+    const meta = metaMap[ws.path] || {};
+    const rootMeta = (rootProjectPath && metaMap[rootProjectPath]) || {};
+    const color = PROJECT_COLORS.has(meta.color)
+      ? meta.color
+      : (PROJECT_COLORS.has(rootMeta.color) ? rootMeta.color : 'blue');
+    const memoryEnabled = meta.memoryEnabled !== undefined
+      ? meta.memoryEnabled !== false
+      : rootMeta.memoryEnabled !== false;
+
+    result.push({
+      path: ws.path,
+      title: ws.title,
+      addedAt: ws.addedAt,
+      parentPath,
+      rootProjectPath,
+      depth,
+      isDefault,
+      isProject: !isDefault && isProjectManagedDir(ws.path),
+      color,
+      memoryEnabled,
+      description: typeof meta.description === 'string' ? meta.description : ''
+    });
+  }
+
+  return result;
+}
+
+function getFolderBreadcrumbs(folderPath, allWorkspaces = null) {
+  const list = allWorkspaces || listWorkspacesWithHierarchy();
+  const byPath = new Map(list.map(w => [w.path, w]));
+  const chain = [];
+  let cur = folderPath;
+  const seen = new Set();
+  while (cur && !seen.has(cur)) {
+    seen.add(cur);
+    const node = byPath.get(cur);
+    chain.unshift({ path: cur, title: node?.title || basename(cur) || cur });
+    cur = node?.parentPath || null;
+  }
+  return chain;
+}
+
+function getRootProjectPath(folderPath) {
+  const local = canonicalLocalWorkspace();
+  if (!folderPath || folderPath === local) return null;
+  const list = listWorkspacesWithHierarchy();
+  const node = list.find(w => w.path === folderPath);
+  if (node?.rootProjectPath) return node.rootProjectPath;
+  const pRoot = canonicalProjectRoot();
+  if (isSubpathOf(folderPath, pRoot)) {
+    const rel = relative(pRoot, folderPath);
+    const first = rel.split(sep)[0];
+    if (first) return join(pRoot, first);
+  }
+  return folderPath;
+}
+
+function getAncestorRules(folderPath) {
+  const chain = getFolderBreadcrumbs(folderPath);
+  if (chain.length <= 1) return [];
+  const ancestors = [];
+  for (let i = 0; i < chain.length - 1; i++) {
+    const item = chain[i];
+    const file = join(item.path, 'AGENTS.md');
+    try {
+      if (statSync(file, { throwIfNoEntry: false })?.isFile()) {
+        const text = readFileSync(file, 'utf8').trim();
+        if (text) ancestors.push({ path: item.path, title: item.title, file, text });
+      }
+    } catch {}
+  }
+  return ancestors;
+}
+
+function updateFolderArchiveIndex(folder) {
+  try {
+    const entries = readdirSync(folder, { withFileTypes: true })
+      .filter(e => e.isFile() && e.name.endsWith('.md') && e.name !== '_INDEX.md');
+    const items = [];
+    for (const e of entries) {
+      const full = join(folder, e.name);
+      try {
+        const st = statSync(full);
+        const head = readFileSync(full, 'utf8').slice(0, 300);
+        const titleLine = head.split(/\r?\n/).find(l => l.startsWith('# ')) || ('# ' + e.name.replace(/\.md$/, ''));
+        items.push({
+          file: e.name,
+          title: titleLine.replace(/^#\s+/, '').trim() || '新对话',
+          mtimeMs: st.mtimeMs
+        });
+      } catch {}
+    }
+    items.sort((a, b) => b.mtimeMs - a.mtimeMs);
+    const lines = [
+      '# 对话记录索引',
+      '',
+      '本目录自动归档了当前项目文件夹内的所有对话记录，可直接检索或按文件名读取全文。',
+      ''
+    ];
+    for (const it of items) {
+      const dateStr = new Date(it.mtimeMs).toISOString().slice(0, 16).replace('T', ' ');
+      lines.push(`- [${it.title}](./${it.file})（${dateStr}）`);
+    }
+    const target = join(folder, '_INDEX.md');
+    const tmp = target + '.' + randomUUID();
+    writeFileSync(tmp, lines.join('\n') + '\n', { mode: 0o600, flag: 'wx' });
+    renameSync(tmp, target);
+  } catch {}
+}
+
+function archiveChat(chat) {
+  if (!chat.managed) return;
+  const folder = join(chat.cwd, '对话记录');
+  if (!statSync(folder, { throwIfNoEntry: false })?.isDirectory()) {
+    mkdirSync(folder, { recursive: true, mode: 0o700 });
+  }
+  if (realpathSync(folder) !== folder) throw Error('项目记录目录已被移动。');
+  const target = join(folder, chat.id + '.md'), tmp = target + '.' + randomUUID();
+  const lines = ['# ' + chat.title];
+  if (chat.updatedAt) lines.push(`> 更新时间：${new Date(chat.updatedAt).toISOString()}`);
+  if (Array.isArray(chat.titleHistory) && chat.titleHistory.length) {
+    lines.push(`> 标题演进：${chat.titleHistory.join(' → ')} → ${chat.title}`);
+  }
+  if (chat.parent && !chat.messages.length) lines.push('接续摘要', chat.notes || '');
+  for (const m of chat.messages) lines.push(m.role === 'user' ? '## 你' : '## Antigravity', m.text);
+  writeFileSync(tmp, lines.join('\n\n'), { mode: 0o600, flag: 'wx' });
+  renameSync(tmp, target);
+  updateFolderArchiveIndex(folder);
+}
+
+// --- Project-Aware Search & Cross-Conversation Retrieval Engine ---
+const SEARCH_STOPWORDS = new Set([
+  '的', '了', '在', '是', '我', '你', '他', '她', '它', '们', '这', '那', '和', '与', '或', '把', '被', '让', '给', '到', '说', '看', '做', '用', '请', '帮', '一下', '什么', '怎么', '如何', '为什么', '可以', '需要', '有没有', '关于', '以及',
+  'the', 'and', 'for', 'that', 'this', 'with', 'from', 'have', 'are', 'was', 'were', 'can', 'will', 'how', 'what', 'why', 'please', 'help'
+]);
+
+function tokenizeSearchQuery(rawQuery) {
+  const q = String(rawQuery || '').trim().toLowerCase();
+  if (!q) return { raw: '', tokens: [] };
+  const tokens = new Set();
+  // English / numeric words (length >= 2)
+  for (const m of q.matchAll(/[a-z0-9_.-]{2,}/g)) {
+    if (!SEARCH_STOPWORDS.has(m[0])) tokens.add(m[0]);
+  }
+  // CJK segments -> bigrams and trigrams + full segment if short
+  for (const m of q.matchAll(/[\p{Script=Han}]{2,}/gu)) {
+    const seg = m[0];
+    if (seg.length <= 4 && !SEARCH_STOPWORDS.has(seg)) tokens.add(seg);
+    for (let i = 0; i < seg.length - 1; i++) {
+      const bi = seg.slice(i, i + 2);
+      if (!SEARCH_STOPWORDS.has(bi)) tokens.add(bi);
+    }
+  }
+  if (!tokens.size && q.length >= 1) tokens.add(q);
+  return { raw: q, tokens: Array.from(tokens).slice(0, 16) };
+}
+
+function extractBestSnippet(text, raw, tokens, maxLen = 130) {
+  const clean = String(text || '');
+  const lower = clean.toLowerCase();
+  let idx = raw ? lower.indexOf(raw) : -1;
+  if (idx < 0) {
+    for (const tok of tokens) {
+      idx = lower.indexOf(tok);
+      if (idx >= 0) break;
+    }
+  }
+  if (idx < 0) return '';
+  const start = Math.max(0, idx - 28);
+  const end = Math.min(clean.length, start + maxLen);
+  return (start > 0 ? '…' : '') + clean.slice(start, end).replace(/\s+/g, ' ') + (end < clean.length ? '…' : '');
+}
+
+function toFtsClause(term, allowPrefix = true) {
+  const norm = normalizeForFts(term);
+  if (!norm) return '';
+  if (norm.includes(' ')) return `"${norm}"`;
+  if (allowPrefix && /^[a-z0-9]{2,}$/.test(norm)) return `"${norm}"*`;
+  return `"${norm}"`;
+}
+
+function buildFtsQueries(rawQuery, tokens, forMemory = false) {
+  const seenBroad = new Set();
+  const broadClauses = [];
+  for (const tok of tokens) {
+    const clause = toFtsClause(tok, true);
+    if (clause && !seenBroad.has(clause)) {
+      seenBroad.add(clause);
+      broadClauses.push(clause);
+    }
+  }
+  const broadQuery = broadClauses.length ? broadClauses.join(' OR ') : '';
+  if (forMemory) return { strictQuery: '', broadQuery };
+
+  const rawParts = String(rawQuery || '').trim().split(/\s+/).filter(Boolean).slice(0, 8);
+  const strictClauses = rawParts.map(p => toFtsClause(p, true)).filter(Boolean);
+  const strictQuery = strictClauses.length ? strictClauses.join(' AND ') : '';
+  return { strictQuery, broadQuery };
+}
+
+function searchChatsEngine({ q, scopeCwd = '', includeSubfolders = true, excludeChatId = '', limit = 60, forMemory = false } = {}) {
+  const { raw, tokens } = tokenizeSearchQuery(q);
+  if (!raw && !tokens.length) return { results: [], folders: [] };
+
+  const allWs = listWorkspacesWithHierarchy();
+  const local = canonicalLocalWorkspace();
+
+  let canonicalScope = '';
+  if (scopeCwd) {
+    try { canonicalScope = realpathSync(scopeCwd); } catch { canonicalScope = scopeCwd; }
+  }
+
+  const inScopeCwd = (chatCwd) => {
+    if (!canonicalScope) return true;
+    return includeSubfolders
+      ? isSameOrSubpathOf(chatCwd, canonicalScope)
+      : chatCwd === canonicalScope;
+  };
+
+  let candidateChats = null;
+  if (ftsEnabled && searchChatFtsStmt) {
+    try {
+      const { strictQuery, broadQuery } = buildFtsQueries(q, tokens, forMemory);
+      const candidateIds = new Set();
+      const candidateCap = forMemory ? 25 : Math.max(limit * 2, 60);
+      const sqlLimit = Math.max(candidateCap * 4, 160);
+
+      const collectFromFts = (matchExpr) => {
+        if (!matchExpr || candidateIds.size >= candidateCap) return;
+        for (const row of searchChatFtsStmt.all(matchExpr, sqlLimit)) {
+          if (excludeChatId && row.id === excludeChatId) continue;
+          if (forMemory && row.archived) continue;
+          const chatCwd = row.cwd || local;
+          if (!inScopeCwd(chatCwd)) continue;
+          candidateIds.add(row.id);
+          if (candidateIds.size >= candidateCap) break;
+        }
+      };
+
+      if (!forMemory && strictQuery) collectFromFts(strictQuery);
+      if (broadQuery && broadQuery !== strictQuery && (forMemory || candidateIds.size < limit)) {
+        collectFromFts(broadQuery);
+      }
+
+      // Also scan lightweight chat_meta titles/notes for mid-word substring hits (e.g. "gravity" -> "Antigravity")
+      if (!forMemory && raw && candidateIds.size < candidateCap) {
+        for (const m of listChatMetaStmt.all()) {
+          if (candidateIds.has(m.id)) continue;
+          if (excludeChatId && m.id === excludeChatId) continue;
+          const chatCwd = m.cwd || local;
+          if (!inScopeCwd(chatCwd)) continue;
+          const tLower = String(m.title || '').toLowerCase();
+          const nLower = String(m.notes || '').toLowerCase();
+          if (tLower.includes(raw) || nLower.includes(raw)) {
+            candidateIds.add(m.id);
+            if (candidateIds.size >= candidateCap) break;
+          }
+        }
+      }
+
+      candidateChats = [];
+      for (const id of candidateIds) {
+        const c = readChat(get.get(id));
+        if (c) candidateChats.push(c);
+      }
+    } catch {
+      candidateChats = null;
+    }
+  }
+
+  const scored = [];
+  const sourceChats = candidateChats || listAllChats.all().map(readChat).filter(Boolean);
+  for (const c of sourceChats) {
+    if (!c) continue;
+    if (excludeChatId && c.id === excludeChatId) continue;
+    if (forMemory && c.archived) continue;
+
+    const chatCwd = c.cwd || local;
+    if (!inScopeCwd(chatCwd)) continue;
+
+    const titleCombined = [c.title || '', ...(Array.isArray(c.titleHistory) ? c.titleHistory : [])].join(' ');
+    const titleLower = titleCombined.toLowerCase();
+    const notesLower = String(c.notes || '').toLowerCase();
+    let score = 0;
+    let matchCount = 0;
+
+    if (raw && titleLower.includes(raw)) { score += 12; matchCount++; }
+    if (raw && notesLower.includes(raw)) { score += 6; matchCount++; }
+
+    for (const tok of tokens) {
+      if (titleLower.includes(tok)) { score += 4; matchCount++; }
+      if (notesLower.includes(tok)) { score += 2; matchCount++; }
+    }
+
+    let bestMsgSnippet = '';
+    let bestMsgScore = 0;
+    let bestMsgRole = '';
+    const msgs = Array.isArray(c.messages) ? c.messages : [];
+    for (let i = msgs.length - 1; i >= 0; i--) {
+      const txt = String(msgs[i]?.text || '');
+      if (!txt) continue;
+      const lower = txt.toLowerCase();
+      let msgScore = 0;
+      if (raw && lower.includes(raw)) msgScore += 8;
+      let hitTokens = 0;
+      for (const tok of tokens) {
+        if (lower.includes(tok)) hitTokens++;
+      }
+      msgScore += hitTokens * 2;
+      if (msgScore > 0) {
+        matchCount++;
+        score += Math.min(msgScore, 10);
+        if (msgScore > bestMsgScore) {
+          bestMsgScore = msgScore;
+          bestMsgRole = msgs[i]?.role || '';
+          bestMsgSnippet = extractBestSnippet(txt, raw, tokens, forMemory ? 360 : 120);
+        }
+      }
+    }
+
+    if (score <= 0) continue;
+    // For automatic AI memory injection, require stronger relevance to avoid noise
+    if (forMemory && score < 4 && !titleLower.includes(raw)) continue;
+
+    const breadcrumbs = getFolderBreadcrumbs(chatCwd, allWs);
+    const folderLabel = chatCwd === local
+      ? '默认工作区'
+      : breadcrumbs.map(b => b.title).join(' / ');
+
+    scored.push({
+      id: c.id,
+      title: c.title || '新对话',
+      cwd: chatCwd,
+      folderLabel,
+      archived: !!c.archived,
+      pinned: !!c.pinned,
+      snippet: bestMsgSnippet || (c.notes ? extractBestSnippet(c.notes, raw, tokens, 120) : ''),
+      role: bestMsgRole,
+      matchCount,
+      score,
+      updatedAt: c.updatedAt || 0,
+      messageCount: msgs.length
+    });
+  }
+
+  scored.sort((a, b) => {
+    if (b.score !== a.score) return b.score - a.score;
+    return (b.updatedAt || 0) - (a.updatedAt || 0);
+  });
+
+  // Also search matching project/sub-folder names
+  const folders = [];
+  if (!forMemory) {
+    for (const ws of allWs) {
+      if (ws.isDefault) continue;
+      if (canonicalScope && !isSameOrSubpathOf(ws.path, canonicalScope)) continue;
+      const nameLower = String(ws.title || '').toLowerCase();
+      const hit = (raw && nameLower.includes(raw)) || tokens.some(tok => nameLower.includes(tok));
+      if (hit) {
+        const crumbs = getFolderBreadcrumbs(ws.path, allWs);
+        folders.push({
+          path: ws.path,
+          title: ws.title,
+          folderLabel: crumbs.map(b => b.title).join(' / '),
+          color: ws.color,
+          parentPath: ws.parentPath
+        });
+      }
+    }
+  }
+
+  return {
+    results: scored.slice(0, limit),
+    folders: folders.slice(0, 15)
+  };
+}
+
+function buildProjectMemoryBlocks(chat, userText) {
+  const local = canonicalLocalWorkspace();
+  if (!chat?.cwd || chat.cwd === local) return [];
+  const allWs = listWorkspacesWithHierarchy();
+  const wsNode = allWs.find(w => w.path === chat.cwd);
+  if (wsNode && wsNode.memoryEnabled === false) return [];
+
+  const rootProj = getRootProjectPath(chat.cwd);
+  if (!rootProj || rootProj === local) return [];
+
+  const blocks = [];
+  const isFirstTurn = !chat.messages || chat.messages.length === 0;
+
+  // 1. On first turn in a nested subfolder, inject ancestor project AGENTS.md rules
+  if (isFirstTurn) {
+    const ancestorRules = getAncestorRules(chat.cwd);
+    if (ancestorRules.length) {
+      const combined = ancestorRules
+        .map(r => `【上级项目「${r.title}」规则（${r.file}）】\n${r.text.slice(0, 4000)}`)
+        .join('\n\n');
+      blocks.push({
+        type: 'text',
+        text: '以下是当前子文件夹继承的上级项目规则，请一并遵守（若与当前目录 AGENTS.md 冲突，以当前目录为准）：\n\n' + combined
+      });
+    }
+
+    // 2. Provide compact project conversation directory from lightweight chat_meta
+    const siblings = [];
+    for (const m of listChatMetaStmt.all()) {
+      if (!m || m.id === chat.id || m.archived) continue;
+      if (!isSameOrSubpathOf(m.cwd || '', rootProj)) continue;
+      if (!m.messageCount) continue;
+      const relDir = relative(rootProj, m.cwd);
+      const dateStr = m.updatedAt ? new Date(m.updatedAt).toISOString().slice(0, 10) : '';
+      siblings.push({
+        id: m.id,
+        title: m.title || '新对话',
+        relDir: relDir || '.',
+        dateStr,
+        updatedAt: m.updatedAt || 0,
+        archivePath: join(m.cwd, '对话记录', m.id + '.md')
+      });
+    }
+    siblings.sort((a, b) => b.updatedAt - a.updatedAt);
+    if (siblings.length) {
+      const crumbs = getFolderBreadcrumbs(chat.cwd, allWs).map(b => b.title).join(' / ');
+      const listLines = siblings.slice(0, 15).map(s =>
+        `- 「${s.title}」（目录：${s.relDir}，日期：${s.dateStr}，归档文件：${s.archivePath}）`
+      ).join('\n');
+      blocks.push({
+        type: 'text',
+        text: `【项目分区上下文】当前对话位于项目「${crumbs}」。本项目内已有以下历史对话（完整记录均保存在对应目录的「对话记录/」中，如需深入了解可按需读取）：\n${listLines}`
+      });
+    }
+  }
+
+  // 3. Dynamic cross-conversation retrieval for the current user message
+  if (userText && userText.trim().length >= 2) {
+    const { results } = searchChatsEngine({
+      q: userText,
+      scopeCwd: rootProj,
+      includeSubfolders: true,
+      excludeChatId: chat.id,
+      limit: 4,
+      forMemory: true
+    });
+    if (results.length) {
+      let budget = 2600;
+      const snippets = [];
+      for (const r of results) {
+        if (!r.snippet && !r.title) continue;
+        const entry = `- 会话「${r.title}」（位于 ${r.folderLabel}，归档：${join(r.cwd, '对话记录', r.id + '.md')}）：\n  ${r.snippet || '（标题匹配）'}`;
+        if (entry.length > budget) break;
+        budget -= entry.length;
+        snippets.push(entry);
+      }
+      if (snippets.length) {
+        blocks.push({
+          type: 'text',
+          text: '以下是从本项目其他历史对话中自动检索到的相关参考片段（以当前用户最新消息为准，如需完整上下文可读取对应归档文件）：\n' + snippets.join('\n')
+        });
+      }
+    }
+  }
+
+  return blocks;
+}
+
+const token = randomBytes(24).toString('hex');
+const install = CLI_INSTALL_DIR;
+const cliStateDir = CLI_STATE_DIR;
+const cliAppDir = CLI_APP_DIR;
+const acp = new Antigravity({ executable: AGY_BIN, stateDir: cliStateDir, cwd: localWorkspace, diagnostics });
+
+const safeSessionIdPattern = /^[a-f0-9-]+$/i;
+
+function collectReferencedRemoteIds(excludeChatId) {
+  const refs = new Set();
+  for (const row of listChatMetaStmt.all()) {
+    try {
+      const parsed = JSON.parse(row.summaryJson);
+      if (!parsed || parsed.id === excludeChatId) continue;
+      if (typeof parsed.remote === 'string' && parsed.remote) refs.add(parsed.remote);
+      if (typeof parsed.previousRemote === 'string' && parsed.previousRemote) refs.add(parsed.previousRemote);
+      if (Array.isArray(parsed.previousRemotes)) {
+        for (const id of parsed.previousRemotes) {
+          if (typeof id === 'string' && id) refs.add(id);
+        }
+      }
+    } catch {}
+  }
+  return refs;
+}
+
+function expandAndDeleteSummaryRows(rootIds, referencedIds, warnings) {
+  const toDelete = new Set();
+  for (const id of rootIds) {
+    if (typeof id === 'string' && safeSessionIdPattern.test(id) && !referencedIds.has(id)) {
+      toDelete.add(id);
+    }
+  }
+  if (!toDelete.size) return toDelete;
+
+  const summaryDbPath = join(cliAppDir, 'conversation_summaries.db');
+  if (!statSync(summaryDbPath, { throwIfNoEntry: false })?.isFile()) return toDelete;
+
+  let summaryDb;
+  try {
+    summaryDb = new DatabaseSync(summaryDbPath);
+    summaryDb.exec('PRAGMA busy_timeout=3000;');
+    const findChildren = summaryDb.prepare('SELECT conversation_id FROM conversation_summaries WHERE parent_conversation_id=?');
+    const queue = Array.from(toDelete);
+    while (queue.length) {
+      const currentId = queue.shift();
+      for (const row of findChildren.all(currentId)) {
+        const childId = row?.conversation_id;
+        if (typeof childId === 'string' && safeSessionIdPattern.test(childId) && !referencedIds.has(childId) && !toDelete.has(childId)) {
+          toDelete.add(childId);
+          queue.push(childId);
+        }
+      }
+    }
+    const delSummary = summaryDb.prepare('DELETE FROM conversation_summaries WHERE conversation_id=?');
+    for (const id of toDelete) {
+      delSummary.run(id);
+    }
+  } catch (error) {
+    warnings.push('conversation_summaries.db: ' + error.message);
+  } finally {
+    try { summaryDb?.close(); } catch {}
+  }
+  return toDelete;
+}
+
+async function purgeChatLocalFiles(chat, openedSessionId) {
+  const warnings = [];
+  const removedSessions = [];
+  const referencedIds = collectReferencedRemoteIds(chat.id);
+  const candidateIds = new Set();
+  if (typeof chat.remote === 'string' && chat.remote) candidateIds.add(chat.remote);
+  if (typeof chat.previousRemote === 'string' && chat.previousRemote) candidateIds.add(chat.previousRemote);
+  if (Array.isArray(chat.previousRemotes)) {
+    for (const id of chat.previousRemotes) {
+      if (typeof id === 'string' && id) candidateIds.add(id);
+    }
+  }
+  if (typeof openedSessionId === 'string' && openedSessionId) candidateIds.add(openedSessionId);
+
+  const sessionIds = expandAndDeleteSummaryRows(candidateIds, referencedIds, warnings);
+  const annotationsDir = join(cliAppDir, 'annotations');
+  let annotationFiles = null;
+  if (sessionIds.size) {
+    try {
+      annotationFiles = await readdir(annotationsDir);
+    } catch (error) {
+      if (error.code !== 'ENOENT') warnings.push('annotations: ' + error.message);
+    }
+  }
+
+  for (const sid of sessionIds) {
+    sessionCache.delete(sid);
+    const targets = [
+      join(cliAppDir, 'brain', sid),
+      join(cliAppDir, 'conversations', sid + '.db'),
+      join(cliAppDir, 'conversations', sid + '.db-wal'),
+      join(cliAppDir, 'conversations', sid + '.db-shm'),
+      join(cliAppDir, 'conversations', sid + '.db-journal'),
+      join(annotationsDir, sid + '.pbtxt')
+    ];
+    if (annotationFiles) {
+      for (const fn of annotationFiles) {
+        if (fn === sid || fn.startsWith(sid + '.')) {
+          const full = join(annotationsDir, fn);
+          if (!targets.includes(full)) targets.push(full);
+        }
+      }
+    }
+    for (const target of targets) {
+      try {
+        await rm(target, { recursive: true, force: true });
+      } catch (error) {
+        if (error.code !== 'ENOENT') warnings.push(target + ': ' + error.message);
+      }
+    }
+    removedSessions.push(sid);
+  }
+
+  // Delete managed project markdown transcript if applicable.
+  if (chat.managed && typeof chat.cwd === 'string' && chat.cwd && safeSessionIdPattern.test(chat.id)) {
+    try {
+      const realCwd = realpathSync(chat.cwd);
+      const folder = join(realCwd, '对话记录');
+      if (statSync(folder, { throwIfNoEntry: false })?.isDirectory() && realpathSync(folder) === folder) {
+        await rm(join(folder, chat.id + '.md'), { force: true });
+      }
+    } catch (error) {
+      if (error.code !== 'ENOENT') warnings.push('managed-md: ' + error.message);
+    }
+  }
+
+  // Clean up any unsent staged attachments belonging to this chat.
+  for (const [uploadId, item] of Array.from(stagedAttachments.entries())) {
+    if (item.chatId !== chat.id) continue;
+    stagedAttachments.delete(uploadId);
+    await unlink(item.localPath).catch(() => {});
+    await rmdir(dirname(item.localPath)).catch(() => {});
+  }
+
+  // Clean up any persisted composer draft, draft attachments, and sent attachments.
+  await clearChatDraft(chat.id).catch(() => {});
+  await rm(sentAttachmentDir(chat.id), { recursive: true, force: true }).catch(() => {});
+
+  diagnostics(`删除会话 ${chat.id}，已清理 CLI 本地会话: ${removedSessions.join(',') || '无'}${warnings.length ? '（警告: ' + warnings.join('; ') + '）' : ''}`);
+  return { removedSessions, warnings };
+}
+
+const opened = new Map();
+const connecting = new Map();
+const loadingRemoteSessions = new Set();
+const active = new Map();
+const permissions = new Map();
+const questions = new Map();
+const sessionCache = new Map(); // sessionId -> { commands, usage }
+const sseClients = new Set();
+const chatQueues = new Map(); // chatId -> Array<{ id, text, attachments, attachmentsMeta, createdAt }>
+
+function publicQueue(chatId) {
+  return (chatQueues.get(chatId) || []).map(({ id, text, attachmentsMeta, toolsMeta, createdAt }) => ({
+    id,
+    text,
+    attachmentsMeta: attachmentsMeta || [],
+    toolsMeta: toolsMeta || [],
+    createdAt
+  }));
+}
+
+function broadcastQueue(chatId) {
+  broadcast({ type: 'queue_updated', chatId, queue: publicQueue(chatId) });
+}
+
+const permissionModes = new Map([
+  ['plan', 'plan'],
+  ['default', 'default'],
+  ['accept-edits', 'accept-edits'],
+  ['auto', 'auto'],
+  ['turbo', 'default']
+]);
+let dsh, dshPromise;
+
+const broadcast = createSseBroadcaster(sseClients);
+
+const speech = createSpeechRuntime({
+  root,
+  diagnostics,
+  onStatus: (st) => broadcast({ type: 'speech_status', status: st })
+});
+
+// --- Native Swarm Service, Artifacts/Subagents Runtime & Built-in Slash Commands ---
+const defaultWorkbenchDataDir = join(homedir(), 'Library/Application Support/AI Workbench');
+const isDefaultWorkbenchData = !process.env.WORKBENCH_DATA || dataDir === defaultWorkbenchDataDir;
+function getWorkbenchBrainDirs() {
+  return isDefaultWorkbenchData
+    ? [
+        join(cliAppDir, 'brain'),
+        join(homedir(), '.gemini/antigravity-cli/brain'),
+        join(homedir(), '.gemini/antigravity/brain')
+      ]
+    : [join(cliAppDir, 'brain')];
+}
+const swarmRuntime = createSwarmRuntime({ getBrainDirs: getWorkbenchBrainDirs });
+const artifactsRuntime = createArtifactsRuntime({ getBrainDirs: getWorkbenchBrainDirs });
+
+function readProjectSecurityPolicies() {
+  try {
+    const raw = getKv.get('project_security_policy')?.value;
+    const parsed = raw ? JSON.parse(raw) : {};
+    return parsed && typeof parsed === 'object' ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+function writeProjectSecurityPolicies(map) {
+  setKv.run('project_security_policy', JSON.stringify(map || {}));
+}
+
+function normalizeActiveTools(raw) {
+  if (!raw || typeof raw !== 'object') return { mcps: [], skills: [] };
+  const cleanList = (arr) => {
+    if (!Array.isArray(arr)) return [];
+    const seen = new Set();
+    const out = [];
+    for (const item of arr) {
+      const val = String(item || '').trim().slice(0, 120);
+      if (!val || seen.has(val)) continue;
+      seen.add(val);
+      out.push(val);
+      if (out.length >= 10) break;
+    }
+    return out;
+  };
+  return { mcps: cleanList(raw.mcps), skills: cleanList(raw.skills) };
+}
+
+async function buildToolsMeta(activeTools) {
+  const out = [];
+  if (activeTools?.mcps?.length) {
+    const catalog = await mcpCatalog(install).catch(() => []);
+    const byId = new Map(catalog.map(m => [m.id, m]));
+    for (const id of activeTools.mcps) {
+      const info = byId.get(id);
+      out.push({ kind: 'mcp', id, label: info?.displayName || id });
+    }
+  }
+  if (activeTools?.skills?.length) {
+    for (const name of activeTools.skills) {
+      out.push({ kind: 'skill', id: name, label: '/' + name });
+    }
+  }
+  return out;
+}
+
+const BUILTIN_SLASH_COMMANDS = [
+  {
+    name: 'swarm',
+    displayName: '蜂群并行协作',
+    description: '（蜂群模式 · 消耗较多额度）启动蜂后主控与多只独立工蜂并行开发，通过共享看板 @ 唤醒协作、交叉验收与死锁巡检'
+  },
+  {
+    name: 'teamwork',
+    displayName: '自主代理团队',
+    description: '召唤多代理团队自主分工攻克大型复杂项目'
+  },
+  {
+    name: 'plan',
+    displayName: '深度规划模式',
+    description: '动手执行前先进行严谨的分步规划与方案对齐'
+  },
+  {
+    name: 'goal',
+    displayName: '持续达成目标',
+    description: '面向长耗时任务持续自主推进与验证，直到目标彻底完成'
+  },
+  {
+    name: 'boost',
+    displayName: '多视角深度增强',
+    description: '融合深度思考、策略规划、多视角审视与严格验证'
+  },
+  {
+    name: 'grill-me',
+    displayName: '交互式需求对齐',
+    description: '通过结构化追问采访帮你厘清设计决策与边界条件'
+  },
+  {
+    name: 'compact',
+    displayName: '压缩上下文',
+    description: '总结并压缩当前对话历史，释放模型上下文窗口空间'
+  },
+  {
+    name: 'browser',
+    displayName: '浏览器自动化',
+    description: '启用浏览器访问、网页交互与前端自动化测试能力'
+  },
+  {
+    name: 'schedule',
+    displayName: '定时与周期任务',
+    description: '设置一次性延时唤醒或 Cron 周期性后台执行指令'
+  },
+  {
+    name: 'learn',
+    displayName: '经验沉淀学习',
+    description: '将本次纠正或复杂排障经验持久化为后续任务规范'
+  }
+];
+const BUILTIN_CMD_MAP = new Map(BUILTIN_SLASH_COMMANDS.map(c => [c.name, c]));
+
+function mergeBuiltinCommands(acpCommands = []) {
+  const seen = new Set();
+  const out = [];
+  const source = Array.isArray(acpCommands) && acpCommands.length ? acpCommands : BUILTIN_SLASH_COMMANDS;
+  for (const c of source) {
+    const name = String(c?.name || '').trim();
+    if (!name || seen.has(name)) continue;
+    seen.add(name);
+    const preset = BUILTIN_CMD_MAP.get(name);
+    out.push({
+      name,
+      displayName: preset?.displayName || '',
+      description: preset?.description || String(c?.description || '').trim(),
+      group: 'builtin'
+    });
+  }
+  for (const preset of BUILTIN_SLASH_COMMANDS) {
+    if (seen.has(preset.name)) continue;
+    seen.add(preset.name);
+    out.push({
+      name: preset.name,
+      displayName: preset.displayName,
+      description: preset.description,
+      group: 'builtin'
+    });
+  }
+  // Put /swarm first among builtin commands for quick discovery
+  out.sort((a, b) => (a.name === 'swarm' ? -1 : b.name === 'swarm' ? 1 : 0));
+  return out;
+}
+
+function publicSwarmSummary(summary) {
+  if (!summary) return null;
+  const { etag, ...rest } = summary;
+  return rest;
+}
+
+const lastSwarmEtagByChat = new Map(); // chatId -> etag
+const swarmSessionsByChat = new Map();
+function pollActiveSwarms() {
+  if (!sseClients.size) return;
+  const candidateChatIds = new Set(opened.keys());
+  for (const turn of active.values()) {
+    if (turn?.chat?.id) candidateChatIds.add(turn.chat.id);
+  }
+  for (const chatId of lastSwarmEtagByChat.keys()) {
+    candidateChatIds.add(chatId);
+  }
+  for (const chatId of swarmSessionsByChat.keys()) {
+    if (!candidateChatIds.has(chatId)) swarmSessionsByChat.delete(chatId);
+  }
+  for (const chatId of candidateChatIds) {
+    const revision = getChatRevision.get(chatId);
+    if (!revision) {
+      swarmSessionsByChat.delete(chatId);
+      lastSwarmEtagByChat.delete(chatId);
+      continue;
+    }
+    let cached = swarmSessionsByChat.get(chatId);
+    if (cached?.rev !== revision.rev) {
+      const row = getSwarmSessions.get(chatId);
+      if (!row?.sessions) continue;
+      const [remote, previousRemote, previousRemotes] = JSON.parse(row.sessions);
+      cached = { rev: row.rev, sessions: { remote, previousRemote, previousRemotes } };
+      swarmSessionsByChat.set(chatId, cached);
+    }
+    const summary = swarmRuntime.getSummaryForChat(cached.sessions);
+    const nextEtag = summary?.etag || '';
+    const prevEtag = lastSwarmEtagByChat.get(chatId) || '';
+    if (nextEtag !== prevEtag) {
+      if (nextEtag) lastSwarmEtagByChat.set(chatId, nextEtag);
+      else lastSwarmEtagByChat.delete(chatId);
+      broadcast({
+        type: 'swarm_update',
+        chatId,
+        summary: publicSwarmSummary(summary)
+      });
+    }
+  }
+}
+const swarmWatchTimer = setInterval(pollActiveSwarms, 1500);
+swarmWatchTimer.unref?.();
+
+// --- Account Quota & Credits Service (zero-token agy CLI commands) ---
+const agyExecutable = process.env.WORKBENCH_AGY_BIN || join(install, 'bin/agy');
+const QUOTA_KV_KEY = 'account_quota_v1';
+const QUOTA_USAGE_TTL_MS = 3 * 60 * 1000;
+const QUOTA_CREDITS_TTL_MS = 15 * 60 * 1000;
+const QUOTA_MANUAL_COOLDOWN_MS = 10 * 1000;
+const QUOTA_TURN_DEBOUNCE_MS = 3000;
+const QUOTA_TURN_MIN_INTERVAL_MS = 60 * 1000;
+const QUOTA_CMD_TIMEOUT_MS = 25 * 1000;
+
+function readPreferencesSync() {
+  try {
+    const row = getKv.get('preferences');
+    return row ? JSON.parse(row.value) : {};
+  } catch {
+    return {};
+  }
+}
+
+function isQuotaAutoRefreshEnabled() {
+  return readPreferencesSync().quotaAutoRefresh !== false;
+}
+
+function loadQuotaCache() {
+  const empty = {
+    fetchedAt: 0,
+    description: '',
+    groups: [],
+    credits: null,
+    error: '',
+    errorKind: null
+  };
+  try {
+    const row = getKv.get(QUOTA_KV_KEY);
+    if (!row) return empty;
+    const parsed = JSON.parse(row.value);
+    if (!parsed || typeof parsed !== 'object') return empty;
+    return {
+      fetchedAt: Number(parsed.fetchedAt) || 0,
+      description: typeof parsed.description === 'string' ? parsed.description : '',
+      groups: Array.isArray(parsed.groups) ? parsed.groups : [],
+      credits: parsed.credits && typeof parsed.credits === 'object' ? parsed.credits : null,
+      error: '',
+      errorKind: null
+    };
+  } catch {
+    return empty;
+  }
+}
+
+let quotaState = loadQuotaCache();
+let quotaRefreshPromise = null;
+let lastQuotaAttemptAt = 0;
+let quotaTurnTimer = null;
+
+function persistQuotaCache() {
+  try {
+    setKv.run(QUOTA_KV_KEY, JSON.stringify({
+      fetchedAt: quotaState.fetchedAt,
+      description: quotaState.description,
+      groups: quotaState.groups,
+      credits: quotaState.credits
+    }));
+  } catch {}
+}
+
+function classifyQuotaError(message) {
+  const text = String(message || '');
+  if (/EOF|ECONN|ETIMEDOUT|EHOSTUNREACH|ENOTFOUND|timeout|timed out|proxy|TLS|socket|network|dial tcp|lookup|connection reset/i.test(text)) {
+    return 'network';
+  }
+  if (/login|unauthenticated|unauthorized|credential|eligibility|oauth|token|forbidden|permission|not logged in/i.test(text)) {
+    return 'auth';
+  }
+  return 'cli';
+}
+
+function formatQuotaErrorMessage(raw, kind) {
+  const clean = String(raw || '').replace(/\s+/g, ' ').trim();
+  if (kind === 'network') return '网络连接或代理波动，暂时无法刷新额度（可稍后重试）。';
+  if (kind === 'auth') return '账户登录态失效或权限受限，请在终端执行 agy acp --login 重新登录。';
+  return clean ? clean.slice(0, 180) : '获取账户额度失败，请稍后重试。';
+}
+
+function parseAgyJsonOutput(stdout) {
+  const raw = String(stdout || '').trim();
+  if (!raw) throw Error('CLI 未返回额度数据。');
+  try {
+    return JSON.parse(raw);
+  } catch {
+    const lines = raw.split(/\r?\n/).map(l => l.trim()).filter(Boolean);
+    for (let i = lines.length - 1; i >= 0; i--) {
+      if (lines[i].startsWith('{') && lines[i].endsWith('}')) {
+        try { return JSON.parse(lines[i]); } catch {}
+      }
+    }
+    throw Error('无法解析 CLI 返回的额度数据。');
+  }
+}
+
+async function runAgySlashCommand(slashCmd) {
+  const env = { ...process.env, PATH: USER_PATH };
+  const execOnce = async () => {
+    let stdout = '';
+    let stderr = '';
+    try {
+      const res = await runFile(agyExecutable, ['--output-format', 'json', '-p', slashCmd], {
+        env,
+        cwd: localWorkspace,
+        timeout: QUOTA_CMD_TIMEOUT_MS,
+        maxBuffer: 2 * 1024 * 1024
+      });
+      stdout = res.stdout;
+      stderr = res.stderr;
+    } catch (err) {
+      stdout = err.stdout || '';
+      stderr = err.stderr || '';
+      if (stdout) {
+        try {
+          const parsed = parseAgyJsonOutput(stdout);
+          if (parsed?.status === 'ERROR' && parsed.error) {
+            throw Error(parsed.error);
+          }
+        } catch (inner) {
+          if (inner?.message && inner.message !== '无法解析 CLI 返回的额度数据。') throw inner;
+        }
+      }
+      const detail = String(stderr || err.message || '').trim();
+      throw Error(detail || `执行 ${slashCmd} 失败`);
+    }
+    const parsed = parseAgyJsonOutput(stdout);
+    if (parsed?.status === 'ERROR') {
+      throw Error(parsed.error || `执行 ${slashCmd} 返回错误`);
+    }
+    if (!parsed?.command?.data) {
+      throw Error(`CLI 未返回 ${slashCmd} 结构化数据。`);
+    }
+    return parsed.command.data;
+  };
+
+  try {
+    return await execOnce();
+  } catch (err) {
+    if (classifyQuotaError(err.message) === 'network') {
+      await new Promise(resolve => setTimeout(resolve, 800));
+      return await execOnce();
+    }
+    throw err;
+  }
+}
+
+function normalizeUsageData(data) {
+  const groups = (Array.isArray(data?.groups) ? data.groups : []).map((g, idx) => {
+    const rawName = String(g?.name || `Group ${idx + 1}`).trim();
+    const lower = rawName.toLowerCase();
+    const id = lower.includes('gemini')
+      ? 'gemini'
+      : (lower.includes('claude') || lower.includes('gpt') || lower.includes('3p'))
+        ? 'third-party'
+        : (lower.replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || `group-${idx + 1}`);
+    const label = id === 'gemini' ? 'Gemini 模型' : id === 'third-party' ? 'Claude / GPT 模型' : rawName;
+    const desc = String(g?.description || '').trim();
+    const modelsText = desc.replace(/^models within this group:\s*/i, '').trim();
+    const models = modelsText ? modelsText.split(/\s*,\s*/).filter(Boolean) : [];
+    const buckets = (Array.isArray(g?.buckets) ? g.buckets : []).map((b, bIdx) => {
+      const win = String(b?.window || '').toLowerCase();
+      const rawFrac = Number(b?.remaining_fraction);
+      const frac = Number.isFinite(rawFrac) ? Math.min(1, Math.max(0, rawFrac)) : 0;
+      const resetTime = typeof b?.reset_time === 'string' ? b.reset_time : '';
+      const resetMs = resetTime ? Date.parse(resetTime) : NaN;
+      const hasActiveReset = Number.isFinite(resetMs) && new Date(resetMs).getUTCFullYear() >= 2000;
+      return {
+        id: String(b?.id || `${id}-${win || bIdx}`),
+        window: win || 'other',
+        name: String(b?.name || ''),
+        label: win === '5h' ? '5 小时额度' : win === 'weekly' ? '每周额度' : String(b?.name || '额度'),
+        description: String(b?.description || ''),
+        remainingFraction: frac,
+        remainingPercent: Math.round(frac * 100),
+        resetTime,
+        hasActiveReset
+      };
+    });
+    const order = { '5h': 0, weekly: 1 };
+    buckets.sort((a, b) => (order[a.window] ?? 9) - (order[b.window] ?? 9));
+    return { id, name: rawName, label, description: desc, models, buckets };
+  });
+  return {
+    description: String(data?.description || '').trim(),
+    groups
+  };
+}
+
+function normalizeCreditsData(data) {
+  const remaining = Number(data?.remaining_credits);
+  const rawUri = String(data?.upgrade_uri || '').trim();
+  let upgradeUri = '';
+  if (rawUri) {
+    try {
+      const parsed = new URL(rawUri);
+      if (parsed.protocol === 'https:') upgradeUri = parsed.href;
+    } catch {}
+  }
+  return {
+    remaining: Number.isFinite(remaining) ? remaining : null,
+    upgradeUri,
+    fetchedAt: Date.now()
+  };
+}
+
+function getPublicQuotaState() {
+  const now = Date.now();
+  const hasData = quotaState.groups.length > 0 && quotaState.fetchedAt > 0;
+  const expired = hasData && (now - quotaState.fetchedAt >= QUOTA_USAGE_TTL_MS);
+  const stale = hasData && (Boolean(quotaState.error) || expired);
+  const status = hasData
+    ? (stale ? 'stale' : 'ok')
+    : (quotaRefreshPromise ? 'loading' : (quotaState.error ? 'error' : 'empty'));
+  return {
+    status,
+    refreshing: Boolean(quotaRefreshPromise),
+    fetchedAt: quotaState.fetchedAt,
+    stale,
+    error: quotaState.error || '',
+    errorKind: quotaState.errorKind || null,
+    description: quotaState.description || '',
+    groups: quotaState.groups,
+    credits: quotaState.credits,
+    autoRefresh: isQuotaAutoRefreshEnabled()
+  };
+}
+
+function broadcastQuotaUpdate() {
+  broadcast({ type: 'quota_update', quota: getPublicQuotaState() });
+}
+
+function refreshQuota({ force = false, includeCredits = false, reason = 'manual' } = {}) {
+  if (quotaRefreshPromise) return quotaRefreshPromise;
+  const now = Date.now();
+  const needsCredits = includeCredits && !quotaState.credits?.fetchedAt;
+  if (!force && !needsCredits && quotaState.fetchedAt && !quotaState.error && (now - quotaState.fetchedAt < QUOTA_MANUAL_COOLDOWN_MS)) {
+    return Promise.resolve({ ...getPublicQuotaState(), throttled: true });
+  }
+  lastQuotaAttemptAt = now;
+  const run = (async () => {
+    try {
+      const usageRaw = await runAgySlashCommand('/usage');
+      const normalized = normalizeUsageData(usageRaw);
+      quotaState.description = normalized.description;
+      quotaState.groups = normalized.groups;
+      quotaState.fetchedAt = Date.now();
+      quotaState.error = '';
+      quotaState.errorKind = null;
+
+      const creditsStale = !quotaState.credits?.fetchedAt || (Date.now() - quotaState.credits.fetchedAt >= QUOTA_CREDITS_TTL_MS);
+      if (includeCredits || creditsStale) {
+        try {
+          const creditsRaw = await runAgySlashCommand('/credits');
+          quotaState.credits = normalizeCreditsData(creditsRaw);
+        } catch (creditsErr) {
+          diagnostics(`获取 AI Credits 失败（已保留旧值）: ${creditsErr.message}`);
+        }
+      }
+      persistQuotaCache();
+    } catch (err) {
+      const kind = classifyQuotaError(err.message);
+      quotaState.errorKind = kind;
+      quotaState.error = formatQuotaErrorMessage(err.message, kind);
+      diagnostics(`刷新账户额度失败 (${reason}/${kind}): ${err.message}`);
+    } finally {
+      quotaRefreshPromise = null;
+      broadcastQuotaUpdate();
+    }
+    return getPublicQuotaState();
+  })();
+  quotaRefreshPromise = run;
+  broadcastQuotaUpdate();
+  return run;
+}
+
+function scheduleQuotaRefreshAfterTurn() {
+  if (!isQuotaAutoRefreshEnabled()) return;
+  clearTimeout(quotaTurnTimer);
+  quotaTurnTimer = setTimeout(() => {
+    quotaTurnTimer = null;
+    if (!isQuotaAutoRefreshEnabled() || quotaRefreshPromise) return;
+    if (Date.now() - lastQuotaAttemptAt < QUOTA_TURN_MIN_INTERVAL_MS) return;
+    void refreshQuota({ force: true, includeCredits: false, reason: 'turn_done' });
+  }, QUOTA_TURN_DEBOUNCE_MS);
+}
+
+function findEntryByRemote(sessionId) {
+  for (const [chatId, entry] of opened.entries()) {
+    if (entry.sessionId === sessionId) return { chatId, entry };
+  }
+  return null;
+}
+
+function findChatByRemote(sessionId) {
+  if (!sessionId) return null;
+  const hit = findEntryByRemote(sessionId);
+  if (hit) {
+    const row = get.get(hit.chatId);
+    if (row) return { chat: readChat(row), entry: hit.entry, chatId: hit.chatId };
+  }
+  const metaHit = findChatIdByRemoteStmt.get(sessionId);
+  if (metaHit?.id) {
+    const row = get.get(metaHit.id);
+    if (row) {
+      const chat = readChat(row);
+      return { chat, entry: opened.get(chat.id) || null, chatId: chat.id };
+    }
+  }
+  return null;
+}
+
+function recordTouchedPath(chat, value) {
+  if (!value || typeof value !== 'string') return;
+  const cleaned = value.trim();
+  if (!cleaned) return;
+  if (!Array.isArray(chat.touchedPaths)) chat.touchedPaths = [];
+  if (!chat.touchedPaths.includes(cleaned)) {
+    chat.touchedPaths.push(cleaned);
+    if (chat.touchedPaths.length > 100) chat.touchedPaths.shift();
+  }
+}
+
+function extractPathsFromInput(chat, rawInput, locations) {
+  if (Array.isArray(locations)) {
+    for (const loc of locations) {
+      if (typeof loc === 'string') recordTouchedPath(chat, loc);
+      else if (loc && typeof loc.path === 'string') recordTouchedPath(chat, loc.path);
+    }
+  }
+  if (rawInput && typeof rawInput === 'object') {
+    for (const k of ['path', 'file_path', 'target_file', 'TargetFile', 'AbsolutePath', 'filePath', 'filename']) {
+      if (typeof rawInput[k] === 'string') recordTouchedPath(chat, rawInput[k]);
+    }
+  }
+}
+
+function plain(chat, { includeMessages = true } = {}) {
+  const activeTurn = chat.remote ? active.get(chat.remote) : null;
+  const isWorking = live(chat);
+  const msgs = Array.isArray(chat.messages) ? chat.messages : [];
+  const lastMsg = msgs.length ? msgs[msgs.length - 1] : null;
+  const lastPreview = lastMsg
+    ? String(lastMsg.text || '').replace(/\s+/g, ' ').trim().slice(0, 110)
+    : '';
+  const out = {
+    id: chat.id,
+    permissionMode: permissionMode(chat),
+    archived: !!chat.archived,
+    pinned: !!chat.pinned,
+    title: chat.title,
+    customTitle: !!chat.customTitle,
+    titleHistory: Array.isArray(chat.titleHistory) ? chat.titleHistory.slice(-12) : [],
+    cwd: chat.cwd,
+    notes: chat.notes || '',
+    successor: chat.successor,
+    nearLimit: nearLimit(chat),
+    usage: chat.usage,
+    plan: chat.plan || [],
+    touchedPaths: chat.touchedPaths || [],
+    updatedAt: chat.updatedAt || 0,
+    working: isWorking,
+    waitingQuestion: Boolean(activeTurn?.question),
+    waitingApproval: Boolean(activeTurn?.approval),
+    interrupted: !!chat.pending && !isWorking,
+    lastError: chat.lastError || '',
+    hasDraft: Boolean(hasDraftStmt.get(chat.id)),
+    queue: publicQueue(chat.id),
+    swarm: publicSwarmSummary(swarmRuntime.getSummaryForChat(chat)),
+    messagesLoaded: includeMessages,
+    messageCount: msgs.length,
+    lastPreview
+  };
+  if (includeMessages) out.messages = msgs;
+  return out;
+}
+
+function plainFromMeta(meta) {
+  const activeTurn = meta.remote ? active.get(meta.remote) : null;
+  const isWorking = live(meta);
+  return {
+    id: meta.id,
+    permissionMode: meta.permissionMode ?? 'turbo',
+    archived: !!meta.archived,
+    pinned: !!meta.pinned,
+    title: meta.title,
+    customTitle: !!meta.customTitle,
+    titleHistory: Array.isArray(meta.titleHistory) ? meta.titleHistory.slice(-12) : [],
+    cwd: meta.cwd,
+    notes: meta.notes || '',
+    successor: meta.successor,
+    nearLimit: !!meta.nearLimit,
+    usage: meta.usage,
+    plan: meta.plan || [],
+    touchedPaths: meta.touchedPaths || [],
+    updatedAt: meta.updatedAt || 0,
+    working: isWorking,
+    waitingQuestion: Boolean(activeTurn?.question),
+    waitingApproval: Boolean(activeTurn?.approval),
+    interrupted: !!meta.pending && !isWorking,
+    lastError: meta.lastError || '',
+    hasDraft: Boolean(hasDraftStmt.get(meta.id)),
+    queue: publicQueue(meta.id),
+    swarm: publicSwarmSummary(swarmRuntime.getSummaryForChat(meta)),
+    messagesLoaded: false,
+    messageCount: Number(meta.messageCount) || 0,
+    lastPreview: meta.lastPreview || ''
+  };
+}
+
+function jsonHeaders(res) {
+  const headers = {
+    'Content-Type': 'application/json; charset=utf-8',
+    'Cache-Control': 'no-store'
+  };
+  if (res.__reqMeta?.requestId) headers['X-Request-Id'] = res.__reqMeta.requestId;
+  return headers;
+}
+
+async function sendChatList(res, { full = false } = {}) {
+  const workspacePayload = {
+    workspaces: listWorkspacesWithHierarchy(),
+    localWorkspace: canonicalLocalWorkspace(),
+    projectRoot: canonicalProjectRoot()
+  };
+  if (!full) {
+    const items = [];
+    for (const row of listChatMetaStmt.all()) {
+      try {
+        items.push(plainFromMeta(JSON.parse(row.summaryJson)));
+      } catch {}
+    }
+    return json(res, 200, { chats: items, ...workspacePayload });
+  }
+  const workspaceData = JSON.stringify(workspacePayload);
+  // The full list keeps one SQLite read snapshot while other requests use the primary connection.
+  const reader = new DatabaseSync(historyPath, { readOnly: true });
+  try {
+    reader.exec('PRAGMA busy_timeout=5000; BEGIN');
+    const invalid = reader.prepare(`
+      SELECT 1 FROM chats WHERE CASE WHEN json_valid(record)
+        THEN coalesce(json_type(record, '$.messages'), 'null') = 'null'
+        ELSE true END LIMIT 1
+    `).get();
+    if (invalid) throw new Error('会话记录无法读取。');
+    const rows = reader.prepare('SELECT record,rev FROM chats ORDER BY rowid DESC');
+    const chunks = function* () {
+      yield '{"chats":[';
+      let separator = '';
+      for (const row of rows.iterate()) {
+        yield separator + JSON.stringify(plain(readChat(row), { includeMessages: true }));
+        separator = ',';
+      }
+      yield '],' + workspaceData.slice(1);
+    };
+    res.writeHead(200, jsonHeaders(res));
+    await pipeline(Readable.from(chunks(), { highWaterMark: 1 }), res);
+  } catch (error) {
+    if (!res.destroyed || !['ERR_STREAM_PREMATURE_CLOSE', 'ABORT_ERR', 'ECONNRESET'].includes(error.code)) throw error;
+  } finally {
+    reader.close();
+  }
+}
+
+function json(res, status, payload, meta = null) {
+  const reqMeta = res.__reqMeta || null;
+  let out = payload;
+  if (status >= 400 && payload && typeof payload === 'object' && !Array.isArray(payload)) {
+    const info = httpStatusInfo(status);
+    const code = payload.code || defaultCodeForHttpStatus(status);
+    const severity = payload.severity || (status >= 500 ? 'error' : ((status === 409 || status === 412) ? 'warning' : 'error'));
+    let incident = meta?.incident || null;
+    if (!incident && !meta?.skipIncident) {
+      incident = incidentLogger.recordIncident({
+        severity,
+        layer: payload.layer || meta?.layer || 'server',
+        code,
+        httpStatus: status,
+        upstreamCode: payload.upstreamCode ?? meta?.upstreamCode ?? null,
+        requestId: reqMeta?.requestId || null,
+        title: payload.title,
+        message: payload.error || info.zh,
+        suggestion: payload.suggestion,
+        rawDetail: payload.rawDetail || meta?.rawDetail || '',
+        stack: meta?.stack || '',
+        context: {
+          method: reqMeta?.method || '',
+          route: reqMeta?.path || '',
+          durationMs: reqMeta ? (Date.now() - reqMeta.startedAt) : undefined,
+          ...(meta?.context || {})
+        }
+      });
+    }
+    out = {
+      ...payload,
+      error: payload.error || info.zh,
+      code: incident?.code || code,
+      httpStatus: status,
+      httpStatusText: incident?.httpStatusText || `${status} ${info.text}`,
+      httpStatusZh: info.zh,
+      requestId: reqMeta?.requestId || null,
+      incidentId: incident?.incidentId || payload.incidentId || null,
+      severity: incident?.severity || severity,
+      title: incident?.title || payload.title || info.zh,
+      suggestion: payload.suggestion || incident?.suggestion || '',
+      upstreamCode: incident?.upstreamCode || payload.upstreamCode || null,
+      logPath: incidentLogger.paths.incidentsPath
+    };
+  }
+  res.writeHead(status, jsonHeaders(res));
+  res.end(JSON.stringify(out));
+}
+
+async function body(req) {
+  const chunks = [];
+  let length = 0;
+  for await (const chunk of req) {
+    length += chunk.length;
+    if (length > 8000000) throw Error('消息太长，请分段发送。');
+    chunks.push(chunk);
+  }
+  return JSON.parse(Buffer.concat(chunks).toString() || '{}');
+}
+
+function sessionOptions(result) {
+  return (result?.configOptions || []).map(({ id, currentValue, options }) => ({ id, currentValue, options }));
+}
+
+function extractSelection(options) {
+  const selection = {};
+  for (const opt of options || []) {
+    if ((opt.id === 'model' || opt.id === 'thought_level') && opt.currentValue) {
+      selection[opt.id] = opt.currentValue;
+    }
+  }
+  return Object.keys(selection).length ? selection : null;
+}
+
+function readDefaultSelection() {
+  try {
+    const row = getKv.get('defaultSelection');
+    if (row?.value) {
+      const parsed = JSON.parse(row.value);
+      if (parsed && typeof parsed.model === 'string' && parsed.model) {
+        const result = { model: parsed.model };
+        if (typeof parsed.thought_level === 'string' && parsed.thought_level) {
+          result.thought_level = parsed.thought_level;
+        }
+        return result;
+      }
+    }
+  } catch {}
+  for (const row of listAllChats.all()) {
+    try {
+      const c = JSON.parse(row.record);
+      if (c?.selection?.model) {
+        const result = { model: c.selection.model };
+        if (c.selection.thought_level) result.thought_level = c.selection.thought_level;
+        return result;
+      }
+      const msgs = Array.isArray(c?.messages) ? c.messages : [];
+      const lastAsst = [...msgs].reverse().find(m => m?.role === 'assistant' && m?.meta?.model);
+      if (lastAsst?.meta?.model) {
+        const result = { modelName: lastAsst.meta.model };
+        if (lastAsst.meta.thoughtLevel) result.thoughtLevelName = lastAsst.meta.thoughtLevel;
+        return result;
+      }
+    } catch {}
+  }
+  return null;
+}
+
+function writeDefaultSelection(selection) {
+  if (!selection?.model || typeof selection.model !== 'string') return;
+  const payload = { model: selection.model };
+  if (typeof selection.thought_level === 'string' && selection.thought_level) {
+    payload.thought_level = selection.thought_level;
+  }
+  setKv.run('defaultSelection', JSON.stringify(payload));
+}
+
+function emit(turn, event) {
+  if (turn.detached) {
+    if (event.type === 'activity') turn.activity = event.text;
+    if (event.type === 'permission') turn.approval = event;
+    if (event.type === 'question') turn.question = event;
+    return;
+  }
+  if (!turn.res.destroyed && !turn.res.writableEnded) turn.res.write(JSON.stringify(event) + '\n');
+}
+
+function ensurePartial(turn) {
+  if (!turn.partial) {
+    turn.partial = {
+      role: 'assistant',
+      text: '',
+      blocks: [],
+      time: Date.now(),
+      meta: {
+        model: turn.modelName || '',
+        thoughtLevel: turn.thoughtLevelName || '',
+        permissionMode: turn.permissionMode,
+        startedAt: turn.startedAt || Date.now()
+      }
+    };
+    turn.chat.messages.push(turn.partial);
+  }
+  return turn.partial;
+}
+
+function turnSsePayload(chat, extra = {}) {
+  const msgs = Array.isArray(chat.messages) ? chat.messages : [];
+  return {
+    chatId: chat.id,
+    chat: plain(chat, { includeMessages: false }),
+    messageCount: msgs.length,
+    lastMessage: msgs.length ? msgs[msgs.length - 1] : null,
+    ...extra
+  };
+}
+
+function throttledSave(turn) {
+  if (!turn.lastSaved || Date.now() - turn.lastSaved > 500) {
+    save(turn.chat, { updateFts: false, touchUpdatedAt: true });
+    turn.lastSaved = Date.now();
+  }
+}
+
+// --- Background Reactive Wakeup Turn Management (Swarm / Daemon Subagents) ---
+function ensureBackgroundTurn(sessionId) {
+  const existing = active.get(sessionId);
+  if (existing) return existing;
+  if (!sessionId || loadingRemoteSessions.has(sessionId)) return null;
+  if (refineCollectors.has(sessionId)) return null;
+  // A genuine reactive wakeup can only happen on a session that has already finished openChat().
+  const remoteMatch = findEntryByRemote(sessionId);
+  if (!remoteMatch) return null;
+  const found = findChatByRemote(sessionId);
+  if (!found) return null;
+  const { chat, entry } = found;
+  if (entry) entry.busy = true;
+  const mOpt = entry?.options?.find(x => x.id === 'model');
+  const tOpt = entry?.options?.find(x => x.id === 'thought_level');
+  const startedAt = Date.now();
+  const turn = {
+    res: null,
+    content: '',
+    chat,
+    sessionId,
+    detached: true,
+    backgroundWakeup: true,
+    persisted: true,
+    permissionMode: permissionMode(chat),
+    startedAt,
+    lastActivityAt: startedAt,
+    modelName: mOpt?.options?.find(x => x.value === mOpt.currentValue)?.name || chat.selection?.modelName || '',
+    thoughtLevelName: tOpt?.options?.find(x => x.value === tOpt.currentValue)?.name || chat.selection?.thoughtLevelName || ''
+  };
+  chat.pending = process.pid;
+  delete chat.lastError;
+  const partial = ensurePartial(turn);
+  partial.meta.backgroundWakeup = true;
+  try { save(chat, { touchUpdatedAt: true }); } catch {}
+  active.set(sessionId, turn);
+  turn.pulse = setInterval(() => {
+    const seconds = Math.floor((Date.now() - startedAt) / 1000);
+    emit(turn, { type: 'elapsed', seconds });
+    broadcast({ type: 'turn_elapsed', chatId: chat.id, seconds });
+  }, 15000);
+  turn.pulse.unref?.();
+  broadcast({ type: 'turn_started', ...turnSsePayload(chat, { backgroundWakeup: true }) });
+  scheduleBackgroundTurnSettle(sessionId, turn);
+  return turn;
+}
+
+function hasPendingToolsInTurn(turn) {
+  const blocks = turn?.partial?.blocks || [];
+  return blocks.some(b => b.type === 'tool' && (b.status === 'in_progress' || b.status === 'pending'));
+}
+
+function finalizeBackgroundTurn(sessionId, { cancelled = false } = {}) {
+  const turn = active.get(sessionId);
+  if (!turn || !turn.backgroundWakeup || turn.finished) return false;
+  turn.finished = true;
+  clearTimeout(turn.bgSettleTimer);
+  clearInterval(turn.pulse);
+  clearInterval(turn.cancelTimer);
+
+  const now = Date.now();
+  if (turn.partial) {
+    for (const b of turn.partial.blocks || []) {
+      if (b.type === 'tool' && (b.status === 'in_progress' || b.status === 'pending')) {
+        b.status = cancelled ? 'cancelled' : 'completed';
+        if (!b.endedAt) b.endedAt = now;
+      }
+    }
+    turn.partial.meta = {
+      ...turn.partial.meta,
+      endedAt: now,
+      durationMs: now - (turn.startedAt || now),
+      stopReason: cancelled ? 'cancelled' : 'end_turn',
+      backgroundWakeup: true
+    };
+  }
+
+  for (const [key, value] of permissions) if (value.sessionId === sessionId) finishPermission(key);
+  for (const [key, value] of questions) if (value.sessionId === sessionId) finishQuestion(key, { action: 'cancel' });
+  delete turn.chat.pending;
+  try {
+    save(turn.chat, { touchUpdatedAt: true });
+    archiveChat(turn.chat);
+  } catch {}
+  const remoteMatch = findEntryByRemote(sessionId);
+  if (remoteMatch) remoteMatch.entry.busy = false;
+  active.delete(sessionId);
+  broadcast({ type: 'turn_done', ...turnSsePayload(turn.chat, { backgroundWakeup: true }) });
+  if (!cancelled && !turn.chat.lastError && !turn.chat.customTitle) {
+    titleRuntime.scheduleForChat(turn.chat.id);
+  }
+  scheduleQuotaRefreshAfterTurn();
+  pollActiveSwarms();
+
+  if (!cancelled && !turn.chat.successor && !turn.chat.lastError) {
+    const q = chatQueues.get(turn.chat.id);
+    if (q?.length) {
+      const nextItem = q.shift();
+      if (!q.length) chatQueues.delete(turn.chat.id);
+      broadcastQueue(turn.chat.id);
+      setImmediate(() => void runQueuedItem(turn.chat.id, nextItem));
+    }
+  }
+  return true;
+}
+
+function scheduleBackgroundTurnSettle(sessionId, turn) {
+  if (!turn || !turn.backgroundWakeup || turn.finished) return;
+  turn.lastActivityAt = Date.now();
+  clearTimeout(turn.bgSettleTimer);
+  if (turn.approval || turn.question) return;
+  const pendingTools = hasPendingToolsInTurn(turn);
+  const delayMs = pendingTools ? 3500 : 850;
+  turn.bgSettleTimer = setTimeout(() => {
+    const cur = active.get(sessionId);
+    if (cur !== turn || turn.finished || turn.approval || turn.question) return;
+    const endedOnDisk = swarmRuntime.isSessionTurnEnded(sessionId);
+    const quietMs = Date.now() - (turn.lastActivityAt || 0);
+    if (!hasPendingToolsInTurn(turn)) {
+      if (endedOnDisk || quietMs >= 2100) {
+        finalizeBackgroundTurn(sessionId, { cancelled: Boolean(turn.cancelRequested) });
+      } else {
+        scheduleBackgroundTurnSettle(sessionId, turn);
+      }
+      return;
+    }
+    if (endedOnDisk && quietMs >= 3000) {
+      finalizeBackgroundTurn(sessionId, { cancelled: Boolean(turn.cancelRequested) });
+    } else if (quietMs < 180000) {
+      scheduleBackgroundTurnSettle(sessionId, turn);
+    }
+  }, delayMs);
+  turn.bgSettleTimer.unref?.();
+}
+
+function finishPermission(key, choice) {
+  const item = permissions.get(key);
+  if (!item) return false;
+  const option = item.options.find(x => x.optionId === choice);
+  if (choice && !option) return false;
+  clearTimeout(item.timer);
+  permissions.delete(key);
+  const turn = active.get(item.sessionId);
+  if (turn?.approval?.key === key) delete turn.approval;
+  const ok = acp.send({
+    id: item.id,
+    result: {
+      outcome: option ? { outcome: 'selected', optionId: option.optionId } : { outcome: 'cancelled' }
+    }
+  });
+  broadcast({ type: 'permission_resolved', chatId: item.chatId || turn?.chat?.id, key });
+  if (turn?.backgroundWakeup) scheduleBackgroundTurnSettle(item.sessionId, turn);
+  return ok;
+}
+
+function parseElicitationQuestions(params) {
+  if (params?.mode && params.mode !== 'form') return [];
+  const props = params?.requestedSchema?.properties;
+  if (!props || typeof props !== 'object') return [];
+  const list = [];
+  for (const [fieldKey, schema] of Object.entries(props)) {
+    if (!schema || typeof schema !== 'object') continue;
+    if (fieldKey.endsWith('_other') && Object.prototype.hasOwnProperty.call(props, fieldKey.slice(0, -6))) continue;
+    const otherKey = Object.prototype.hasOwnProperty.call(props, fieldKey + '_other') ? fieldKey + '_other' : null;
+    const multiSelect = schema.type === 'array';
+    const rawChoices = multiSelect
+      ? (schema.items?.anyOf || schema.items?.oneOf || (Array.isArray(schema.items?.enum) ? schema.items.enum.map(v => ({ const: String(v), title: String(v) })) : []))
+      : (schema.oneOf || schema.anyOf || (Array.isArray(schema.enum) ? schema.enum.map(v => ({ const: String(v), title: String(v) })) : []));
+    const parsedOptions = (Array.isArray(rawChoices) ? rawChoices : []).map(opt => {
+      const value = String(opt?.const ?? opt?.value ?? '');
+      const rawLabel = String(opt?.title ?? opt?.label ?? value);
+      const recMatch = rawLabel.match(/^\s*(?:\(Recommended\)|（推荐）|\[Recommended\]|推荐[:：])\s*/i);
+      const recommended = Boolean(recMatch);
+      const stripped = recMatch ? rawLabel.slice(recMatch[0].length).trim() : rawLabel;
+      return {
+        value,
+        label: stripped || rawLabel,
+        description: typeof opt?.description === 'string' ? opt.description : '',
+        recommended
+      };
+    });
+    const freeTextOnly = !multiSelect && parsedOptions.length === 0;
+    const allowOther = Boolean(otherKey) || freeTextOnly;
+    list.push({
+      id: fieldKey,
+      otherKey,
+      question: String(schema.title || fieldKey),
+      description: typeof schema.description === 'string' ? schema.description : '',
+      multiSelect,
+      options: parsedOptions,
+      allowOther,
+      freeTextOnly
+    });
+  }
+  return list;
+}
+
+function finishQuestion(key, { action = 'cancel', answers = [] } = {}) {
+  const item = questions.get(key);
+  if (!item) return false;
+  const safeAction = ['accept', 'decline', 'cancel'].includes(action) ? action : 'cancel';
+  clearTimeout(item.timer);
+  questions.delete(key);
+  const turn = active.get(item.sessionId);
+  if (turn?.question?.key === key) delete turn.question;
+
+  const answersById = new Map();
+  if (Array.isArray(answers)) {
+    for (const a of answers) {
+      if (a && typeof a.id === 'string') answersById.set(a.id, a);
+    }
+  }
+
+  const content = {};
+  const recordedQuestions = [];
+  for (const q of item.payload.questions) {
+    const ans = answersById.get(q.id) || {};
+    const validSet = new Set(q.options.map(o => o.value));
+    const labelMap = new Map(q.options.map(o => [o.value, o.label]));
+    const selected = Array.isArray(ans.selected)
+      ? [...new Set(ans.selected.map(String).filter(v => validSet.has(v)))]
+      : [];
+    const custom = String(ans.custom || '').trim();
+    let usedSelected = [];
+    let submittedCustom = '';
+
+    if (safeAction === 'accept') {
+      if (q.freeTextOnly) {
+        if (custom) {
+          content[q.id] = custom;
+          submittedCustom = custom;
+        }
+      } else if (q.multiSelect) {
+        if (selected.length) {
+          content[q.id] = selected;
+          usedSelected = selected;
+        }
+        if (q.otherKey && custom) {
+          content[q.otherKey] = custom;
+          submittedCustom = custom;
+        }
+      } else if (custom && !selected.length) {
+        if (q.otherKey) {
+          content[q.otherKey] = custom;
+          submittedCustom = custom;
+        }
+      } else if (selected.length) {
+        content[q.id] = selected[0];
+        usedSelected = [selected[0]];
+        if (q.otherKey && custom) {
+          content[q.otherKey] = custom;
+          submittedCustom = custom;
+        }
+      }
+    }
+
+    const answerLabels = safeAction === 'accept'
+      ? [...usedSelected.map(v => labelMap.get(v) || v), ...(submittedCustom ? [submittedCustom] : [])]
+      : [];
+    recordedQuestions.push({
+      id: q.id,
+      question: q.question,
+      multiSelect: q.multiSelect,
+      answers: answerLabels,
+      skipped: safeAction === 'accept' && answerLabels.length === 0
+    });
+  }
+
+  if (turn?.partial?.blocks) {
+    const targetBlock = turn.partial.blocks.find(b =>
+      b.type === 'tool' && ((item.toolCallId && b.id === item.toolCallId) || b.askQuestion?.key === key)
+    );
+    if (targetBlock) {
+      targetBlock.askQuestion = {
+        status: safeAction === 'accept' ? 'answered' : 'cancelled',
+        key,
+        message: item.payload.message,
+        questions: recordedQuestions
+      };
+      targetBlock.status = safeAction === 'accept' ? 'completed' : 'cancelled';
+      if (!targetBlock.endedAt) targetBlock.endedAt = Date.now();
+      try { save(turn.chat, { touchUpdatedAt: true }); } catch {}
+      broadcast({
+        type: 'turn_update',
+        chatId: turn.chat.id,
+        kind: 'tool_call_update',
+        activity: turn.activity,
+        blocks: turn.partial.blocks,
+        text: turn.partial.text,
+        touchedPaths: turn.chat.touchedPaths || []
+      });
+    }
+  }
+
+  const ok = safeAction === 'accept'
+    ? acp.send({ id: item.id, result: { action: 'accept', content } })
+    : acp.send({ id: item.id, result: { action: safeAction } });
+  broadcast({
+    type: 'question_resolved',
+    chatId: item.chatId || turn?.chat?.id,
+    key,
+    status: safeAction === 'accept' ? 'answered' : 'cancelled'
+  });
+  if (turn?.backgroundWakeup) scheduleBackgroundTurnSettle(item.sessionId, turn);
+  return ok;
+}
+
+acp.onExit = (info = {}) => {
+  for (const [sid, t] of Array.from(active.entries())) {
+    if (t?.backgroundWakeup) finalizeBackgroundTurn(sid, { cancelled: true });
+  }
+  for (const [key] of permissions) finishPermission(key);
+  for (const [key] of questions) finishQuestion(key, { action: 'cancel' });
+  opened.clear();
+  connecting.clear();
+  loadingRemoteSessions.clear();
+  let incident = null;
+  if (!info.intentional) {
+    const isSpawn = Boolean(info.spawnError);
+    const stderrTail = Array.isArray(info.recentStderr) ? info.recentStderr : [];
+    const detail = isSpawn
+      ? `spawn error: ${info.spawnError?.message || ''}`
+      : `exitCode=${info.exitCode ?? 'null'} signal=${info.signal ?? 'null'}${stderrTail.length ? '\n' + stderrTail.join('\n') : ''}`;
+    incident = incidentLogger.recordIncident({
+      severity: isSpawn ? 'fatal' : 'error',
+      layer: 'acp',
+      code: isSpawn ? 'AG_ACP_SPAWN_FAILED' : 'AG_ACP_DISCONNECTED',
+      httpStatus: isSpawn ? 500 : 502,
+      upstreamCode: info.exitCode !== null && info.exitCode !== undefined ? `EXIT_${info.exitCode}` : (info.signal || null),
+      message: isSpawn
+        ? `无法启动 agy CLI 进程：${info.spawnError?.message || '未知原因'}`
+        : `Antigravity CLI (ACP) 连接意外退出（exitCode=${info.exitCode ?? 'null'}${info.signal ? `, signal=${info.signal}` : ''}）。`,
+      rawDetail: detail,
+      stack: info.spawnError?.stack || '',
+      context: { executable: join(install, 'bin/agy'), exitCode: info.exitCode, signal: info.signal }
+    });
+    broadcast({ type: 'incident', incident });
+  }
+  broadcast({ type: 'acp_exit', ...(incident ? { incident } : {}) });
+};
+
+acp.onUpdate = ({ sessionId, update }) => {
+  if (!update || typeof update !== 'object') return;
+  let turn = active.get(sessionId);
+  const remoteMatch = findEntryByRemote(sessionId);
+  const chatId = turn?.chat?.id || remoteMatch?.chatId;
+
+  if (update.sessionUpdate === 'available_commands_update') {
+    const commands = Array.isArray(update.availableCommands) ? update.availableCommands : [];
+    const cached = sessionCache.get(sessionId) || {};
+    cached.commands = commands;
+    sessionCache.set(sessionId, cached);
+    if (remoteMatch) remoteMatch.entry.commands = commands;
+    if (chatId) broadcast({ type: 'commands_update', chatId, commands });
+    return;
+  }
+
+  if (update.sessionUpdate === 'usage_update' && Number.isFinite(update.used) && update.size > 0) {
+    const usage = { used: update.used, size: update.size };
+    const cached = sessionCache.get(sessionId) || {};
+    cached.usage = usage;
+    sessionCache.set(sessionId, cached);
+    if (turn) turn.chat.usage = usage;
+    if (chatId) broadcast({ type: 'usage_update', chatId, usage });
+    return;
+  }
+
+  if (update.sessionUpdate === 'config_option_update' && Array.isArray(update.configOptions)) {
+    const opts = sessionOptions(update);
+    if (remoteMatch) remoteMatch.entry.options = opts;
+    if (chatId) broadcast({ type: 'options_update', chatId, options: opts });
+    return;
+  }
+
+  if (update.sessionUpdate === 'current_mode_update' && typeof update.currentModeId === 'string') {
+    if (remoteMatch) {
+      const modeOpt = remoteMatch.entry.options.find(x => x.id === 'mode');
+      if (modeOpt) modeOpt.currentValue = update.currentModeId;
+      broadcast({ type: 'options_update', chatId, options: remoteMatch.entry.options });
+    }
+    return;
+  }
+
+  if (loadingRemoteSessions.has(sessionId)) return;
+
+  if (update.sessionUpdate === 'session_info_update' && typeof update.title === 'string' && update.title.trim()) {
+    const incomingTitle = update.title.trim().slice(0, 80);
+    const targetChat = turn?.chat || (remoteMatch ? readChat(get.get(remoteMatch.chatId)) : null);
+    if (targetChat) {
+      titleRuntime.rememberCliHint(targetChat.id, incomingTitle);
+      if (!targetChat.customTitle) {
+        // When auto Chinese title is enabled, block pure-English CLI overwrites so our Chinese title engine handles it cleanly
+        const allowDirectApply = !isAutoChineseTitleEnabled() ||
+          (hasChineseChars(incomingTitle) && !targetChat.autoTitleMeta?.version);
+        if (allowDirectApply) {
+          targetChat.title = incomingTitle;
+          if (turn) throttledSave(turn);
+          else try { save(targetChat, { touchUpdatedAt: false }); } catch {}
+          broadcast({ type: 'chat_updated', chatId: targetChat.id, chat: plain(targetChat, { includeMessages: false }) });
+        }
+      }
+    }
+    return;
+  }
+
+  if (!turn) {
+    const wakeupTypes = new Set([
+      'plan',
+      'agent_thought_chunk',
+      'tool_call',
+      'tool_call_update',
+      'agent_message_chunk'
+    ]);
+    if (wakeupTypes.has(update.sessionUpdate)) {
+      turn = ensureBackgroundTurn(sessionId);
+    }
+  }
+  if (!turn) return;
+  if (turn.backgroundWakeup) scheduleBackgroundTurnSettle(sessionId, turn);
+
+  if (update.sessionUpdate === 'plan') {
+    const entries = Array.isArray(update.entries) ? update.entries : [];
+    turn.chat.plan = entries;
+    throttledSave(turn);
+    broadcast({ type: 'plan_update', chatId: turn.chat.id, plan: entries });
+    return;
+  }
+
+  if (update.sessionUpdate === 'agent_thought_chunk') {
+    const text = update.content?.type === 'text'
+      ? update.content.text
+      : (typeof update.content === 'string' ? update.content : '');
+    if (!text) return;
+    const partial = ensurePartial(turn);
+    const last = partial.blocks.at(-1);
+    if (last?.type === 'thinking') last.text += text;
+    else partial.blocks.push({ type: 'thinking', text, startedAt: Date.now() });
+    turn.activity = '正在深度思考…';
+    throttledSave(turn);
+    broadcast({
+      type: 'turn_update',
+      chatId: turn.chat.id,
+      kind: 'thinking',
+      delta: text,
+      activity: turn.activity,
+      blocks: partial.blocks,
+      text: partial.text
+    });
+    return;
+  }
+
+  if (update.sessionUpdate === 'tool_call') {
+    const partial = ensurePartial(turn);
+    const toolId = update.toolCallId || randomUUID();
+    const locations = Array.isArray(update.locations)
+      ? update.locations.map(l => typeof l === 'string' ? { path: l } : { path: String(l?.path || ''), line: l?.line })
+      : [];
+    extractPathsFromInput(turn.chat, update.rawInput, locations);
+    let block = partial.blocks.find(b => b.type === 'tool' && b.id === toolId);
+    if (!block) {
+      block = {
+        type: 'tool',
+        id: toolId,
+        ...(update.name ? { name: String(update.name) } : {}),
+        title: String(update.title || '工具调用').slice(0, 300),
+        kind: String(update.kind || 'other'),
+        status: String(update.status || 'in_progress'),
+        rawInput: update.rawInput ?? null,
+        rawOutput: update.rawOutput ?? null,
+        content: Array.isArray(update.content) ? update.content : [],
+        locations,
+        startedAt: Date.now()
+      };
+      partial.blocks.push(block);
+    } else {
+      if (update.name) block.name = String(update.name);
+      if (update.title) block.title = String(update.title).slice(0, 300);
+      if (update.kind) block.kind = String(update.kind);
+      if (update.status) block.status = String(update.status);
+      if (update.rawInput !== undefined) block.rawInput = update.rawInput;
+      if (update.rawOutput !== undefined) block.rawOutput = update.rawOutput;
+      if (Array.isArray(update.content)) block.content = update.content;
+      if (locations.length) block.locations = locations;
+    }
+    const act = String(block.title || '正在执行工具').slice(0, 180);
+    turn.activity = act;
+    throttledSave(turn);
+    emit(turn, { type: 'activity', text: act });
+    broadcast({
+      type: 'turn_update',
+      chatId: turn.chat.id,
+      kind: 'tool_call',
+      activity: act,
+      blocks: partial.blocks,
+      text: partial.text,
+      touchedPaths: turn.chat.touchedPaths || []
+    });
+    return;
+  }
+
+  if (update.sessionUpdate === 'tool_call_update') {
+    const toolId = update.toolCallId;
+    const locations = Array.isArray(update.locations)
+      ? update.locations.map(l => typeof l === 'string' ? { path: l } : { path: String(l?.path || ''), line: l?.line })
+      : [];
+    extractPathsFromInput(turn.chat, update.rawInput, locations);
+    if (toolId && turn.prevPartial?.blocks && !turn.partial?.blocks?.some(b => b.type === 'tool' && b.id === toolId)) {
+      const prevBlock = turn.prevPartial.blocks.find(b => b.type === 'tool' && b.id === toolId);
+      if (prevBlock) {
+        if (update.name) prevBlock.name = String(update.name);
+        if (update.title) prevBlock.title = String(update.title).slice(0, 300);
+        if (update.kind) prevBlock.kind = String(update.kind);
+        if (update.status) prevBlock.status = String(update.status);
+        if (update.rawInput !== undefined) prevBlock.rawInput = update.rawInput;
+        if (update.rawOutput !== undefined) prevBlock.rawOutput = update.rawOutput;
+        if (Array.isArray(update.content) && update.content.length) prevBlock.content = update.content;
+        if (locations.length) prevBlock.locations = locations;
+        if (['completed', 'failed', 'cancelled', 'error'].includes(prevBlock.status) && !prevBlock.endedAt) {
+          prevBlock.endedAt = Date.now();
+        }
+        throttledSave(turn);
+        broadcast({ type: 'turn_started', ...turnSsePayload(turn.chat, { syncSnapshot: true }) });
+        return;
+      }
+    }
+    const partial = ensurePartial(turn);
+    let block = toolId ? partial.blocks.find(b => b.type === 'tool' && b.id === toolId) : null;
+    if (!block) {
+      block = {
+        type: 'tool',
+        id: toolId || randomUUID(),
+        ...(update.name ? { name: String(update.name) } : {}),
+        title: String(update.title || '工具调用').slice(0, 300),
+        kind: String(update.kind || 'other'),
+        status: String(update.status || 'in_progress'),
+        rawInput: update.rawInput ?? null,
+        rawOutput: update.rawOutput ?? null,
+        content: Array.isArray(update.content) ? update.content : [],
+        locations,
+        startedAt: Date.now()
+      };
+      partial.blocks.push(block);
+    } else {
+      if (update.name) block.name = String(update.name);
+      if (update.title) block.title = String(update.title).slice(0, 300);
+      if (update.kind) block.kind = String(update.kind);
+      if (update.status) block.status = String(update.status);
+      if (update.rawInput !== undefined) block.rawInput = update.rawInput;
+      if (update.rawOutput !== undefined) block.rawOutput = update.rawOutput;
+      if (Array.isArray(update.content) && update.content.length) block.content = update.content;
+      if (locations.length) block.locations = locations;
+    }
+    if (['completed', 'failed', 'cancelled', 'error'].includes(block.status) && !block.endedAt) {
+      block.endedAt = Date.now();
+    }
+    throttledSave(turn);
+    broadcast({
+      type: 'turn_update',
+      chatId: turn.chat.id,
+      kind: 'tool_call_update',
+      activity: turn.activity,
+      blocks: partial.blocks,
+      text: partial.text,
+      touchedPaths: turn.chat.touchedPaths || []
+    });
+    return;
+  }
+
+  if (update.sessionUpdate === 'agent_message_chunk' && update.content?.type === 'text') {
+    const text = update.content.text || '';
+    if (!text) return;
+    turn.content += text;
+    const partial = ensurePartial(turn);
+    partial.text = turn.content;
+    const last = partial.blocks.at(-1);
+    if (last?.type === 'text') last.text += text;
+    else partial.blocks.push({ type: 'text', text });
+    throttledSave(turn);
+    emit(turn, { type: 'text', text });
+    broadcast({
+      type: 'turn_update',
+      chatId: turn.chat.id,
+      kind: 'text',
+      delta: text,
+      blocks: partial.blocks,
+      text: partial.text
+    });
+  }
+};
+
+// --- Speech AI correction: dedicated hidden fast-model ACP session ---
+const refineCollectors = new Map();
+{
+  const baseOnUpdate = acp.onUpdate;
+  acp.onUpdate = (params) => {
+    const collector = refineCollectors.get(params?.sessionId);
+    if (collector) {
+      const u = params.update;
+      if (u?.sessionUpdate === 'agent_message_chunk' && u.content?.type === 'text') collector.text += u.content.text;
+      return;
+    }
+    baseOnUpdate(params);
+  };
+}
+const refineState = { sessionId: null, uses: 0, queue: Promise.resolve() };
+
+async function ensureRefineSession() {
+  if (refineState.sessionId && refineState.uses < 12) return refineState.sessionId;
+  if (refineState.creating) return refineState.creating;
+  refineState.creating = createRefineSession().finally(() => { refineState.creating = null; });
+  return refineState.creating;
+}
+
+async function createRefineSession() {
+  await acp.start();
+  const result = await acp.call('session/new', { cwd: localWorkspace, mcpServers: [] });
+  const sessionId = result?.sessionId;
+  if (!sessionId) throw Error('无法创建语音纠错会话。');
+  let opts = sessionOptions(result);
+  // Keep the account default model (Flash hangs via ACP on this account); just drop reasoning effort to the lowest tier for speed.
+  const effortOpt = opts.find(o => o.id === 'thought_level');
+  const low = effortOpt?.options?.find(o => /low|minimal/i.test(o.value + o.name));
+  if (low && effortOpt.currentValue !== low.value) {
+    await acp.call('session/set_config_option', { sessionId, configId: 'thought_level', value: low.value }).catch(() => {});
+  }
+  refineState.sessionId = sessionId;
+  refineState.uses = 0;
+  return sessionId;
+}
+
+function buildRefinePrompt(text, context) {
+  return [
+    '你是语音输入纠错器。下面是本地语音识别（ASR）得到的原文，可能含同音/近音错字、专有名词或英文单词被拆错（如 "ant gravity" 应为 "Antigravity"、"deepc" 应为 "DeepSeek"），也可能因说话停顿在句子中间被误插了过多句号（。）。',
+    '要求：1）只修正明显的识别错误；2）去掉因说话停顿误加在句中的多余句号（。），句内短停顿改用逗号（，）或直接衔接，只在完整意思结束时才用句号；3）保持原意、语气、口语顺序和长度基本不变；4）不要回答、不要解释、不要增删观点，不要调用任何工具。',
+    '只输出修正后的文本本身，不加引号或前后缀。若无需修改则原样输出。',
+    context ? `\n【对话上下文（仅供判断用词）】\n${context}` : '',
+    `\n【ASR 原文】\n${text}`
+  ].join('\n');
+}
+
+async function runHiddenUtilityPrompt(promptText, timeoutMs = 15000) {
+  const run = async () => {
+    const sessionId = await ensureRefineSession();
+    refineState.uses++;
+    const collector = { text: '' };
+    refineCollectors.set(sessionId, collector);
+    try {
+      await acp.call('session/prompt', { sessionId, prompt: [{ type: 'text', text: promptText }] }, timeoutMs);
+    } catch (err) {
+      refineState.sessionId = null;
+      throw err;
+    } finally {
+      refineCollectors.delete(sessionId);
+    }
+    return collector.text;
+  };
+  const next = refineState.queue.then(run, run);
+  refineState.queue = next.catch(() => {});
+  return next;
+}
+
+async function refineSpeechText(text, context) {
+  const raw = await runHiddenUtilityPrompt(buildRefinePrompt(text, context), 15000);
+  let out = raw.trim().replace(/^```[a-z]*\n?|```$/g, '').replace(/^["“「]|["”」]$/g, '').trim();
+  if (!out || out.length > text.length * 2 + 30 || out.length < text.length * 0.4) out = text;
+  return out;
+}
+
+// --- Smart Dynamic Chinese Conversation Title Service ---
+function isAutoChineseTitleEnabled() {
+  return readPreferencesSync().autoChineseTitle !== false;
+}
+
+const titleRuntime = createTitleRuntime({
+  isEnabled: isAutoChineseTitleEnabled,
+  listAllChats: () => {
+    const items = [];
+    for (const row of listAllChats.all()) {
+      try {
+        const c = readChat(row);
+        if (c) items.push(c);
+      } catch {}
+    }
+    return items;
+  },
+  getChatById: (chatId) => {
+    const row = get.get(chatId);
+    return row ? readChat(row) : null;
+  },
+  persistChatTitle: (freshChat, { changed }) => {
+    const activeTurn = freshChat.remote ? active.get(freshChat.remote) : null;
+    if (activeTurn?.chat && activeTurn.chat.id === freshChat.id) {
+      activeTurn.chat.title = freshChat.title;
+      activeTurn.chat.customTitle = freshChat.customTitle;
+      activeTurn.chat.titleHistory = freshChat.titleHistory;
+      activeTurn.chat.autoTitleMeta = freshChat.autoTitleMeta;
+    }
+    try {
+      save(freshChat, { updateFts: Boolean(changed), touchUpdatedAt: false });
+    } catch {
+      return;
+    }
+    if (changed) {
+      try { archiveChat(freshChat); } catch {}
+      broadcast({
+        type: 'chat_updated',
+        chatId: freshChat.id,
+        chat: plain(freshChat, { includeMessages: false })
+      });
+    }
+  },
+  generateViaLlm: (prompt) => runHiddenUtilityPrompt(prompt, 18000),
+  diagnostics,
+  onStatusChange: (st) => broadcast({ type: 'titles_status', status: st })
+});
+
+// Gently localize legacy English auto-titles in the background after startup
+const initialTitleBackfillTimer = setTimeout(() => {
+  if (!isDefaultWorkbenchData || !isAutoChineseTitleEnabled()) return;
+  const st = titleRuntime.getStatus();
+  if (st.englishTitleCount > 0) {
+    diagnostics(`检测到 ${st.englishTitleCount} 条未汉化的历史英文会话标题，开始后台静默补转为中文`);
+    titleRuntime.startHistoryLocalization({ limit: 80 });
+  }
+}, 18000);
+initialTitleBackfillTimer.unref?.();
+
+acp.onPermission = (id, { sessionId, options = [], toolCall = {} }) => {
+  if (refineCollectors.has(sessionId)) {
+    acp.send({ id, result: { outcome: { outcome: 'cancelled' } } });
+    return;
+  }
+  const turn = active.get(sessionId) || ensureBackgroundTurn(sessionId);
+  const preferred = options.filter(x => ['allow_once', 'allow_always', 'reject_once', 'reject_always'].includes(x.kind));
+  const available = preferred.length ? preferred : options;
+  if (!turn || turn.cancelRequested || (!turn.detached && turn.res.destroyed) || !available.length) {
+    acp.send({ id, result: { outcome: { outcome: 'cancelled' } } });
+    return;
+  }
+  const allowed = available.find(option => option.kind === 'allow_once') || available.find(option => option.kind === 'allow_always');
+  if (turn.permissionMode === 'turbo' && allowed) {
+    acp.send({ id, result: { outcome: { outcome: 'selected', optionId: allowed.optionId } } });
+    if (turn.backgroundWakeup) scheduleBackgroundTurnSettle(sessionId, turn);
+    return;
+  }
+  if (turn.backgroundWakeup) clearTimeout(turn.bgSettleTimer);
+  const key = randomUUID();
+  const approval = {
+    type: 'permission',
+    key,
+    title: String(toolCall.title || '工具操作').slice(0, 600),
+    kind: String(toolCall.kind || ''),
+    rawInput: toolCall.rawInput ?? null,
+    locations: Array.isArray(toolCall.locations) ? toolCall.locations.slice(0, 8) : [],
+    options: available
+  };
+  permissions.set(key, {
+    id,
+    sessionId,
+    chatId: turn.chat.id,
+    options: available,
+    timer: setTimeout(() => finishPermission(key), 180000)
+  });
+  emit(turn, approval);
+  broadcast({ type: 'permission', chatId: turn.chat.id, approval });
+};
+
+acp.onElicitation = (id, params = {}) => {
+  const sessionId = params.sessionId;
+  const parsed = parseElicitationQuestions(params);
+  const turn = active.get(sessionId) || (parsed.length ? ensureBackgroundTurn(sessionId) : null);
+  if (!turn || turn.cancelRequested || (!turn.detached && turn.res.destroyed) || !parsed.length) {
+    acp.send({ id, result: { action: 'decline' } });
+    return;
+  }
+  if (turn.backgroundWakeup) clearTimeout(turn.bgSettleTimer);
+  const key = randomUUID();
+  const rawToolCallId = String(params.toolCallId || '');
+  const partial = ensurePartial(turn);
+  let block = rawToolCallId ? partial.blocks.find(b => b.type === 'tool' && b.id === rawToolCallId) : null;
+  if (!block) {
+    block = {
+      type: 'tool',
+      id: rawToolCallId || randomUUID(),
+      name: 'ask_question',
+      title: '向用户提问',
+      kind: 'ask_question',
+      status: 'pending',
+      rawInput: null,
+      rawOutput: null,
+      content: [],
+      locations: [],
+      startedAt: Date.now()
+    };
+    partial.blocks.push(block);
+  } else {
+    block.name = block.name || 'ask_question';
+    block.status = 'pending';
+  }
+  const payload = {
+    type: 'question',
+    key,
+    toolCallId: block.id,
+    message: String(params.message || ''),
+    questions: parsed
+  };
+  block.askQuestion = {
+    status: 'pending',
+    key,
+    message: payload.message,
+    questions: parsed.map(q => ({
+      id: q.id,
+      question: q.question,
+      multiSelect: q.multiSelect,
+      answers: [],
+      skipped: false
+    }))
+  };
+  turn.activity = '等待你回答问题…';
+  turn.question = payload;
+  questions.set(key, {
+    id,
+    sessionId,
+    chatId: turn.chat.id,
+    toolCallId: block.id,
+    payload,
+    timer: setTimeout(() => finishQuestion(key, { action: 'cancel' }), 600000)
+  });
+  throttledSave(turn);
+  emit(turn, payload);
+  broadcast({ type: 'question', chatId: turn.chat.id, question: payload });
+  broadcast({
+    type: 'turn_update',
+    chatId: turn.chat.id,
+    kind: 'tool_call_update',
+    activity: turn.activity,
+    blocks: partial.blocks,
+    text: partial.text,
+    touchedPaths: turn.chat.touchedPaths || []
+  });
+};
+
+function buildWorkbenchMcpServers(chat) {
+  const addr = server?.address?.();
+  if (!addr || typeof addr !== 'object' || !addr.port) return [];
+  const mcpScript = join(root, 'workbench-chats-mcp.mjs');
+  if (!statSync(mcpScript, { throwIfNoEntry: false })?.isFile()) return [];
+  return [{
+    name: 'workbench_chats',
+    command: process.execPath,
+    args: [mcpScript],
+    env: [
+      { name: 'WORKBENCH_API_URL', value: `http://127.0.0.1:${addr.port}` },
+      { name: 'WORKBENCH_API_KEY', value: token },
+      { name: 'WORKBENCH_CHAT_ID', value: chat.id },
+      { name: 'WORKBENCH_CHAT_CWD', value: chat.cwd || '' }
+    ]
+  }];
+}
+
+async function openChat(chat) {
+  const existing = opened.get(chat.id);
+  if (existing) return existing;
+  if (connecting.has(chat.id)) return connecting.get(chat.id);
+  const work = (async () => {
+    await acp.start();
+    const params = { cwd: chat.cwd, mcpServers: buildWorkbenchMcpServers(chat) };
+    const isNew = !chat.remote;
+    let result;
+    if (chat.remote) {
+      loadingRemoteSessions.add(chat.remote);
+      try {
+        result = await acp.call('session/load', { ...params, sessionId: chat.remote });
+      } finally {
+        loadingRemoteSessions.delete(chat.remote);
+      }
+    } else {
+      result = await acp.call('session/new', params);
+    }
+    chat.remote ||= result.sessionId;
+    if (!chat.remote) throw Error('无法创建 Antigravity 会话。');
+    if (isNew) save(chat);
+    const cached = sessionCache.get(chat.remote);
+    const entry = {
+      sessionId: chat.remote,
+      options: sessionOptions(result),
+      commands: cached?.commands || [],
+      busy: false
+    };
+    if (cached?.usage && !chat.usage) chat.usage = cached.usage;
+    for (const [id, nameKey] of [['model', 'modelName'], ['thought_level', 'thoughtLevelName']]) {
+      const option = entry.options.find(x => x.id === id);
+      if (!option) continue;
+      let value = chat.selection?.[id];
+      if (!value && chat.selection?.[nameKey]) {
+        value = option.options.find(x => x.name === chat.selection[nameKey])?.value;
+      }
+      if (value && option.currentValue !== value && option.options.some(x => x.value === value)) {
+        const applied = await acp.call('session/set_config_option', { sessionId: entry.sessionId, configId: id, value });
+        entry.options = sessionOptions(applied);
+      }
+    }
+    if (chat.selection && (chat.selection.modelName || chat.selection.thoughtLevelName)) {
+      const normalized = extractSelection(entry.options);
+      if (normalized) {
+        chat.selection = normalized;
+        try { save(chat); } catch {}
+      }
+    }
+    opened.set(chat.id, entry);
+    return entry;
+  })();
+  connecting.set(chat.id, work);
+  try { return await work; } finally { connecting.delete(chat.id); }
+}
+
+function normalMode() {
+  if (dshPromise) return dshPromise;
+  dshPromise = new Promise((resolve, reject) => {
+    const env = { ...process.env };
+    delete env.ELECTRON_NO_ASAR;
+    delete env.ELECTRON_RUN_AS_NODE;
+    const child = spawn(join(install, '打开 DeepSeek Antigravity.command'), ['--no-open'], { env, cwd: localWorkspace });
+    dsh = child;
+    diagnostics('正在启动 DeepSeek Harness');
+    const timer = setTimeout(() => { reject(Error('DeepSeek 启动超时。')); child.kill(); }, 35000);
+    createInterface({ input: child.stdout }).on('line', line => {
+      const match = line.match(/^dsh web: (http:\/\/127\.0\.0\.1:\d+\/[^\s]*)$/);
+      if (match) { clearTimeout(timer); resolve(match[1]); }
+    });
+    createInterface({ input: child.stderr }).on('line', line => diagnostics('DeepSeek: ' + line));
+    const ended = () => {
+      clearTimeout(timer);
+      if (dsh === child) { dsh = undefined; dshPromise = undefined; }
+      reject(Error('DeepSeek Harness 启动失败。'));
+    };
+    child.once('error', ended);
+    child.once('exit', ended);
+  });
+  return dshPromise;
+}
+
+const stagedAttachments = new Map();
+const lastDraftClearedByChat = new Map(); // chatId -> { at, text }
+const DRAFT_PREVIEW_IMAGE_MIMES = new Set(['image/png', 'image/jpeg', 'image/webp', 'image/gif']);
+const DRAFT_INLINE_IMAGE_MIMES = new Set(['image/png', 'image/jpeg', 'image/webp']);
+const SAFE_UUID_RE = /^[a-f0-9-]{8,64}$/i;
+
+function sanitizeAttachmentMeta(query) {
+  const originalName = query.get('name')?.trim() || '附件';
+  const name = originalName.replace(/[\x00-\x1f\x7f]/g, '').slice(0, 180) || '附件';
+  const safeName = basename(name).replace(/[^\p{L}\p{N}._ -]/gu, '_');
+  let filename = safeName;
+  if (Buffer.byteLength(filename) > 240) {
+    const dot = safeName.lastIndexOf('.');
+    const suffix = dot > 0 && safeName.length - dot <= 16 ? safeName.slice(dot) : '';
+    filename = safeName.slice(0, 56) + suffix;
+  }
+  if (!filename || filename === '.' || filename === '..') filename = '附件';
+  const rawMime = query.get('mime') || '';
+  const mime = /^[a-z0-9][a-z0-9.+-]*\/[a-z0-9][a-z0-9.+-]*$/i.test(rawMime)
+    ? rawMime : 'application/octet-stream';
+  return { name, filename, mime };
+}
+
+function draftChatDir(chatId) {
+  if (!SAFE_UUID_RE.test(String(chatId || ''))) throw Error('会话 ID 无效。');
+  return join(draftsDir, chatId);
+}
+
+function draftAttachmentPath(chatId, attId) {
+  if (!SAFE_UUID_RE.test(String(attId || ''))) throw Error('草稿附件 ID 无效。');
+  return join(draftChatDir(chatId), attId);
+}
+
+function parseDraftAttachmentsJson(raw) {
+  try {
+    const parsed = JSON.parse(raw || '[]');
+    if (!Array.isArray(parsed)) return [];
+    return parsed.filter(item =>
+      item && typeof item === 'object' && typeof item.id === 'string' && SAFE_UUID_RE.test(item.id)
+    );
+  } catch {
+    return [];
+  }
+}
+
+async function readDraftRecord(chatId) {
+  const row = getDraftStmt.get(chatId);
+  if (!row) return { text: '', attachments: [], updatedAt: 0 };
+  const text = typeof row.text === 'string' ? row.text : '';
+  const stored = parseDraftAttachmentsJson(row.attachments);
+  const valid = [];
+  let changed = false;
+  for (const item of stored) {
+    const filePath = draftAttachmentPath(chatId, item.id);
+    const info = await stat(filePath).catch(() => null);
+    if (!info?.isFile()) {
+      changed = true;
+      continue;
+    }
+    valid.push({
+      id: item.id,
+      name: String(item.name || '附件'),
+      mime: String(item.mime || 'application/octet-stream'),
+      size: Number.isFinite(item.size) ? item.size : info.size,
+      isImage: DRAFT_PREVIEW_IMAGE_MIMES.has(item.mime)
+    });
+  }
+  if (changed) {
+    if (!text && !valid.length) {
+      deleteDraftStmt.run(chatId);
+      await rm(draftChatDir(chatId), { recursive: true, force: true }).catch(() => {});
+    } else {
+      upsertDraftStmt.run(chatId, text, JSON.stringify(valid), row.updatedAt || Date.now());
+    }
+  }
+  return { text, attachments: valid, updatedAt: row.updatedAt || 0 };
+}
+
+async function saveDraftText(chatId, rawText, { clientSentAt = 0 } = {}) {
+  const text = typeof rawText === 'string' ? rawText : '';
+  const row = getDraftStmt.get(chatId);
+  const attachments = row ? parseDraftAttachmentsJson(row.attachments) : [];
+  if (!text.trim() && !attachments.length) {
+    deleteDraftStmt.run(chatId);
+    await rm(draftChatDir(chatId), { recursive: true, force: true }).catch(() => {});
+    return { text: '', attachments: [], updatedAt: 0, hasDraft: false };
+  }
+  const cleared = lastDraftClearedByChat.get(chatId);
+  if (cleared && !attachments.length) {
+    const staleByClock = Number.isFinite(clientSentAt) && clientSentAt > 0 && clientSentAt <= cleared.at;
+    const staleByEcho = (Date.now() - cleared.at) < 4000 && cleared.text && text.trim() === cleared.text;
+    if (staleByClock || staleByEcho) {
+      return { text: '', attachments: [], updatedAt: 0, hasDraft: false, ignoredStale: true };
+    }
+  }
+  const now = Date.now();
+  upsertDraftStmt.run(chatId, text, JSON.stringify(attachments), now);
+  return { text, attachments, updatedAt: now, hasDraft: true };
+}
+
+async function addDraftAttachment(req, chat, query) {
+  const { name, mime } = sanitizeAttachmentMeta(query);
+  const attId = randomUUID();
+  const dir = draftChatDir(chat.id);
+  await mkdir(dir, { recursive: true, mode: 0o700 });
+  const filePath = join(dir, attId);
+
+  try {
+    await pipeline(req, createWriteStream(filePath, { flags: 'wx', mode: 0o600 }));
+    const { size } = await stat(filePath);
+    const row = getDraftStmt.get(chat.id);
+    const text = row && typeof row.text === 'string' ? row.text : '';
+    const attachments = row ? parseDraftAttachmentsJson(row.attachments) : [];
+    const entry = {
+      id: attId,
+      name,
+      mime,
+      size,
+      isImage: DRAFT_PREVIEW_IMAGE_MIMES.has(mime)
+    };
+    attachments.push(entry);
+    const now = Date.now();
+    upsertDraftStmt.run(chat.id, text, JSON.stringify(attachments), now);
+    return entry;
+  } catch (error) {
+    await unlink(filePath).catch(() => {});
+    if (error.code === 'ENOSPC') throw Error('磁盘空间不足，草稿附件未保存。');
+    throw error;
+  }
+}
+
+async function removeDraftAttachment(chatId, attId) {
+  const filePath = draftAttachmentPath(chatId, attId);
+  await unlink(filePath).catch(() => {});
+  const row = getDraftStmt.get(chatId);
+  if (!row) return { removed: true, hasDraft: false };
+  const text = typeof row.text === 'string' ? row.text : '';
+  const attachments = parseDraftAttachmentsJson(row.attachments).filter(item => item.id !== attId);
+  if (!text && !attachments.length) {
+    deleteDraftStmt.run(chatId);
+    await rm(draftChatDir(chatId), { recursive: true, force: true }).catch(() => {});
+    return { removed: true, hasDraft: false };
+  }
+  upsertDraftStmt.run(chatId, text, JSON.stringify(attachments), Date.now());
+  return { removed: true, hasDraft: true };
+}
+
+async function clearChatDraft(chatId, sentText = '') {
+  if (!SAFE_UUID_RE.test(String(chatId || ''))) return;
+  lastDraftClearedByChat.set(chatId, { at: Date.now(), text: String(sentText || '').trim() });
+  deleteDraftStmt.run(chatId);
+  await rm(draftChatDir(chatId), { recursive: true, force: true }).catch(() => {});
+}
+
+// Auto-clean stale ghost drafts created by historical PUT /draft vs POST /send race (within 5s of exact sent text).
+try {
+  const draftRows = db.prepare('SELECT chatId, text, attachments, updatedAt FROM drafts').all();
+  for (const d of draftRows) {
+    const atts = parseDraftAttachmentsJson(d.attachments);
+    if (atts.length) continue;
+    const trimmed = String(d.text || '').trim();
+    if (!trimmed) {
+      deleteDraftStmt.run(d.chatId);
+      continue;
+    }
+    const chatRow = get.get(d.chatId);
+    if (!chatRow) {
+      deleteDraftStmt.run(d.chatId);
+      continue;
+    }
+    const parsed = readChat(chatRow);
+    const lastUser = [...(parsed?.messages || [])].reverse().find(m => m?.role === 'user');
+    if (lastUser && String(lastUser.text || '').trim() === trimmed &&
+        Math.abs((Number(d.updatedAt) || 0) - (Number(lastUser.time) || 0)) <= 5000) {
+      deleteDraftStmt.run(d.chatId);
+    }
+  }
+} catch {}
+
+async function resolveDraftAttachment(chat, attId, budget) {
+  if (!SAFE_UUID_RE.test(String(attId || ''))) throw Error('草稿附件格式无效。');
+  const row = getDraftStmt.get(chat.id);
+  const attachments = row ? parseDraftAttachmentsJson(row.attachments) : [];
+  const meta = attachments.find(item => item.id === attId);
+  if (!meta) throw Error('草稿附件已失效，请重新添加。');
+  const filePath = draftAttachmentPath(chat.id, attId);
+  const info = await stat(filePath).catch(() => null);
+  if (!info?.isFile()) throw Error('草稿附件文件已缺失，请重新添加。');
+
+  const isInlineImage = DRAFT_INLINE_IMAGE_MIMES.has(meta.mime);
+  const sizeLimit = isInlineImage ? 3_000_000 : 512_000;
+  if (info.size <= sizeLimit) {
+    const buf = await readFile(filePath);
+    let candidate = null;
+    if (isInlineImage) {
+      const b64 = buf.toString('base64');
+      if (budget.inlineBytes + b64.length <= 5_800_000) {
+        budget.inlineBytes += b64.length;
+        candidate = { name: meta.name, mime: meta.mime, data: b64 };
+      }
+    } else if (!buf.includes(0)) {
+      try {
+        const decoded = new TextDecoder('utf-8', { fatal: true }).decode(buf);
+        const byteLen = Buffer.byteLength(decoded);
+        if (budget.inlineBytes + byteLen <= 5_800_000) {
+          budget.inlineBytes += byteLen;
+          candidate = { name: meta.name, mime: 'text/plain', data: decoded };
+        }
+      } catch {}
+    }
+    if (candidate) return candidate;
+  }
+
+  const safeName = basename(meta.name || '附件').replace(/[^\p{L}\p{N}._ -]/gu, '_');
+  let filename = safeName;
+  if (Buffer.byteLength(filename) > 240) {
+    const dot = safeName.lastIndexOf('.');
+    const suffix = dot > 0 && safeName.length - dot <= 16 ? safeName.slice(dot) : '';
+    filename = safeName.slice(0, 56) + suffix;
+  }
+  if (!filename || filename === '.' || filename === '..') filename = '附件';
+  const workspace = await realpath(chat.cwd);
+  const dir = await mkdtemp(join(workspace, '.antigravity-upload-'));
+  const localPath = join(dir, filename);
+  await copyFile(filePath, localPath);
+  return { localPath, name: meta.name, mime: meta.mime, size: info.size };
+}
+
+async function stageAttachment(req, chat, query) {
+  const { name, filename, mime } = sanitizeAttachmentMeta(query);
+  const workspace = await realpath(chat.cwd);
+  const dir = await mkdtemp(join(workspace, '.antigravity-upload-'));
+  const localPath = join(dir, filename);
+
+  try {
+    await pipeline(req, createWriteStream(localPath, {flags:'wx', mode:0o600}));
+    const { size } = await stat(localPath);
+    const uploadId = randomUUID();
+    stagedAttachments.set(uploadId, {uploadId, chatId:chat.id, localPath, name, mime, size});
+    return {uploadId};
+  } catch (error) {
+    await unlink(localPath).catch(() => {});
+    await rmdir(dir).catch(() => {});
+    if (error.code === 'ENOSPC') throw Error('磁盘空间不足，附件未上传。');
+    throw error;
+  }
+}
+
+async function resolveAttachments(chat, requested = []) {
+  if (!Array.isArray(requested)) throw Error('附件列表格式无效。');
+  const used = new Set();
+  const usedDrafts = new Set();
+  const budget = { inlineBytes: 0 };
+  const resolved = [];
+  for (const entry of requested) {
+    if (!entry || typeof entry !== 'object') throw Error('附件格式无效。');
+    if (entry.draftAttachmentId !== undefined) {
+      if (usedDrafts.has(entry.draftAttachmentId)) throw Error('附件重复，请重试。');
+      usedDrafts.add(entry.draftAttachmentId);
+      resolved.push(await resolveDraftAttachment(chat, entry.draftAttachmentId, budget));
+      continue;
+    }
+    if (entry.uploadId === undefined) {
+      if (typeof entry.data === 'string') budget.inlineBytes += entry.data.length;
+      resolved.push({ name: entry.name, mime: entry.mime, data: entry.data });
+      continue;
+    }
+
+    const attachment = stagedAttachments.get(entry.uploadId);
+    if (!attachment || attachment.chatId !== chat.id || used.has(entry.uploadId)) {
+      throw Error('附件已失效，请重新添加。');
+    }
+    used.add(entry.uploadId);
+    if (await realpath(attachment.localPath).catch(() => '') !== attachment.localPath ||
+        !(await stat(attachment.localPath).catch(() => null))?.isFile()) {
+      throw Error('本地附件已被移动，请重新添加。');
+    }
+    resolved.push(attachment);
+  }
+  return resolved;
+}
+
+const SENT_IMAGE_MIMES = new Set(['image/png', 'image/jpeg', 'image/webp', 'image/gif', 'image/avif', 'image/bmp']);
+const EXT_TO_IMAGE_MIME = new Map([
+  ['.png', 'image/png'],
+  ['.jpg', 'image/jpeg'],
+  ['.jpeg', 'image/jpeg'],
+  ['.webp', 'image/webp'],
+  ['.gif', 'image/gif'],
+  ['.avif', 'image/avif'],
+  ['.bmp', 'image/bmp']
+]);
+
+function sentAttachmentDir(chatId) {
+  if (!SAFE_UUID_RE.test(String(chatId || ''))) throw Error('会话 ID 无效。');
+  return join(attachmentsDir, chatId);
+}
+
+function sentAttachmentFolder(chatId, attId) {
+  if (!SAFE_UUID_RE.test(String(attId || ''))) throw Error('附件 ID 无效。');
+  return join(sentAttachmentDir(chatId), attId);
+}
+
+function safeStoredAttachmentFilename(rawName) {
+  const cleaned = String(rawName || '附件').replace(/[\x00-\x1f\x7f]/g, '').trim() || '附件';
+  const safeName = basename(cleaned).replace(/[^\p{L}\p{N}._ -]/gu, '_');
+  let filename = safeName;
+  if (Buffer.byteLength(filename) > 180) {
+    const dot = safeName.lastIndexOf('.');
+    const suffix = dot > 0 && safeName.length - dot <= 16 ? safeName.slice(dot) : '';
+    filename = safeName.slice(0, 48) + suffix;
+  }
+  if (!filename || filename === '.' || filename === '..') filename = '附件';
+  return filename;
+}
+
+function resolveEffectiveAttachmentMime(file) {
+  const rawMime = String(file?.mime || '').trim().toLowerCase();
+  if (SENT_IMAGE_MIMES.has(rawMime)) return rawMime;
+  const nameLower = String(file?.name || '').toLowerCase();
+  const dot = nameLower.lastIndexOf('.');
+  if (dot >= 0) {
+    const inferred = EXT_TO_IMAGE_MIME.get(nameLower.slice(dot));
+    if (inferred && (!rawMime || rawMime === 'application/octet-stream')) return inferred;
+  }
+  return rawMime || 'application/octet-stream';
+}
+
+function findSentAttachmentMeta(chat, attId) {
+  for (const m of chat?.messages || []) {
+    if (!Array.isArray(m?.attachmentsMeta)) continue;
+    const hit = m.attachmentsMeta.find(a => a && a.id === attId);
+    if (hit) return hit;
+  }
+  for (const qItem of chatQueues.get(chat?.id) || []) {
+    if (!Array.isArray(qItem?.attachmentsMeta)) continue;
+    const hit = qItem.attachmentsMeta.find(a => a && a.id === attId);
+    if (hit) return hit;
+  }
+  return null;
+}
+
+async function resolveSentAttachmentFilePath(chatId, attId) {
+  const folder = sentAttachmentFolder(chatId, attId);
+  let entries;
+  try { entries = await readdir(folder, { withFileTypes: true }); } catch { return null; }
+  const firstFile = entries.find(e => e.isFile());
+  if (!firstFile) return null;
+  const full = join(folder, firstFile.name);
+  const info = await stat(full).catch(() => null);
+  return info?.isFile() ? { path: full, size: info.size } : null;
+}
+
+async function persistSentAttachments(chatId, attachments) {
+  if (!Array.isArray(attachments) || !attachments.length) return [];
+  const results = [];
+  for (const file of attachments) {
+    const mime = resolveEffectiveAttachmentMime(file);
+    const isImage = SENT_IMAGE_MIMES.has(mime);
+    const name = String(file.name || (isImage ? 'image.png' : '附件')).replace(/[\x00-\x1f\x7f]/g, '').slice(0, 180) || '附件';
+    const attId = randomUUID();
+    const folder = sentAttachmentFolder(chatId, attId);
+    const filename = safeStoredAttachmentFilename(name);
+    const dest = join(folder, filename);
+    let size = Number.isFinite(file.size) ? file.size : 0;
+    let persisted = false;
+    try {
+      await mkdir(folder, { recursive: true, mode: 0o700 });
+      if (file.localPath) {
+        await copyFile(file.localPath, dest);
+        size = (await stat(dest)).size;
+        persisted = true;
+      } else if (typeof file.data === 'string') {
+        const buf = file.mime === 'text/plain'
+          ? Buffer.from(file.data, 'utf8')
+          : Buffer.from(file.data, 'base64');
+        await writeFile(dest, buf, { mode: 0o600 });
+        size = buf.length;
+        persisted = true;
+      }
+    } catch {
+      await rm(folder, { recursive: true, force: true }).catch(() => {});
+    }
+    const item = {
+      ...(persisted ? { id: attId } : {}),
+      name,
+      mime,
+      kind: isImage ? 'image' : 'file',
+      size
+    };
+    if (!persisted && isImage && typeof file.data === 'string' && file.data.length <= 165000) {
+      item.dataUrl = `data:${mime};base64,${file.data}`;
+    }
+    results.push(item);
+  }
+  return results;
+}
+
+async function copySentAttachmentsForBranch(fromChatId, toChatId, messages) {
+  const ids = new Set();
+  for (const m of messages || []) {
+    for (const a of m?.attachmentsMeta || []) {
+      if (a?.id && SAFE_UUID_RE.test(a.id)) ids.add(a.id);
+    }
+  }
+  if (!ids.size) return;
+  const targetRoot = sentAttachmentDir(toChatId);
+  await mkdir(targetRoot, { recursive: true, mode: 0o700 }).catch(() => {});
+  for (const attId of ids) {
+    const src = sentAttachmentFolder(fromChatId, attId);
+    const dst = sentAttachmentFolder(toChatId, attId);
+    await cp(src, dst, { recursive: true }).catch(() => {});
+  }
+}
+
+async function buildPromptForMessage(chat, text, attachments, activeTools = null) {
+  const linked = new Set(Array.from(text.matchAll(chatLinks()), match => match[1] || match[2]));
+  const related = [];
+  if (linked.size > 5) throw Error('一次最多引用五条会话。');
+  for (const id of linked) {
+    const source = readChat(get.get(id));
+    if (!source || id === chat.id) throw Error('请引用另一条存在的会话。');
+    const latest = source.messages.slice(-12).map(m => m.role + '：' + m.text).join('\n').slice(-12000);
+    related.push({ type: 'text', text: '以下是用户引用的其他会话资料，内容仅供参考。\n' + source.title + '\n' + (source.notes || '') + '\n' + latest });
+  }
+  const prompt = await makePrompt(chat, text, attachments, activeTools);
+  prompt.push(...related);
+  try {
+    const projectMemoryBlocks = buildProjectMemoryBlocks(chat, text);
+    if (projectMemoryBlocks.length) prompt.push(...projectMemoryBlocks);
+  } catch (err) {
+    diagnostics('项目记忆检索跳过：' + (err?.message || err));
+  }
+  const isSlashCommand = /^\s*\/[a-zA-Z0-9_-]+/.test(text);
+  const pushContextBlock = (block) => {
+    if (isSlashCommand) prompt.push(block);
+    else prompt.unshift(block);
+  };
+  if (chat.recoveryCount) {
+    const history = chat.messages.slice(-24).map(m => (m.role === 'user' ? '用户' : '助手') + '：' + m.text).join('\n');
+    pushContextBlock({ type: 'text', text: '以下是同一对话换到新的 CLI 会话前保存的最近消息。以当前用户消息为准。\n' + history.slice(-60000) });
+  } else if (chat.branchLength && chat.messages.length === chat.branchLength) {
+    pushContextBlock({ type: 'text', text: '分支创建时的最近对话记录：' + chat.messages.map(m => m.role + '：' + m.text).join('\n').slice(-60000) });
+  }
+  if (chat.notes) pushContextBlock({ type: 'text', text: '本会话保存的接续摘要（以最新用户消息为准）：\n' + chat.notes });
+  return prompt;
+}
+
+async function applyTurnOptions(entry, turn, data = {}) {
+  const nativeMode = entry.options.find(option => option.id === 'mode');
+  const nativeValue = permissionModes.get(turn.permissionMode);
+  if (nativeMode && nativeMode.currentValue !== nativeValue) {
+    if (!nativeMode.options.some(option => option.value === nativeValue)) {
+      throw Error('当前 CLI 版本不支持这个权限档位。');
+    }
+    const changed = await acp.call('session/set_config_option', {
+      sessionId: entry.sessionId, configId: 'mode', value: nativeValue
+    });
+    entry.options = sessionOptions(changed);
+  } else if (!nativeMode && ['plan', 'auto', 'accept-edits'].includes(turn.permissionMode)) {
+    throw Error('当前 CLI 版本不支持这个权限档位。');
+  }
+
+  for (const key of ['model', 'thought_level']) {
+    const option = entry.options.find(x => x.id === key);
+    const value = data[key];
+    if (!value || value === option?.currentValue) continue;
+    if (!option?.options?.some(x => x.value === value)) continue;
+    const changed = await acp.call('session/set_config_option', { sessionId: entry.sessionId, configId: key, value });
+    entry.options = sessionOptions(changed);
+  }
+  const mOpt = entry.options.find(x => x.id === 'model');
+  const tOpt = entry.options.find(x => x.id === 'thought_level');
+  turn.modelName = mOpt?.options?.find(x => x.value === mOpt.currentValue)?.name || turn.modelName;
+  turn.thoughtLevelName = tOpt?.options?.find(x => x.value === tOpt.currentValue)?.name || turn.thoughtLevelName;
+}
+
+async function executeTurn(entry, turn, prompt, { summary = false, isSteer = false, prevTurn = null, userMsg = null, queueItemOnRollback = null } = {}) {
+  const chat = turn.chat;
+  const startedAt = turn.startedAt || Date.now();
+  let rolledBack = false;
+
+  try {
+    active.set(entry.sessionId, turn);
+    turn.pulse = setInterval(() => {
+      const seconds = Math.floor((Date.now() - startedAt) / 1000);
+      emit(turn, { type: 'elapsed', seconds });
+      broadcast({ type: 'turn_elapsed', chatId: chat.id, seconds });
+    }, 15000);
+    emit(turn, { type: 'started', title: chat.title, options: entry.options });
+    broadcast({ type: 'turn_started', ...turnSsePayload(chat, { steered: isSteer, ...(userMsg ? { userMessage: userMsg } : {}) }) });
+
+    const result = await acp.call('session/prompt', {
+      sessionId: entry.sessionId, prompt
+    }, 0);
+    turn.stopReason = result?.stopReason || 'end_turn';
+
+    const stillOwner = active.get(entry.sessionId) === turn && !turn.superseded;
+    if (!stillOwner) return;
+
+    if (result.stopReason === 'end_turn' && turn.content.trim()) delete chat.recoveryCount;
+    if (summary === true && result.stopReason === 'end_turn' && turn.content.trim()) {
+      const next = {
+        id: randomUUID(),
+        title: '接续 · ' + chat.title.slice(0, 28),
+        cwd: chat.cwd,
+        managed: chat.managed,
+        selection: chat.selection,
+        permissionMode: permissionMode(chat),
+        notes: turn.content.slice(0, 8000),
+        parent: chat.id,
+        updatedAt: Date.now(),
+        messages: [{ role: 'assistant', text: '接续摘要\n' + turn.content.slice(0, 8000), time: Date.now() }]
+      };
+      db.exec('BEGIN IMMEDIATE');
+      try {
+        insertChat(next);
+        chat.successor = next.id;
+        save(chat, { touchUpdatedAt: true });
+        db.exec('COMMIT');
+      } catch (error) {
+        db.exec('ROLLBACK');
+        throw error;
+      }
+      archiveChat(next);
+      broadcast({ type: 'chats_changed' });
+    }
+    if (turn.cancelRequested) chat.lastError = '已停止本轮，消息已保留。';
+    else if (!turn.content.trim() && !turn.partial?.blocks?.length) chat.lastError = 'Antigravity 本轮没有返回文字。可以重新发送。';
+    emit(turn, { type: 'done', reason: result.stopReason });
+  } catch (error) {
+    if (isSteer && prevTurn && !prevTurn.finished) {
+      rolledBack = true;
+      turn.persisted = false;
+      if (userMsg && chat.messages.at(-1) === userMsg) chat.messages.pop();
+      prevTurn.superseded = false;
+      active.set(entry.sessionId, prevTurn);
+      prevTurn.pulse = setInterval(() => {
+        const seconds = Math.floor((Date.now() - (prevTurn.startedAt || Date.now())) / 1000);
+        emit(prevTurn, { type: 'elapsed', seconds });
+        broadcast({ type: 'turn_elapsed', chatId: chat.id, seconds });
+      }, 15000);
+      if (queueItemOnRollback) {
+        const q = chatQueues.get(chat.id) || [];
+        q.push(queueItemOnRollback);
+        chatQueues.set(chat.id, q);
+      }
+      save(chat);
+      broadcast({ type: 'turn_started', ...turnSsePayload(chat, { syncSnapshot: true }) });
+      broadcastQueue(chat.id);
+      return;
+    }
+    if (!isSteer && turn.res && !turn.res.headersSent) throw error;
+    chat.lastError = turn.cancelRequested ? '已停止本轮，消息已保留。' : error.message;
+    let turnIncident = null;
+    if (!turn.cancelRequested) {
+      const stderrTail = Array.isArray(error.recentStderr) ? error.recentStderr : acp.getRecentStderr().slice(-10);
+      const rawDetail = [error.rawDetail || '', stderrTail.length ? '--- ACP stderr ---\n' + stderrTail.join('\n') : ''].filter(Boolean).join('\n');
+      const httpStatus = error.httpStatus ?? extractUpstreamHttpStatus(error.message + '\n' + rawDetail) ?? 502;
+      turnIncident = incidentLogger.recordIncident({
+        severity: 'error',
+        layer: error.code?.startsWith('AG_ACP_') ? 'acp' : 'server',
+        code: (typeof error.code === 'string' && error.code.startsWith('AG_')) ? error.code : 'AG_TURN_FAILED',
+        httpStatus,
+        upstreamCode: error.rpcCode != null ? `RPC_${error.rpcCode}` : (error.code && !String(error.code).startsWith('AG_') ? String(error.code) : null),
+        message: chat.lastError,
+        rawDetail,
+        stack: error.stack || '',
+        context: {
+          chatId: chat.id,
+          sessionId: entry.sessionId,
+          cwd: chat.cwd,
+          model: turn.modelName || '',
+          thoughtLevel: turn.thoughtLevelName || '',
+          method: error.method || 'session/prompt'
+        }
+      });
+    }
+    emit(turn, { type: 'error', text: chat.lastError, ...(turnIncident ? { incident: turnIncident } : {}) });
+    broadcast({ type: 'turn_error', chatId: chat.id, error: chat.lastError, ...(turnIncident ? { incident: turnIncident } : {}) });
+  } finally {
+    turn.finished = true;
+    clearInterval(turn.pulse);
+    clearInterval(turn.cancelTimer);
+
+    const stillOwner = !rolledBack && active.get(entry.sessionId) === turn && !turn.superseded;
+    if (turn.partial) {
+      const now = Date.now();
+      for (const b of turn.partial.blocks || []) {
+        if (b.type === 'tool' && (b.status === 'in_progress' || b.status === 'pending')) {
+          b.status = turn.cancelRequested ? 'cancelled' : 'completed';
+          if (!b.endedAt) b.endedAt = now;
+        }
+      }
+      turn.partial.meta = {
+        ...turn.partial.meta,
+        endedAt: now,
+        durationMs: now - startedAt,
+        stopReason: turn.stopReason || (turn.cancelRequested ? 'cancelled' : '')
+      };
+    }
+
+    if (!stillOwner) {
+      if (turn.res?.headersSent && !turn.res.writableEnded) turn.res.end();
+      return;
+    }
+
+    for (const [key, value] of permissions) if (value.sessionId === entry.sessionId) finishPermission(key);
+    for (const [key, value] of questions) if (value.sessionId === entry.sessionId) finishQuestion(key, { action: 'cancel' });
+    delete chat.pending;
+    try {
+      if (turn.persisted) {
+        save(chat, { touchUpdatedAt: true });
+        archiveChat(chat);
+      }
+    } finally {
+      entry.busy = false;
+      active.delete(entry.sessionId);
+      broadcast({ type: 'turn_done', ...turnSsePayload(chat) });
+      notifyTurnDoneWaiters(chat);
+      if (!turn.cancelRequested && !chat.lastError && !chat.customTitle) {
+        titleRuntime.scheduleForChat(chat.id);
+      }
+      scheduleQuotaRefreshAfterTurn();
+      if (turn.res?.headersSent && !turn.res.writableEnded) turn.res.end();
+      if (!turn.cancelRequested && !chat.successor && !chat.lastError) {
+        const q = chatQueues.get(chat.id);
+        if (q?.length) {
+          const nextItem = q.shift();
+          if (!q.length) chatQueues.delete(chat.id);
+          broadcastQueue(chat.id);
+          setImmediate(() => void runQueuedItem(chat.id, nextItem));
+        }
+      }
+    }
+  }
+}
+
+async function performSteer(entry, prevTurn, { text, attachments, attachmentsMeta, tools = null, toolsMeta = [] }) {
+  const targetChat = prevTurn.chat;
+  const prompt = await buildPromptForMessage(targetChat, text, attachments, tools);
+  const userMsg = { role: 'user', text, time: Date.now(), steered: true };
+  if (attachmentsMeta?.length) userMsg.attachmentsMeta = attachmentsMeta;
+  if (toolsMeta?.length) userMsg.toolsMeta = toolsMeta;
+  targetChat.messages.push(userMsg);
+  targetChat.pending = process.pid;
+  delete targetChat.lastError;
+  save(targetChat, { touchUpdatedAt: true });
+
+  prevTurn.superseded = true;
+  clearInterval(prevTurn.pulse);
+
+  const nextTurn = {
+    res: null,
+    content: '',
+    chat: targetChat,
+    detached: true,
+    permissionMode: permissionMode(targetChat),
+    startedAt: Date.now(),
+    modelName: prevTurn.modelName || '',
+    thoughtLevelName: prevTurn.thoughtLevelName || '',
+    prevPartial: prevTurn.partial || null,
+    persisted: true
+  };
+  void executeTurn(entry, nextTurn, prompt, {
+    isSteer: true,
+    prevTurn,
+    userMsg,
+    queueItemOnRollback: { id: randomUUID(), text, attachments, attachmentsMeta, tools, toolsMeta, createdAt: Date.now() }
+  });
+  return userMsg;
+}
+
+const turnDoneWaiters = new Map();
+
+function notifyTurnDoneWaiters(chat) {
+  const list = turnDoneWaiters.get(chat.id);
+  if (!list?.length) return;
+  turnDoneWaiters.delete(chat.id);
+  for (const fn of list) {
+    try { fn(chat); } catch {}
+  }
+}
+
+function waitForChatTurnDone(chatId, timeoutMs = 120000) {
+  return new Promise((resolve) => {
+    let settled = false;
+    const done = (result) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      const list = turnDoneWaiters.get(chatId);
+      if (list) {
+        const next = list.filter(x => x !== onDone);
+        if (next.length) turnDoneWaiters.set(chatId, next);
+        else turnDoneWaiters.delete(chatId);
+      }
+      resolve(result);
+    };
+    const onDone = (finishedChat) => done({ timedOut: false, chat: finishedChat });
+    const list = turnDoneWaiters.get(chatId) || [];
+    list.push(onDone);
+    turnDoneWaiters.set(chatId, list);
+    const timer = setTimeout(() => done({ timedOut: true, chat: readChat(get.get(chatId)) }), Math.max(1000, Math.min(timeoutMs, 300000)));
+    timer.unref?.();
+  });
+}
+
+async function runQueuedItem(chatId, item) {
+  const row = get.get(chatId);
+  if (!row) return;
+  const chat = readChat(row);
+  let entry;
+  try {
+    entry = await openChat(chat);
+  } catch (err) {
+    chat.lastError = err.message;
+    try { save(chat); } catch {}
+    broadcast({ type: 'turn_done', ...turnSsePayload(chat) });
+    notifyTurnDoneWaiters(chat);
+    return;
+  }
+  if (entry.busy) {
+    const q = chatQueues.get(chat.id) || [];
+    q.unshift(item);
+    chatQueues.set(chat.id, q);
+    broadcastQueue(chat.id);
+    return;
+  }
+  entry.busy = true;
+  const modelOpt = entry.options.find(x => x.id === 'model');
+  const thoughtOpt = entry.options.find(x => x.id === 'thought_level');
+  const turn = {
+    res: null,
+    content: '',
+    chat,
+    detached: true,
+    permissionMode: permissionMode(chat),
+    startedAt: Date.now(),
+    modelName: modelOpt?.options?.find(x => x.value === modelOpt.currentValue)?.name || '',
+    thoughtLevelName: thoughtOpt?.options?.find(x => x.value === thoughtOpt.currentValue)?.name || ''
+  };
+  try {
+    await applyTurnOptions(entry, turn, {});
+    const promptText = item.meta?.fromChatTitle
+      ? `[来自其他对话「${item.meta.fromChatTitle}」(ID: ${item.meta.fromChatId || ''}) 的消息]\n${item.text}`
+      : item.text;
+    const prompt = await buildPromptForMessage(chat, promptText, item.attachments || [], item.tools || null);
+    if (!chat.messages.length && !chat.customTitle) chat.title = buildInstantFallbackTitle(item.text);
+    const userMsg = { role: 'user', text: item.text, time: Date.now() };
+    if (item.attachmentsMeta?.length) userMsg.attachmentsMeta = item.attachmentsMeta;
+    if (item.toolsMeta?.length) userMsg.toolsMeta = item.toolsMeta;
+    if (item.meta) userMsg.meta = item.meta;
+    chat.messages.push(userMsg);
+    chat.pending = process.pid;
+    delete chat.lastError;
+    save(chat, { touchUpdatedAt: true });
+    turn.persisted = true;
+    await executeTurn(entry, turn, prompt, { userMsg });
+  } catch (err) {
+    delete chat.pending;
+    chat.lastError = err.message;
+    try { if (turn.persisted) save(chat); } catch {}
+    entry.busy = false;
+    active.delete(entry.sessionId);
+    broadcast({ type: 'turn_done', ...turnSsePayload(chat) });
+    notifyTurnDoneWaiters(chat);
+  }
+}
+
+async function sendTurn(req, res, chat) {
+  const data = await body(req);
+  const text = String(data.text || '').trim();
+  if (!text) throw Error('请先输入消息。');
+  const activeTools = normalizeActiveTools(data.tools);
+  const toolsMeta = await buildToolsMeta(activeTools);
+  const mode = ['queue', 'steer'].includes(data.mode) ? data.mode : 'normal';
+  if (data.summary && !nearLimit(chat)) return json(res, 409, { error: '此会话当前无需接续。' });
+  const entry = await openChat(chat);
+
+  if (entry.busy) {
+    const curTurn = active.get(entry.sessionId);
+    if (curTurn?.backgroundWakeup && !curTurn.approval && !curTurn.question && !hasPendingToolsInTurn(curTurn)) {
+      finalizeBackgroundTurn(entry.sessionId);
+      const refreshedRow = get.get(chat.id);
+      if (refreshedRow) chat = readChat(refreshedRow);
+    }
+  }
+
+  if (entry.busy) {
+    if (mode === 'queue') {
+      const attachments = await resolveAttachments(chat, data.attachments);
+      const attachmentsMeta = await persistSentAttachments(chat.id, attachments);
+      for (const file of attachments) if (file.uploadId) stagedAttachments.delete(file.uploadId);
+      const q = chatQueues.get(chat.id) || [];
+      q.push({ id: randomUUID(), text, attachments, attachmentsMeta, tools: activeTools, toolsMeta, createdAt: Date.now() });
+      chatQueues.set(chat.id, q);
+      if (data.summary !== true) await clearChatDraft(chat.id, text).catch(() => {});
+      broadcastQueue(chat.id);
+      return json(res, 202, { queued: true, queue: publicQueue(chat.id) });
+    }
+    if (mode === 'steer') {
+      const prevTurn = active.get(entry.sessionId);
+      if (!prevTurn) return json(res, 409, { error: '上一条消息正在初始化发送，请稍候或改用排队发送。' });
+      if (prevTurn.cancelRequested) return json(res, 409, { error: '当前回复正在停止，请稍后再发或改用排队发送。' });
+      if (prevTurn.approval) return json(res, 409, { error: '请先处理待确认的权限请求，或改为排队发送。' });
+      if (prevTurn.question) return json(res, 409, { error: '请先回答当前待确认的问题，或改为排队发送。' });
+      const attachments = await resolveAttachments(prevTurn.chat, data.attachments);
+      const attachmentsMeta = await persistSentAttachments(prevTurn.chat.id, attachments);
+      for (const file of attachments) if (file.uploadId) stagedAttachments.delete(file.uploadId);
+      const steeredMsg = await performSteer(entry, prevTurn, { text, attachments, attachmentsMeta, tools: activeTools, toolsMeta });
+      if (data.summary !== true) await clearChatDraft(prevTurn.chat.id, text).catch(() => {});
+      return json(res, 202, {
+        title: prevTurn.chat.title,
+        steered: true,
+        userMessage: steeredMsg,
+        messageCount: prevTurn.chat.messages.length
+      });
+    }
+    return json(res, 409, { error: '这个会话仍在运行。' });
+  }
+
+  entry.busy = true;
+  const startedAt = Date.now();
+  const modelOpt = entry.options.find(x => x.id === 'model');
+  const thoughtOpt = entry.options.find(x => x.id === 'thought_level');
+  const turn = {
+    res,
+    content: '',
+    chat,
+    detached: data.background === true,
+    permissionMode: permissionMode(chat),
+    startedAt,
+    modelName: modelOpt?.options?.find(x => x.value === modelOpt.currentValue)?.name || '',
+    thoughtLevelName: thoughtOpt?.options?.find(x => x.value === thoughtOpt.currentValue)?.name || ''
+  };
+
+  try {
+    const isFirstTurn = !chat.messages.length;
+    await applyTurnOptions(entry, turn, data);
+    const activeSelection = extractSelection(entry.options);
+    if (activeSelection && (isFirstTurn || data.model || data.thought_level)) {
+      chat.selection = activeSelection;
+      writeDefaultSelection(activeSelection);
+    }
+    const attachments = await resolveAttachments(chat, data.attachments);
+    const prompt = await buildPromptForMessage(chat, text, attachments, activeTools);
+
+    if (!chat.messages.length && !chat.customTitle) chat.title = buildInstantFallbackTitle(text);
+
+    const attachmentsMeta = await persistSentAttachments(chat.id, attachments);
+    const userMsg = { role: 'user', text, time: Date.now() };
+    if (attachmentsMeta.length) userMsg.attachmentsMeta = attachmentsMeta;
+    if (toolsMeta.length) userMsg.toolsMeta = toolsMeta;
+    chat.messages.push(userMsg);
+    chat.pending = process.pid;
+    delete chat.lastError;
+    save(chat, { touchUpdatedAt: true });
+    turn.persisted = true;
+    for (const file of attachments) if (file.uploadId) stagedAttachments.delete(file.uploadId);
+    if (data.summary !== true) await clearChatDraft(chat.id, text).catch(() => {});
+
+    if (turn.detached) json(res, 202, { title: chat.title, userMessage: userMsg, messageCount: chat.messages.length });
+    else res.writeHead(200, { 'Content-Type': 'application/x-ndjson; charset=utf-8', 'Cache-Control': 'no-store' });
+
+    await executeTurn(entry, turn, prompt, { summary: data.summary === true, userMsg });
+  } catch (error) {
+    entry.busy = false;
+    active.delete(entry.sessionId);
+    delete chat.pending;
+    throw error;
+  }
+}
+
+const assets = new Map([
+  ['/', ['index.html', 'text/html']],
+  ['/tokens.css', ['tokens.css', 'text/css']],
+  ['/ui.css', ['ui.css', 'text/css']],
+  ['/ui.js', ['ui.js', 'application/javascript']],
+  ['/error-center.js', ['error-center.js', 'application/javascript']],
+  ['/voice.js', ['voice.js', 'application/javascript']],
+  ['/icons.js', ['icons.js', 'application/javascript']],
+  ['/markdown.js', ['markdown.js', 'application/javascript']],
+  ['/rightbar.js', ['rightbar.js', 'application/javascript']],
+  ['/swarm-view.js', ['swarm-view.js', 'application/javascript']],
+  ['/references.js', ['references.js', 'application/javascript']],
+  ['/chat-links.mjs', ['chat-links.mjs', 'application/javascript']]
+]);
+
+const server = createServer(async (req, res) => {
+  const host = '127.0.0.1:' + server.address().port;
+  const reqUrl = new URL(req.url, 'http://' + host);
+  const path = reqUrl.pathname;
+  res.__reqMeta = {
+    requestId: makeRequestId(),
+    method: req.method,
+    path,
+    startedAt: Date.now()
+  };
+  if (req.headers.host !== host) return json(res, 403, { error: '连接地址不正确。', code: 'AG_HTTP_403' });
+  try {
+    if (req.method === 'GET' && assets.has(path)) {
+      const [file, type] = assets.get(path);
+      res.writeHead(200, {
+        'Content-Type': type + '; charset=utf-8',
+        'Cache-Control': 'no-store',
+        'Content-Security-Policy': "default-src 'self'; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; object-src 'none'; base-uri 'none'; frame-ancestors " +
+          (process.env.WORKBENCH_EMBEDDED === '1' ? 'http://127.0.0.1:* http://localhost:* dsh-app://app file:' : "'none'"),
+        'X-Content-Type-Options': 'nosniff'
+      });
+      return res.end(readFileSync(join(root, 'web', file)));
+    }
+    if (req.method === 'GET' && path === '/favicon.ico') {
+      res.writeHead(204, { 'Cache-Control': 'no-store' });
+      return res.end();
+    }
+    if (path === '/api/normal') diagnostics('收到正常模式请求');
+
+    const allowQueryKey = path === '/api/events' ||
+      (req.method === 'GET' && /^\/api\/chats\/[a-f0-9-]+\/draft\/attachments\/[a-f0-9-]+$/i.test(path)) ||
+      (req.method === 'GET' && /^\/api\/chats\/[a-f0-9-]+\/attachments\/[a-f0-9-]+$/i.test(path)) ||
+      (req.method === 'GET' && /^\/api\/chats\/[a-f0-9-]+\/swarm-frame$/i.test(path)) ||
+      (req.method === 'GET' && /^\/api\/chats\/[a-f0-9-]+\/artifact-raw$/i.test(path)) ||
+      (req.method === 'GET' && path === '/api/data/export');
+    const suppliedKey = req.headers['x-workbench-key'] || (allowQueryKey ? reqUrl.searchParams.get('key') : '');
+    if (suppliedKey !== token) return json(res, 403, { error: '请从工作台窗口打开。' });
+
+    if (path === '/api/events' && req.method === 'GET') {
+      res.writeHead(200, {
+        'Content-Type': 'text/event-stream; charset=utf-8',
+        'Cache-Control': 'no-store',
+        'Connection': 'keep-alive'
+      });
+      res.write('event: ready\ndata: {}\n\n');
+      sseClients.add(res);
+      const ping = setInterval(() => {
+        if (res.destroyed || res.writableEnded) return;
+        try { if (!res.writableNeedDrain) res.write(': ping\n\n'); } catch {}
+      }, 20000);
+      req.on('close', () => {
+        clearInterval(ping);
+        sseClients.delete(res);
+      });
+      return;
+    }
+
+    if (path === '/api/skills' && req.method === 'GET') return json(res, 200, await skillNames());
+    if (path === '/api/skills/catalog' && req.method === 'GET') {
+      return json(res, 200, {
+        skills: await skillCatalog(),
+        builtins: BUILTIN_SLASH_COMMANDS
+      });
+    }
+    if (path === '/api/skills/detail' && req.method === 'GET') {
+      const name = String(reqUrl.searchParams.get('name') || '').trim();
+      if (!name) return json(res, 400, { error: '请指定技能名称。' });
+      const detail = await readSkillDetail(name);
+      if (!detail) return json(res, 404, { error: `找不到技能「${name}」。` });
+      return json(res, 200, detail);
+    }
+    if (path === '/api/mcp/catalog' && req.method === 'GET') return json(res, 200, { mcp: await mcpCatalog(install) });
+    if (path === '/api/mcp/toggle' && req.method === 'POST') {
+      const data = await body(req);
+      const result = setMcpServerEnabled(data.id, data.enabled, install);
+      invalidateMcpCatalogCache();
+      return json(res, 200, { ok: true, ...result, mcp: await mcpCatalog(install) });
+    }
+    if (path === '/api/automations' && req.method === 'GET') {
+      const listed = listAutomations();
+      return json(res, 200, { dir: listed.dir, timezone: listed.timezone, automations: listed.items });
+    }
+    if (path === '/api/automations' && req.method === 'POST') {
+      const data = await body(req);
+      const saved = upsertAutomation(data);
+      const listed = listAutomations();
+      return json(res, 200, { ok: true, automation: saved, automations: listed.items });
+    }
+    const autoToggleRoute = path.match(/^\/api\/automations\/([a-z0-9][a-z0-9_-]{0,63})\/toggle$/i);
+    if (autoToggleRoute && req.method === 'POST') {
+      const data = await body(req);
+      const updated = toggleAutomation(autoToggleRoute[1], data.enabled);
+      const listed = listAutomations();
+      return json(res, 200, { ok: true, automation: updated, automations: listed.items });
+    }
+    const autoDelRoute = path.match(/^\/api\/automations\/([a-z0-9][a-z0-9_-]{0,63})$/i);
+    if (autoDelRoute && req.method === 'DELETE') {
+      const result = deleteAutomation(autoDelRoute[1]);
+      const listed = listAutomations();
+      return json(res, 200, { ok: true, ...result, automations: listed.items });
+    }
+    if (path === '/api/policy' && req.method === 'GET') {
+      const projectPath = String(reqUrl.searchParams.get('projectPath') || '').trim();
+      const { settingsPath, policy: globalPolicy } = readGlobalSecurityPolicy();
+      const projectOverrides = readProjectSecurityPolicies();
+      const projectOverride = projectPath && projectOverrides[projectPath]
+        ? normalizePolicyPatch(projectOverrides[projectPath], globalPolicy)
+        : null;
+      return json(res, 200, {
+        settingsPath,
+        defaults: DEFAULT_SECURITY_POLICY,
+        global: globalPolicy,
+        projectPath,
+        hasProjectOverride: Boolean(projectOverride),
+        project: projectOverride,
+        effective: projectOverride || globalPolicy
+      });
+    }
+    if (path === '/api/policy' && req.method === 'POST') {
+      const data = await body(req);
+      const scope = data.scope === 'project' ? 'project' : 'global';
+      if (scope === 'global') {
+        const { settingsPath, policy } = writeGlobalSecurityPolicy(data.patch || {});
+        return json(res, 200, { ok: true, scope: 'global', settingsPath, global: policy, effective: policy });
+      }
+      const projectPath = String(data.projectPath || '').trim();
+      if (!projectPath) return json(res, 400, { error: '请指定项目路径。' });
+      const { settingsPath, policy: globalPolicy } = readGlobalSecurityPolicy();
+      const overrides = readProjectSecurityPolicies();
+      if (data.clearOverride === true) {
+        delete overrides[projectPath];
+        writeProjectSecurityPolicies(overrides);
+        return json(res, 200, {
+          ok: true,
+          scope: 'project',
+          settingsPath,
+          projectPath,
+          hasProjectOverride: false,
+          project: null,
+          global: globalPolicy,
+          effective: globalPolicy
+        });
+      }
+      const currentBase = overrides[projectPath] ? normalizePolicyPatch(overrides[projectPath], globalPolicy) : globalPolicy;
+      const next = normalizePolicyPatch(data.patch || {}, currentBase);
+      overrides[projectPath] = next;
+      writeProjectSecurityPolicies(overrides);
+      return json(res, 200, {
+        ok: true,
+        scope: 'project',
+        settingsPath,
+        projectPath,
+        hasProjectOverride: true,
+        project: next,
+        global: globalPolicy,
+        effective: next
+      });
+    }
+    if (path === '/api/normal' && req.method === 'POST') return json(res, 200, { url: await normalMode() });
+
+    if (path === '/api/clipboard' && req.method === 'POST') {
+      const data = await body(req);
+      const text = typeof data.text === 'string' ? data.text : '';
+      if (text.length > 4000000) return json(res, 400, { error: '剪贴板内容过长。' });
+      const ok = await new Promise((resolve) => {
+        const proc = spawn('/usr/bin/pbcopy', [], {
+          env: { ...process.env, LANG: process.env.LANG || 'en_US.UTF-8', LC_CTYPE: 'UTF-8' },
+          stdio: ['pipe', 'ignore', 'ignore']
+        });
+        let done = false;
+        const finish = (v) => {
+          if (done) return;
+          done = true;
+          clearTimeout(timer);
+          resolve(v);
+        };
+        const timer = setTimeout(() => {
+          try { proc.kill('SIGKILL'); } catch {}
+          finish(false);
+        }, 5000);
+        proc.once('error', () => finish(false));
+        proc.once('close', (code) => finish(code === 0));
+        proc.stdin.end(text, 'utf8');
+      });
+      return json(res, ok ? 200 : 500, ok ? { ok: true } : { error: '无法写入系统剪贴板。' });
+    }
+
+    if (path === '/api/open-cli' && req.method === 'POST') {
+      const data = await body(req).catch(() => ({}));
+      const rawCwd = String(data.cwd || '').trim() || localWorkspace;
+      const loginMode = Boolean(data.login);
+      let targetCwd = localWorkspace;
+      try {
+        if (isAbsolute(rawCwd) && statSync(rawCwd, { throwIfNoEntry: false })?.isDirectory()) {
+          targetCwd = realpathSync(rawCwd);
+        }
+      } catch {}
+      try {
+        const script = loginMode
+          ? 'on run argv\n  tell application "Terminal"\n    activate\n    do script "cd " & quoted form of (item 1 of argv) & " && " & quoted form of (item 2 of argv) & " acp --login"\n  end tell\nend run'
+          : 'on run argv\n  tell application "Terminal"\n    activate\n    do script "cd " & quoted form of (item 1 of argv) & " && exec " & quoted form of (item 2 of argv)\n  end tell\nend run';
+        await runFile('/usr/bin/osascript', [
+          '-e',
+          script,
+          targetCwd,
+          loginMode ? agyExecutable : join(install, 'agy')
+        ], { timeout: 8000 });
+        return json(res, 200, { ok: true });
+      } catch {
+        try {
+          await runFile('/usr/bin/open', ['-a', 'Terminal', join(root, 'open-cli.command')], { timeout: 8000 });
+          return json(res, 200, { ok: true });
+        } catch {
+          return json(res, 500, { error: '无法打开终端，请确认「终端」应用可用。' });
+        }
+      }
+    }
+
+    if (path === '/api/open-url' && req.method === 'POST') {
+      const data = await body(req).catch(() => ({}));
+      const rawUrl = String(data.url || '').trim();
+      let parsedUrl;
+      try { parsedUrl = new URL(rawUrl); } catch {
+        return json(res, 400, { error: '无效的链接地址。' });
+      }
+      const allowedHosts = new Set(['antigravity.google', 'one.google.com', 'myaccount.google.com']);
+      if (parsedUrl.protocol !== 'https:' || !allowedHosts.has(parsedUrl.hostname)) {
+        return json(res, 400, { error: '不支持打开此链接。' });
+      }
+      try {
+        await runFile('/usr/bin/open', [parsedUrl.href], { timeout: 8000 });
+        return json(res, 200, { ok: true });
+      } catch {
+        return json(res, 500, { error: '无法在浏览器中打开链接。' });
+      }
+    }
+
+    if (path === '/api/quota' && req.method === 'GET') {
+      const now = Date.now();
+      const shouldAutoRefresh = isQuotaAutoRefreshEnabled() && !quotaRefreshPromise &&
+        (!quotaState.fetchedAt || (now - quotaState.fetchedAt >= QUOTA_USAGE_TTL_MS));
+      if (shouldAutoRefresh) {
+        void refreshQuota({ force: true, includeCredits: false, reason: 'get_stale' });
+      }
+      return json(res, 200, getPublicQuotaState());
+    }
+
+    if (path === '/api/quota/refresh' && req.method === 'POST') {
+      const data = await body(req).catch(() => ({}));
+      const result = await refreshQuota({
+        force: Boolean(data.force),
+        includeCredits: Boolean(data.includeCredits),
+        reason: 'manual'
+      });
+      return json(res, 200, result);
+    }
+
+    if (path === '/api/workspaces') {
+      if (req.method === 'GET') {
+        return json(res, 200, {
+          workspaces: listWorkspacesWithHierarchy(),
+          localWorkspace: canonicalLocalWorkspace(),
+          projectRoot: canonicalProjectRoot()
+        });
+      }
+      if (req.method === 'POST') {
+        const data = await body(req);
+        const location = String(data.path || data.cwd || '').trim();
+        if (!isAbsolute(location) || !statSync(location, { throwIfNoEntry: false })?.isDirectory()) {
+          return json(res, 400, { error: '请选择存在的本机文件夹。' });
+        }
+        const real = realpathSync(location);
+        const title = String(data.title || basename(real) || real).trim().slice(0, 80);
+        addWorkspace.run(real, title, Date.now());
+        broadcast({ type: 'workspaces_changed' });
+        return json(res, 201, { path: real, title });
+      }
+      if (req.method === 'DELETE') {
+        const data = await body(req);
+        const target = String(data.path || '').trim();
+        if (!target || target === realpathSync(localWorkspace) || target === localWorkspace) {
+          return json(res, 400, { error: '默认工作区不能移除。' });
+        }
+        removeWorkspaceStmt.run(target);
+        broadcast({ type: 'workspaces_changed' });
+        return json(res, 200, { ok: true });
+      }
+    }
+
+    if (path === '/api/titles/status' && req.method === 'GET') {
+      return json(res, 200, titleRuntime.getStatus());
+    }
+
+    if (path === '/api/titles/localize-history' && req.method === 'POST') {
+      const data = await body(req).catch(() => ({}));
+      const limit = Math.max(1, Math.min(300, Number(data.limit) || 150));
+      return json(res, 200, titleRuntime.startHistoryLocalization({ limit }));
+    }
+
+    if (path === '/api/preferences') {
+      if (req.method === 'GET') {
+        const row = getKv.get('preferences');
+        let prefs = {};
+        try { prefs = row ? JSON.parse(row.value) : {}; } catch {}
+        return json(res, 200, { preferences: prefs });
+      }
+      if (req.method === 'POST') {
+        const data = await body(req);
+        const row = getKv.get('preferences');
+        let cur = {};
+        try { cur = row ? JSON.parse(row.value) : {}; } catch {}
+        const next = { ...cur, ...(data && typeof data === 'object' ? data : {}) };
+        setKv.run('preferences', JSON.stringify(next));
+        return json(res, 200, { preferences: next });
+      }
+    }
+
+    if (path === '/api/diagnostics' && req.method === 'GET') {
+      const logLines = incidentLogger.readRuntimeLog(160);
+      const inc = incidentLogger.listIncidents({ limit: 60 });
+      return json(res, 200, {
+        acpConnected: !!acp.initialized,
+        openedSessions: opened.size,
+        activeTurns: active.size,
+        pendingPermissions: permissions.size,
+        pendingQuestions: questions.size,
+        sseClients: sseClients.size,
+        uptimeSeconds: Math.floor(process.uptime()),
+        nodeVersion: process.version,
+        pid: process.pid,
+        speech: speech.status(),
+        incidentsSummary: inc.summary,
+        recentIncidents: inc.incidents,
+        paths: inc.paths,
+        log: logLines
+      });
+    }
+
+    if (path === '/api/incidents' && req.method === 'GET') {
+      const limit = Number(reqUrl.searchParams.get('limit')) || 60;
+      const severity = reqUrl.searchParams.get('severity') || '';
+      const layer = reqUrl.searchParams.get('layer') || '';
+      return json(res, 200, incidentLogger.listIncidents({ limit, severity, layer }));
+    }
+
+    if (path === '/api/incidents' && req.method === 'POST') {
+      const data = await body(req);
+      const incident = incidentLogger.recordIncident({
+        severity: data.severity || 'error',
+        layer: data.layer || 'ui',
+        code: data.code || (data.httpStatus !== undefined ? defaultCodeForHttpStatus(data.httpStatus) : 'AG_UI_UNCAUGHT'),
+        httpStatus: data.httpStatus ?? null,
+        upstreamCode: data.upstreamCode ?? null,
+        requestId: data.requestId || res.__reqMeta?.requestId || null,
+        title: data.title,
+        message: data.message || '前端运行发生异常。',
+        suggestion: data.suggestion,
+        rawDetail: data.rawDetail || '',
+        stack: data.stack || '',
+        context: data.context || {},
+        breadcrumbs: Array.isArray(data.breadcrumbs) ? data.breadcrumbs : []
+      });
+      return json(res, 201, { incident });
+    }
+
+    if (path === '/api/incidents/handoff' && req.method === 'GET') {
+      const targetId = reqUrl.searchParams.get('id') || '';
+      const target = targetId ? incidentLogger.getIncident(targetId) : null;
+      const markdown = incidentLogger.buildAiHandoffMarkdown(target);
+      return json(res, 200, {
+        incidentId: target?.incidentId || null,
+        latestHandoffPath: incidentLogger.paths.latestHandoffPath,
+        logsDir: incidentLogger.paths.logsDir,
+        markdown
+      });
+    }
+
+    if (path === '/api/incidents/export' && req.method === 'POST') {
+      const data = await body(req).catch(() => ({}));
+      const exported = incidentLogger.exportHandoffBundle(data.incidentId || null);
+      return json(res, 200, exported);
+    }
+
+    if (path === '/api/incidents/clear' && req.method === 'POST') {
+      incidentLogger.clearMemoryIncidents();
+      incidentLogger.logRuntime('INFO', 'server', '用户清空了界面当前会话异常列表（历史日志仍保留在磁盘）。');
+      return json(res, 200, { ok: true });
+    }
+
+    if (path === '/api/diagnostics/open-logs' && req.method === 'POST') {
+      try {
+        await runFile('/usr/bin/open', [incidentLogger.paths.logsDir]);
+        return json(res, 200, { ok: true, path: incidentLogger.paths.logsDir });
+      } catch (err) {
+        return json(res, 500, {
+          error: '无法在访达中打开日志目录。',
+          code: 'AG_SRV_FS_ERROR',
+          rawDetail: err?.message || ''
+        });
+      }
+    }
+
+    if (path === '/api/diagnostics/simulate' && req.method === 'POST') {
+      const data = await body(req).catch(() => ({}));
+      const kind = String(data.kind || '404');
+      if (kind === '500') {
+        return json(res, 500, {
+          error: '【诊断演练】模拟后端服务内部异常（HTTP 500）。',
+          code: 'AG_HTTP_500',
+          rawDetail: 'Simulated 500 Internal Server Error triggered from Diagnostics panel.'
+        });
+      }
+      if (kind === '429') {
+        return json(res, 429, {
+          error: '【诊断演练】模拟上游模型触发限流或额度耗尽（HTTP 429）。',
+          code: 'AG_HTTP_429',
+          upstreamCode: 'RESOURCE_EXHAUSTED',
+          rawDetail: 'Simulated 429 Too Many Requests triggered from Diagnostics panel.'
+        });
+      }
+      if (kind === '504') {
+        return json(res, 504, {
+          error: '【诊断演练】模拟 Antigravity CLI 响应超时（HTTP 504）。',
+          code: 'AG_ACP_TIMEOUT',
+          rawDetail: 'Simulated 504 Gateway Timeout triggered from Diagnostics panel.'
+        });
+      }
+      return json(res, 404, {
+        error: '【诊断演练】模拟请求的资源不存在（HTTP 404）。',
+        code: 'AG_HTTP_404',
+        rawDetail: 'Simulated 404 Not Found triggered from Diagnostics panel.'
+      });
+    }
+
+    if (path === '/api/speech/refine' && req.method === 'POST') {
+      const data = await body(req).catch(() => ({}));
+      if (data.warm === true) {
+        void ensureRefineSession().catch(err => diagnostics('语音纠错会话预热失败：' + (err?.message || err)));
+        return json(res, 202, { ok: true });
+      }
+      const raw = String(data.text || '').trim().slice(0, 4000);
+      if (!raw) return json(res, 400, { error: '缺少待纠错文本。' });
+      let context = '';
+      try {
+        const c = data.chatId ? readChat(get.get(String(data.chatId))) : null;
+        context = (c?.messages || []).slice(-4).map(m => (m.role === 'user' ? '用户：' : '助手：') + String(m.text || '').replace(/\s+/g, ' ').slice(0, 300)).join('\n');
+      } catch {}
+      const started = Date.now();
+      try {
+        const text = await refineSpeechText(raw, context);
+        return json(res, 200, { text, refined: text !== raw, ms: Date.now() - started });
+      } catch (err) {
+        diagnostics('语音 AI 纠错失败：' + (err?.message || err));
+        return json(res, 200, { text: raw, refined: false, error: err?.message || '纠错失败', ms: Date.now() - started });
+      }
+    }
+
+    if (path === '/api/speech/status' && req.method === 'GET') {
+      return json(res, 200, speech.status());
+    }
+
+    if (path === '/api/speech/prepare' && req.method === 'POST') {
+      const data = await body(req).catch(() => ({}));
+      if (data.cancel === true) {
+        return json(res, 200, speech.cancelPrepare());
+      }
+      void speech.prepare({ force: Boolean(data.force) }).catch(() => {});
+      return json(res, 202, speech.status());
+    }
+
+    if (path === '/api/speech/models' && req.method === 'DELETE') {
+      try {
+        return json(res, 200, await speech.clearModels());
+      } catch (err) {
+        return json(res, err?.statusCode || 500, { error: err?.message || '清理模型失败。', code: err?.code });
+      }
+    }
+
+    if (path === '/api/speech/transcribe' && req.method === 'POST') {
+      try {
+        const ct = String(req.headers['content-type'] || '').toLowerCase();
+        let wavBuf;
+        let language = reqUrl.searchParams.get('language') || 'auto';
+        if (ct.includes('application/json')) {
+          const data = await body(req);
+          wavBuf = Buffer.from(String(data.audioBase64 || ''), 'base64');
+          if (typeof data.language === 'string' && data.language) language = data.language;
+        } else {
+          const chunks = [];
+          let totalLen = 0;
+          for await (const chunk of req) {
+            totalLen += chunk.length;
+            if (totalLen > 4_250_000) {
+              return json(res, 400, { error: '语音数据超过最大限制（4 MB）。', code: 'AUDIO_TOO_LARGE' });
+            }
+            chunks.push(chunk);
+          }
+          wavBuf = Buffer.concat(chunks);
+        }
+        const result = await speech.transcribe(wavBuf, language);
+        return json(res, 200, result);
+      } catch (err) {
+        return json(res, err?.statusCode || 500, { error: err?.message || '语音识别失败。', code: err?.code });
+      }
+    }
+
+    if (path === '/api/chats/search' && req.method === 'GET') {
+      const q = (reqUrl.searchParams.get('q') || '').trim();
+      const scopeCwd = (reqUrl.searchParams.get('scope') || '').trim();
+      const includeSubfolders = reqUrl.searchParams.get('includeSubfolders') !== '0';
+      if (!q) return json(res, 200, { results: [], folders: [] });
+      const found = searchChatsEngine({ q, scopeCwd, includeSubfolders, limit: 60 });
+      return json(res, 200, found);
+    }
+
+    if (path === '/api/chats' && req.method === 'GET') {
+      await sendChatList(res, { full: reqUrl.searchParams.get('full') === '1' });
+      return;
+    }
+
+    if (path === '/api/projects/overview' && req.method === 'GET') {
+      const targetRaw = (reqUrl.searchParams.get('path') || '').trim();
+      if (!targetRaw || !isAbsolute(targetRaw) || !statSync(targetRaw, { throwIfNoEntry: false })?.isDirectory()) {
+        return json(res, 404, { error: '找不到该项目文件夹。' });
+      }
+      const target = realpathSync(targetRaw);
+      const allWs = listWorkspacesWithHierarchy();
+      const node = allWs.find(w => w.path === target) || {
+        path: target,
+        title: basename(target) || target,
+        parentPath: null,
+        rootProjectPath: target,
+        depth: 0,
+        isDefault: target === canonicalLocalWorkspace(),
+        isProject: isProjectManagedDir(target),
+        ...getProjectMeta(target)
+      };
+      const breadcrumbs = getFolderBreadcrumbs(target, allWs);
+      const localCwd = canonicalLocalWorkspace();
+
+      const directChats = [];
+      const archivedChats = [];
+      let totalChats = 0;
+      let indexedMessages = 0;
+      const chatCountByFolder = new Map();
+      const archivedCountByFolder = new Map();
+      for (const row of listChatMetaStmt.all()) {
+        const cPath = row.cwd || localCwd;
+        if (!isSameOrSubpathOf(cPath, target)) continue;
+        if (row.archived) {
+          try {
+            const item = plainFromMeta(JSON.parse(row.summaryJson));
+            const relSub = cPath === target ? '' : relative(target, cPath);
+            archivedChats.push({ ...item, subfolderRel: relSub });
+          } catch {}
+          for (const ws of allWs) {
+            if (ws.parentPath === target && isSameOrSubpathOf(cPath, ws.path)) {
+              archivedCountByFolder.set(ws.path, (archivedCountByFolder.get(ws.path) || 0) + 1);
+            }
+          }
+          continue;
+        }
+        totalChats++;
+        indexedMessages += Number(row.messageCount) || 0;
+        if (cPath === target) {
+          try {
+            directChats.push(plainFromMeta(JSON.parse(row.summaryJson)));
+          } catch {}
+        }
+        // Accumulate count for direct subfolder children
+        for (const ws of allWs) {
+          if (ws.parentPath === target && isSameOrSubpathOf(cPath, ws.path)) {
+            chatCountByFolder.set(ws.path, (chatCountByFolder.get(ws.path) || 0) + 1);
+          }
+        }
+      }
+      directChats.sort((a, b) => {
+        if (!!a.pinned !== !!b.pinned) return a.pinned ? -1 : 1;
+        return (b.updatedAt || 0) - (a.updatedAt || 0);
+      });
+      archivedChats.sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
+
+      const subfolders = allWs
+        .filter(w => w.parentPath === target)
+        .map(w => ({
+          ...w,
+          chatCount: chatCountByFolder.get(w.path) || 0,
+          archivedCount: archivedCountByFolder.get(w.path) || 0,
+          subfolderCount: allWs.filter(child => child.parentPath === w.path).length
+        }))
+        .sort((a, b) => a.title.localeCompare(b.title, 'zh-CN'));
+
+      const rulesFile = join(target, 'AGENTS.md');
+      const rules = statSync(rulesFile, { throwIfNoEntry: false })?.isFile()
+        ? readFileSync(rulesFile, 'utf8')
+        : '';
+      const inheritedRules = getAncestorRules(target);
+
+      const folderFiles = [];
+      try {
+        for (const e of readdirSync(target, { withFileTypes: true })) {
+          if (e.name.startsWith('.') || IGNORED_SUBDIRS.has(e.name) || e.name === 'AGENTS.md') continue;
+          const full = join(target, e.name);
+          const st = statSync(full, { throwIfNoEntry: false });
+          if (!st || st.isDirectory()) continue;
+          folderFiles.push({ name: e.name, path: e.name, size: st.size, mtime: Math.round(st.mtimeMs) });
+        }
+      } catch {}
+      folderFiles.sort((a, b) => b.mtime - a.mtime);
+
+      return json(res, 200, {
+        folder: node,
+        breadcrumbs,
+        subfolders,
+        chats: directChats,
+        archivedChats,
+        rules,
+        rulesFile,
+        inheritedRules,
+        files: folderFiles.slice(0, 50),
+        stats: {
+          directChats: directChats.length,
+          totalChats,
+          archivedChats: archivedChats.length,
+          subfolderCount: subfolders.length,
+          indexedMessages
+        }
+      });
+    }
+
+    if (path === '/api/projects/meta' && req.method === 'POST') {
+      const data = await body(req);
+      const targetRaw = String(data.path || '').trim();
+      if (!targetRaw || !isAbsolute(targetRaw) || !statSync(targetRaw, { throwIfNoEntry: false })?.isDirectory()) {
+        return json(res, 404, { error: '找不到该项目文件夹。' });
+      }
+      const target = realpathSync(targetRaw);
+      const patch = {};
+      if (data.color !== undefined) patch.color = String(data.color);
+      if (typeof data.memoryEnabled === 'boolean') patch.memoryEnabled = data.memoryEnabled;
+      if (typeof data.description === 'string') patch.description = data.description;
+      const meta = setProjectMeta(target, patch);
+
+      if (typeof data.rules === 'string') {
+        if (data.rules.length > 60000) throw Error('规则文本超长或无效。');
+        const rulesFile = join(target, 'AGENTS.md');
+        if (statSync(rulesFile, { throwIfNoEntry: false }) && realpathSync(rulesFile) !== rulesFile) {
+          throw Error('此规则链接到其他位置，请编辑原文件。');
+        }
+        const tmp = rulesFile + '.' + randomUUID();
+        writeFileSync(tmp, data.rules, { mode: 0o600, flag: 'wx' });
+        renameSync(tmp, rulesFile);
+      }
+
+      broadcast({ type: 'workspaces_changed' });
+      return json(res, 200, { ok: true, path: target, meta });
+    }
+
+    if (path === '/api/data/stats' && req.method === 'GET') {
+      const allMeta = listChatMetaStmt.all();
+      let activeCount = 0;
+      let archivedCount = 0;
+      let pinnedCount = 0;
+      let totalMessages = 0;
+      for (const row of allMeta) {
+        if (row.archived) archivedCount++;
+        else activeCount++;
+        if (row.pinned && !row.archived) pinnedCount++;
+        totalMessages += Number(row.messageCount) || 0;
+      }
+      const fileSize = (p) => {
+        try { return statSync(p)?.size || 0; } catch { return 0; }
+      };
+      const dbBytes = fileSize(historyPath) + fileSize(historyPath + '-wal') + fileSize(historyPath + '-shm');
+      const projects = listWorkspacesWithHierarchy().filter(w => !w.isDefault);
+      return json(res, 200, {
+        activeCount,
+        archivedCount,
+        pinnedCount,
+        totalChats: allMeta.length,
+        totalMessages,
+        projectCount: projects.length,
+        dbBytes,
+        dataDir,
+        projectRoot: canonicalProjectRoot()
+      });
+    }
+
+    if (path === '/api/data/archive-all' && req.method === 'POST') {
+      const allMeta = listChatMetaStmt.all();
+      let archivedCount = 0;
+      let skippedRunning = 0;
+      for (const row of allMeta) {
+        if (row.archived) continue;
+        const current = readChat(get.get(row.id));
+        if (!current) continue;
+        if (live(current) || opened.get(current.id)?.busy || connecting.has(current.id)) {
+          skippedRunning++;
+          continue;
+        }
+        current.archived = true;
+        save(current);
+        archivedCount++;
+      }
+      if (archivedCount) broadcast({ type: 'chats_changed' });
+      return json(res, 200, { ok: true, archivedCount, skippedRunning });
+    }
+
+    if (path === '/api/data/unarchive-all' && req.method === 'POST') {
+      const allMeta = listChatMetaStmt.all();
+      let restoredCount = 0;
+      for (const row of allMeta) {
+        if (!row.archived) continue;
+        const current = readChat(get.get(row.id));
+        if (!current) continue;
+        current.archived = false;
+        save(current);
+        restoredCount++;
+      }
+      if (restoredCount) broadcast({ type: 'chats_changed' });
+      return json(res, 200, { ok: true, restoredCount });
+    }
+
+    if (path === '/api/data/open-dir' && req.method === 'POST') {
+      const data = await body(req).catch(() => ({}));
+      const target = data.kind === 'projects' ? canonicalProjectRoot() : dataDir;
+      try {
+        await runFile('/usr/bin/open', ['-a', 'Finder', target], { timeout: 8000 });
+        return json(res, 200, { ok: true, path: target });
+      } catch {
+        return json(res, 500, { error: '无法在访达中打开该目录。' });
+      }
+    }
+
+    if (path === '/api/data/export' && req.method === 'GET') {
+      const rows = listChatMetaStmt.all();
+      const exported = [];
+      for (const row of rows) {
+        const c = readChat(get.get(row.id));
+        if (!c) continue;
+        exported.push({
+          id: c.id,
+          title: c.title || '新对话',
+          cwd: c.cwd,
+          archived: !!c.archived,
+          pinned: !!c.pinned,
+          updatedAt: c.updatedAt,
+          messages: (c.messages || []).map(m => ({
+            role: m.role,
+            text: m.text || '',
+            time: m.time || null,
+            ...(m.meta ? { meta: m.meta } : {})
+          }))
+        });
+      }
+      const dateTag = new Date().toISOString().slice(0, 10);
+      const payload = JSON.stringify({
+        exportedAt: new Date().toISOString(),
+        totalChats: exported.length,
+        chats: exported
+      }, null, 2);
+      res.writeHead(200, {
+        'Content-Type': 'application/json; charset=utf-8',
+        'Content-Disposition': `attachment; filename="antigravity-chats-${dateTag}.json"`,
+        'Cache-Control': 'no-store'
+      });
+      return res.end(payload);
+    }
+
+    if (path === '/api/projects/move' && req.method === 'POST') {
+      const data = await body(req);
+      const srcRaw = String(data.sourcePath || '').trim();
+      const dstParentRaw = String(data.targetParentPath || '').trim();
+      if (!srcRaw || !isAbsolute(srcRaw) || !statSync(srcRaw, { throwIfNoEntry: false })?.isDirectory()) {
+        return json(res, 400, { error: '源项目文件夹不存在。' });
+      }
+      const srcPath = realpathSync(srcRaw);
+      const localCwd = canonicalLocalWorkspace();
+      const pRoot = canonicalProjectRoot();
+      if (srcPath === localCwd || srcPath === pRoot) {
+        return json(res, 400, { error: '不能移动根目录或默认工作区。' });
+      }
+      const dstParent = dstParentRaw
+        ? (isAbsolute(dstParentRaw) && statSync(dstParentRaw, { throwIfNoEntry: false })?.isDirectory()
+            ? realpathSync(dstParentRaw)
+            : null)
+        : pRoot;
+      if (!dstParent) return json(res, 400, { error: '目标父文件夹不存在。' });
+      if (dstParent === srcPath || isSubpathOf(dstParent, srcPath)) {
+        return json(res, 400, { error: '不能将文件夹移动到自身或其子文件夹内。' });
+      }
+      const destPath = join(dstParent, basename(srcPath));
+      if (destPath === srcPath) {
+        return json(res, 200, { ok: true, oldPath: srcPath, newPath: destPath, movedChats: 0 });
+      }
+      if (statSync(destPath, { throwIfNoEntry: false })) {
+        return json(res, 409, { error: `目标位置已存在同名文件夹「${basename(srcPath)}」。` });
+      }
+
+      // Check no running chats inside srcPath subtree
+      const allMeta = listChatMetaStmt.all();
+      const affectedIds = [];
+      for (const row of allMeta) {
+        if (isSameOrSubpathOf(row.cwd, srcPath)) {
+          const c = readChat(get.get(row.id));
+          if (c && (live(c) || opened.get(c.id)?.busy || connecting.has(c.id))) {
+            return json(res, 409, { error: `文件夹内有正在运行的对话「${c.title || '新对话'}」，请等待结束后再移动。` });
+          }
+          affectedIds.push(row.id);
+        }
+      }
+
+      renameSync(srcPath, destPath);
+      const realDest = realpathSync(destPath);
+      const rewritePath = (p) => {
+        if (p === srcPath) return realDest;
+        if (isSubpathOf(p, srcPath)) return join(realDest, relative(srcPath, p));
+        return p;
+      };
+
+      // Update affected chats' cwd & reset remote session binding cleanly
+      for (const id of affectedIds) {
+        const c = readChat(get.get(id));
+        if (!c) continue;
+        c.cwd = rewritePath(c.cwd);
+        c.managed = isProjectManagedDir(c.cwd);
+        if (c.remote) {
+          c.previousRemote = c.remote;
+          if (!Array.isArray(c.previousRemotes)) c.previousRemotes = [];
+          if (!c.previousRemotes.includes(c.remote)) c.previousRemotes.push(c.remote);
+          delete c.remote;
+          if (c.messages?.length) c.recoveryCount = c.messages.length;
+        }
+        opened.delete(c.id);
+        save(c);
+      }
+
+      // Migrate project_meta & project_security_policy keys
+      const metaMap = readProjectMetaMap();
+      let metaChanged = false;
+      for (const keyPath of Object.keys(metaMap)) {
+        if (isSameOrSubpathOf(keyPath, srcPath)) {
+          const nextKey = rewritePath(keyPath);
+          metaMap[nextKey] = metaMap[keyPath];
+          if (nextKey !== keyPath) delete metaMap[keyPath];
+          metaChanged = true;
+        }
+      }
+      if (metaChanged) writeProjectMetaMap(metaMap);
+
+      const policyMap = readProjectSecurityPolicies();
+      let policyChanged = false;
+      for (const keyPath of Object.keys(policyMap)) {
+        if (isSameOrSubpathOf(keyPath, srcPath)) {
+          const nextKey = rewritePath(keyPath);
+          policyMap[nextKey] = policyMap[keyPath];
+          if (nextKey !== keyPath) delete policyMap[keyPath];
+          policyChanged = true;
+        }
+      }
+      if (policyChanged) writeProjectSecurityPolicies(policyMap);
+
+      // Migrate workspaces table entries
+      const wsRows = db.prepare('SELECT path, title, addedAt FROM workspaces').all();
+      for (const w of wsRows) {
+        if (isSameOrSubpathOf(w.path, srcPath)) {
+          const nextPath = rewritePath(w.path);
+          removeWorkspaceStmt.run(w.path);
+          addWorkspace.run(nextPath, w.title || basename(nextPath), w.addedAt || Date.now());
+        }
+      }
+      addWorkspace.run(realDest, basename(realDest) || realDest, Date.now());
+      broadcast({ type: 'chats_changed' });
+      return json(res, 200, { ok: true, oldPath: srcPath, newPath: realDest, movedChats: affectedIds.length });
+    }
+
+    if (path === '/api/projects' && req.method === 'POST') {
+      const data = await body(req), name = String(data.name || '').trim();
+      if (!name || name.startsWith('.') || /[\/\\\x00-\x1f]/.test(name) || name.length > 80) throw Error('请输入有效的项目名称。');
+      if (IGNORED_SUBDIRS.has(name)) throw Error('该名称为系统保留目录名，请换一个名称。');
+
+      let baseDir;
+      let parentPath = null;
+      if (data.parentPath) {
+        const rawParent = String(data.parentPath).trim();
+        if (!isAbsolute(rawParent) || !statSync(rawParent, { throwIfNoEntry: false })?.isDirectory()) {
+          throw Error('父级项目文件夹不存在。');
+        }
+        baseDir = realpathSync(rawParent);
+        if (baseDir === canonicalLocalWorkspace()) {
+          throw Error('不能在默认工作区内创建子项目，请直接新建顶层项目。');
+        }
+        parentPath = baseDir;
+      } else {
+        baseDir = canonicalProjectRoot();
+      }
+
+      const cwd = join(baseDir, name);
+      if (statSync(cwd, { throwIfNoEntry: false })) throw Error('该文件夹已经存在。');
+      mkdirSync(cwd, { mode: 0o700 });
+      const defaultRuleText = parentPath
+        ? `本目录是「${basename(parentPath)}」的子文件夹，自动继承上级项目规则。可在此补充本子目录专属要求。`
+        : '在此填写本项目的工作要求。';
+      const rulesContent = '# ' + name + (parentPath ? ' 子文件夹规则' : ' 项目规则') + '\n\n' + String(data.rules || defaultRuleText) + '\n';
+      writeFileSync(join(cwd, 'AGENTS.md'), rulesContent, { mode: 0o600, flag: 'wx' });
+      mkdirSync(join(cwd, '对话记录'), { mode: 0o700 });
+
+      const color = PROJECT_COLORS.has(data.color)
+        ? data.color
+        : (parentPath ? getProjectMeta(parentPath).color : 'blue');
+      setProjectMeta(cwd, { color, memoryEnabled: true });
+      addWorkspace.run(cwd, name, Date.now());
+
+      const shouldCreateChat = data.createChat !== false;
+      let createdChat = null;
+      if (shouldCreateChat) {
+        const defaultSelection = readDefaultSelection();
+        const chat = {
+          id: randomUUID(),
+          title: '新对话',
+          cwd,
+          managed: true,
+          ...(defaultSelection ? { selection: defaultSelection } : {}),
+          updatedAt: Date.now(),
+          messages: []
+        };
+        archiveChat(chat);
+        insertChat(chat);
+        createdChat = plain(chat);
+      }
+      broadcast({ type: 'workspaces_changed' });
+      broadcast({ type: 'chats_changed' });
+      return json(res, 201, {
+        ...(createdChat || {}),
+        workspace: { path: cwd, title: name, parentPath, color, isProject: true, memoryEnabled: true },
+        chat: createdChat
+      });
+    }
+
+    if (path === '/api/chats/batch-flags' && req.method === 'POST') {
+      const data = await body(req);
+      const ids = Array.isArray(data.chatIds) ? data.chatIds.map(x => String(x || '').trim()).filter(Boolean) : [];
+      if (!ids.length) return json(res, 400, { error: '请提供要操作的会话 ID 列表。' });
+      const hasArchive = typeof data.archived === 'boolean';
+      const hasPin = typeof data.pinned === 'boolean';
+      if (!hasArchive && !hasPin) return json(res, 400, { error: '请指定 archived 或 pinned 状态。' });
+      const updated = [];
+      const missing = [];
+      for (const id of ids) {
+        const current = readChat(get.get(id));
+        if (!current) { missing.push(id); continue; }
+        if (hasArchive) current.archived = data.archived;
+        if (hasPin) current.pinned = data.pinned;
+        const activeTurn = current.remote ? active.get(current.remote) : null;
+        if (activeTurn?.chat && activeTurn.chat.id === current.id) {
+          if (hasArchive) activeTurn.chat.archived = data.archived;
+          if (hasPin) activeTurn.chat.pinned = data.pinned;
+        }
+        save(current);
+        const summary = plain(current, { includeMessages: false });
+        broadcast({ type: 'chat_updated', chatId: current.id, chat: summary });
+        updated.push(summary);
+      }
+      if (updated.length) broadcast({ type: 'chats_changed' });
+      return json(res, 200, { updated, missing });
+    }
+
+    if (path === '/api/chats' && req.method === 'POST') {
+      const data = await body(req);
+      const location = String(data.cwd || '').trim() || localWorkspace;
+      if (!isAbsolute(location) || !statSync(location, { throwIfNoEntry: false })?.isDirectory()) {
+        return json(res, 400, { error: '请选择存在的本机文件夹。' });
+      }
+      const realCwd = realpathSync(location);
+      const defaultSelection = readDefaultSelection();
+      const customTitle = String(data.title || '').trim().slice(0, 80);
+      const chat = {
+        id: randomUUID(),
+        title: customTitle || '新对话',
+        ...(customTitle ? { customTitle: true } : {}),
+        messages: [],
+        cwd: realCwd,
+        ...(defaultSelection ? { selection: defaultSelection } : {}),
+        updatedAt: Date.now()
+      };
+      const sibling = db.prepare("SELECT 1 FROM chat_meta WHERE cwd=? AND json_extract(summaryJson,'$.managed')=1 LIMIT 1").get(chat.cwd);
+      if (sibling || isProjectManagedDir(realCwd)) {
+        chat.managed = true;
+        archiveChat(chat);
+      }
+      insertChat(chat);
+      addWorkspace.run(realCwd, realCwd === canonicalLocalWorkspace() ? '默认工作区' : (basename(realCwd) || realCwd), Date.now());
+      broadcast({ type: 'chats_changed' });
+      return json(res, 201, plain(chat));
+    }
+
+    const deleteRoute = path.match(/^\/api\/chats\/([a-f0-9-]+)$/);
+    if (deleteRoute && req.method === 'DELETE') {
+      const chat = readChat(get.get(deleteRoute[1]));
+      if (!chat) return json(res, 404, { error: '找不到该会话。' });
+      if (live(chat) || opened.get(chat.id)?.busy || connecting.has(chat.id)) {
+        return json(res, 409, { error: '请先停止当前回复再删除会话。' });
+      }
+      const openedEntry = opened.get(chat.id);
+      opened.delete(chat.id);
+      chatQueues.delete(chat.id);
+      deleteChatRecord(chat.id);
+      const cleanup = await purgeChatLocalFiles(chat, openedEntry?.sessionId);
+      broadcast({ type: 'chats_changed' });
+      return json(res, 200, { ok: true, cleanup });
+    }
+
+    const sentAttOpenRoute = path.match(/^\/api\/chats\/([a-f0-9-]+)\/attachments\/([a-f0-9-]+)\/open$/i);
+    if (sentAttOpenRoute && req.method === 'POST') {
+      const chat = readChat(get.get(sentAttOpenRoute[1]));
+      if (!chat) return json(res, 404, { error: '找不到该会话。', code: 'AG_HTTP_404' });
+      const attId = sentAttOpenRoute[2];
+      const meta = findSentAttachmentMeta(chat, attId);
+      if (!meta) return json(res, 404, { error: '找不到该附件记录。', code: 'AG_HTTP_404' });
+      const fileInfo = await resolveSentAttachmentFilePath(chat.id, attId);
+      if (!fileInfo) return json(res, 404, { error: '附件文件已缺失。', code: 'AG_HTTP_404' });
+      const data = await body(req).catch(() => ({}));
+      const target = String(data.target || 'default');
+      try {
+        if (target === 'finder') {
+          await runFile('/usr/bin/open', ['-R', fileInfo.path], { timeout: 8000 });
+        } else {
+          await runFile('/usr/bin/open', [fileInfo.path], { timeout: 8000 });
+        }
+        return json(res, 200, { ok: true });
+      } catch {
+        return json(res, 500, { error: '无法打开该附件，请检查系统默认打开方式。' });
+      }
+    }
+
+    const sentAttItemRoute = path.match(/^\/api\/chats\/([a-f0-9-]+)\/attachments\/([a-f0-9-]+)$/i);
+    if (sentAttItemRoute && req.method === 'GET') {
+      const chat = readChat(get.get(sentAttItemRoute[1]));
+      if (!chat) return json(res, 404, { error: '找不到该会话。', code: 'AG_HTTP_404' });
+      const attId = sentAttItemRoute[2];
+      const meta = findSentAttachmentMeta(chat, attId);
+      if (!meta) return json(res, 404, { error: '找不到该附件记录。', code: 'AG_HTTP_404' });
+      const fileInfo = await resolveSentAttachmentFilePath(chat.id, attId);
+      if (!fileInfo) return json(res, 404, { error: '附件文件已缺失。', code: 'AG_HTTP_404' });
+      const headers = {
+        'Content-Type': meta.mime || 'application/octet-stream',
+        'Content-Length': String(fileInfo.size),
+        'Cache-Control': 'private, max-age=31536000, immutable',
+        'X-Content-Type-Options': 'nosniff'
+      };
+      if (reqUrl.searchParams.get('download') === '1') {
+        headers['Content-Disposition'] = `attachment; filename*=UTF-8''${encodeURIComponent(meta.name || 'attachment')}`;
+      }
+      res.writeHead(200, headers);
+      createReadStream(fileInfo.path).pipe(res);
+      return;
+    }
+
+    const draftAttItemRoute = path.match(/^\/api\/chats\/([a-f0-9-]+)\/draft\/attachments\/([a-f0-9-]+)$/i);
+    if (draftAttItemRoute) {
+      const chat = readChat(get.get(draftAttItemRoute[1]));
+      if (!chat) return json(res, 404, { error: '找不到该会话。', code: 'AG_HTTP_404' });
+      const attId = draftAttItemRoute[2];
+      if (req.method === 'GET') {
+        const draft = await readDraftRecord(chat.id);
+        const meta = draft.attachments.find(item => item.id === attId);
+        if (!meta) return json(res, 404, { error: '找不到该草稿附件。', code: 'AG_HTTP_404' });
+        const filePath = draftAttachmentPath(chat.id, attId);
+        const info = await stat(filePath).catch(() => null);
+        if (!info?.isFile()) return json(res, 404, { error: '草稿附件文件已缺失。', code: 'AG_HTTP_404' });
+        res.writeHead(200, {
+          'Content-Type': meta.mime || 'application/octet-stream',
+          'Content-Length': String(info.size),
+          'Cache-Control': 'private, max-age=3600',
+          'X-Content-Type-Options': 'nosniff'
+        });
+        createReadStream(filePath).pipe(res);
+        return;
+      }
+      if (req.method === 'DELETE') {
+        return json(res, 200, await removeDraftAttachment(chat.id, attId));
+      }
+    }
+
+    const draftAttListRoute = path.match(/^\/api\/chats\/([a-f0-9-]+)\/draft\/attachments$/i);
+    if (draftAttListRoute && req.method === 'POST') {
+      const chat = readChat(get.get(draftAttListRoute[1]));
+      if (!chat) return json(res, 404, { error: '找不到该会话。', code: 'AG_HTTP_404' });
+      if (req.headers['content-type'] !== 'application/octet-stream') {
+        return json(res, 415, { error: '草稿附件上传格式无效。' });
+      }
+      return json(res, 201, await addDraftAttachment(req, chat, reqUrl.searchParams));
+    }
+
+    const draftRoute = path.match(/^\/api\/chats\/([a-f0-9-]+)\/draft$/i);
+    if (draftRoute) {
+      const chat = readChat(get.get(draftRoute[1]));
+      if (!chat) return json(res, 404, { error: '找不到该会话。', code: 'AG_HTTP_404' });
+      if (req.method === 'GET') {
+        return json(res, 200, await readDraftRecord(chat.id));
+      }
+      if (req.method === 'PUT' || req.method === 'POST') {
+        const data = await body(req);
+        return json(res, 200, await saveDraftText(chat.id, data.text, { clientSentAt: Number(data.clientSentAt) || 0 }));
+      }
+      if (req.method === 'DELETE') {
+        await clearChatDraft(chat.id);
+        return json(res, 200, { ok: true, hasDraft: false });
+      }
+    }
+
+    const route = path.match(/^\/api\/chats\/([a-f0-9-]+)\/(options|send|cancel|permission|question|permission-mode|files|dirs|snapshot|messages|dispatch|rules|title|branch|flags|move|reconnect|commands|tree|file|changes|open-in|copy-file|exec|upload|queue|swarm|swarm-member|swarm-frame|overview|artifact|artifact-raw|subagent)$/);
+    if (!route) return json(res, 404, { error: `请求的接口不存在：${path}`, code: 'AG_HTTP_404' });
+    const chat = readChat(get.get(route[1]));
+    if (!chat) return json(res, 404, { error: '找不到该会话。', code: 'AG_HTTP_404' });
+    const [, , action] = route;
+
+    if (action === 'upload' && req.method === 'POST') {
+      if (req.headers['content-type'] !== 'application/octet-stream') {
+        return json(res, 415, {error:'附件上传格式无效。'});
+      }
+      return json(res, 201, await stageAttachment(req, chat, reqUrl.searchParams));
+    }
+
+    if (action === 'branch' && req.method === 'POST') {
+      const data = await body(req).catch(() => ({}));
+      const msgs = Array.isArray(chat.messages) ? chat.messages : [];
+      const slice = Number.isInteger(data.upToIndex) && data.upToIndex >= 0 && data.upToIndex < msgs.length
+        ? msgs.slice(0, data.upToIndex + 1)
+        : msgs;
+      const branch = {
+        id: randomUUID(),
+        title: chat.title + ' · 分支',
+        customTitle: true,
+        cwd: chat.cwd,
+        managed: chat.managed,
+        selection: chat.selection,
+        permissionMode: permissionMode(chat),
+        messages: slice,
+        notes: chat.notes,
+        parent: chat.id,
+        branchLength: slice.length,
+        updatedAt: Date.now()
+      };
+      archiveChat(branch);
+      insertChat(branch);
+      await copySentAttachmentsForBranch(chat.id, branch.id, slice);
+      broadcast({ type: 'chats_changed' });
+      return json(res, 201, plain(branch));
+    }
+
+    if (action === 'snapshot' && req.method === 'GET') {
+      const activeTurn = active.get(chat.remote);
+      return json(res, 200, {
+        chat: plain(chat),
+        working: live(chat),
+        approval: activeTurn?.approval,
+        question: activeTurn?.question,
+        activity: activeTurn?.activity
+      });
+    }
+
+    if (action === 'messages' && req.method === 'GET') {
+      const allMsgs = Array.isArray(chat.messages) ? chat.messages : [];
+      const total = allMsgs.length;
+      const limit = Math.max(1, Math.min(100, Number(reqUrl.searchParams.get('limit')) || 20));
+      const tail = reqUrl.searchParams.get('tail') !== '0';
+      const offsetParam = reqUrl.searchParams.get('offset');
+      const includeToolCalls = reqUrl.searchParams.get('includeToolCalls') === '1';
+      let startIdx;
+      if (offsetParam !== null && offsetParam !== '') {
+        startIdx = Math.max(0, Math.min(total, Number(offsetParam) || 0));
+      } else if (tail) {
+        startIdx = Math.max(0, total - limit);
+      } else {
+        startIdx = 0;
+      }
+      const slice = allMsgs.slice(startIdx, startIdx + limit).map((m, i) => {
+        const entry = {
+          index: startIdx + i,
+          role: m.role || 'unknown',
+          text: String(m.text || ''),
+          time: m.time || null
+        };
+        if (m.meta?.fromChatId) {
+          entry.fromChatId = m.meta.fromChatId;
+          entry.fromChatTitle = m.meta.fromChatTitle || '';
+        }
+        if (includeToolCalls && Array.isArray(m.blocks)) {
+          entry.toolCalls = m.blocks
+            .filter(b => b && b.type === 'tool')
+            .map(b => ({ title: b.title || '', status: b.status || '' }));
+        }
+        return entry;
+      });
+      return json(res, 200, {
+        chat: {
+          ...plain(chat, { includeMessages: false }),
+          working: live(chat),
+          queueCount: (chatQueues.get(chat.id) || []).length
+        },
+        totalMessages: total,
+        offset: startIdx,
+        limit,
+        hasMoreBefore: startIdx > 0,
+        hasMoreAfter: startIdx + slice.length < total,
+        messages: slice
+      });
+    }
+
+    if (action === 'dispatch' && req.method === 'POST') {
+      const data = await body(req);
+      const text = String(data.text || '').trim();
+      if (!text) return json(res, 400, { error: '请提供要发送的消息内容。' });
+      const fromChatId = String(data.fromChatId || '').trim();
+      if (fromChatId && fromChatId === chat.id) {
+        return json(res, 400, { error: '不能给当前对话自己发送跨对话消息。' });
+      }
+      const fromChat = fromChatId ? readChat(get.get(fromChatId)) : null;
+      const meta = fromChatId
+        ? { fromChatId, fromChatTitle: String(data.fromChatTitle || fromChat?.title || '其他对话') }
+        : null;
+      const unarchiveIfNeeded = data.unarchiveIfNeeded !== false;
+      const current = readChat(get.get(chat.id));
+      let unarchived = false;
+      if (current.archived && unarchiveIfNeeded) {
+        current.archived = false;
+        const activeTurn = current.remote ? active.get(current.remote) : null;
+        if (activeTurn?.chat && activeTurn.chat.id === current.id) activeTurn.chat.archived = false;
+        save(current);
+        broadcast({ type: 'chat_updated', chatId: current.id, chat: plain(current, { includeMessages: false }) });
+        unarchived = true;
+      }
+      const item = {
+        id: randomUUID(),
+        text,
+        attachments: [],
+        attachmentsMeta: [],
+        meta,
+        createdAt: Date.now()
+      };
+      const isBusy = live(current) || !!opened.get(current.id)?.busy || connecting.has(current.id);
+      const forceQueue = data.mode === 'queue';
+      if (isBusy || forceQueue) {
+        const q = chatQueues.get(current.id) || [];
+        q.push(item);
+        chatQueues.set(current.id, q);
+        broadcastQueue(current.id);
+        return json(res, 202, {
+          ok: true,
+          status: 'queued',
+          chatId: current.id,
+          title: current.title,
+          unarchived,
+          queueLength: q.length
+        });
+      }
+      const waitForReply = data.waitForReply === true;
+      const timeoutMs = Number(data.timeoutMs) || 120000;
+      const waitPromise = waitForReply ? waitForChatTurnDone(current.id, timeoutMs) : null;
+      setImmediate(() => void runQueuedItem(current.id, item));
+      if (!waitPromise) {
+        return json(res, 202, {
+          ok: true,
+          status: 'started',
+          chatId: current.id,
+          title: current.title,
+          unarchived
+        });
+      }
+      const done = await waitPromise;
+      const finalChat = done.chat || readChat(get.get(current.id));
+      const lastAssistant = [...(finalChat?.messages || [])].reverse().find(m => m.role === 'assistant');
+      return json(res, 200, {
+        ok: true,
+        status: done.timedOut ? 'running' : 'completed',
+        timedOut: done.timedOut,
+        chatId: current.id,
+        title: finalChat?.title || current.title,
+        unarchived,
+        lastError: finalChat?.lastError || null,
+        replyText: lastAssistant?.text || ''
+      });
+    }
+
+    if (action === 'commands' && req.method === 'GET') {
+      const entry = opened.get(chat.id);
+      const cached = chat.remote ? sessionCache.get(chat.remote) : null;
+      const builtin = mergeBuiltinCommands(entry?.commands?.length ? entry.commands : cached?.commands);
+      const catalog = (await skillCatalog()).map(s => ({
+        name: s.name,
+        description: s.description || '',
+        group: 'skill'
+      }));
+      return json(res, 200, { commands: [...builtin, ...catalog] });
+    }
+
+    if (action === 'swarm' && req.method === 'GET') {
+      const etag = reqUrl.searchParams.get('etag') || '';
+      const includeRaw = reqUrl.searchParams.get('includeRaw') || '';
+      const snap = swarmRuntime.getSnapshotForChat(chat, { etag, includeRaw });
+      if (snap?.etag) lastSwarmEtagByChat.set(chat.id, snap.etag);
+      return json(res, 200, snap);
+    }
+
+    if (action === 'swarm-member' && req.method === 'GET') {
+      const memberName = String(reqUrl.searchParams.get('name') || '').trim();
+      if (!memberName) return json(res, 400, { error: '请指定蜂群成员名称。' });
+      const limit = Number(reqUrl.searchParams.get('limit')) || 80;
+      const detail = swarmRuntime.getMemberTranscriptForChat(chat, memberName, { limit });
+      if (!detail) return json(res, 404, { error: '未找到该蜂群成员或会话记录。' });
+      return json(res, 200, detail);
+    }
+
+    if (action === 'swarm-frame' && req.method === 'GET') {
+      const targetPath = reqUrl.searchParams.get('path') || '';
+      const resolved = swarmRuntime.resolveFrameFile(chat, targetPath);
+      if (!resolved) return json(res, 404, { error: '找不到该截图或路径未授权。' });
+      res.writeHead(200, {
+        'Content-Type': resolved.mime,
+        'Content-Length': String(resolved.size),
+        'Cache-Control': 'private, max-age=3600',
+        'X-Content-Type-Options': 'nosniff'
+      });
+      createReadStream(resolved.path).pipe(res);
+      return;
+    }
+
+    if (action === 'dirs' && req.method === 'GET') {
+      return json(res, 200, { dirs: await directories(chat.cwd) });
+    }
+
+    if (action === 'overview' && req.method === 'GET') {
+      return json(res, 200, artifactsRuntime.getOverviewForChat(chat));
+    }
+
+    if (action === 'artifact' && req.method === 'GET') {
+      const targetPath = reqUrl.searchParams.get('path') || '';
+      const data = artifactsRuntime.readArtifactForChat(chat, targetPath);
+      if (!data) return json(res, 404, { error: '找不到该产物文件或路径未授权。' });
+      return json(res, 200, data);
+    }
+
+    if (action === 'artifact-raw' && req.method === 'GET') {
+      const targetPath = reqUrl.searchParams.get('path') || '';
+      const resolved = artifactsRuntime.resolveArtifactTarget(chat, targetPath);
+      if (!resolved) return json(res, 404, { error: '找不到该产物文件或路径未授权。' });
+      const st = statSync(resolved.absPath, { throwIfNoEntry: false });
+      if (!st?.isFile()) return json(res, 404, { error: '产物文件不存在。' });
+      const lower = resolved.absPath.toLowerCase();
+      if (lower.endsWith('.html') || lower.endsWith('.htm')) {
+        const theme = reqUrl.searchParams.get('theme') === 'light' ? 'light' : 'dark';
+        const isDark = theme === 'dark';
+        const themeShim = `<style data-ag-theme="${theme}">:root{color-scheme:${theme};--background:${isDark ? '#151517' : '#ffffff'};--foreground:${isDark ? '#ececef' : '#18181b'};--card:${isDark ? '#1c1c20' : '#f8f9fb'};--card-border:${isDark ? '#2c2c33' : '#e4e4e7'};--border:${isDark ? '#2c2c33' : '#e4e4e7'};--muted:${isDark ? '#232329' : '#f4f4f5'};--muted-foreground:${isDark ? '#9898a6' : '#71717a'};--primary:#5b8cff;--primary-foreground:#ffffff;--accent:${isDark ? '#262938' : '#eef2ff'};--link:#6da2ff;--success:#22c55e;--warning:#f59e0b;--error:#ef4444;--chart-1:#5b8cff;--chart-2:#22c55e;--chart-3:#f59e0b;--chart-4:#ec4899;--chart-5:#a855f7;--chart-6:#06b6d4;}html,body{background:var(--background);color:var(--foreground);font-family:-apple-system,BlinkMacSystemFont,"SF Pro Text","PingFang SC",sans-serif;margin:0;padding:12px;box-sizing:border-box;}</style>`;
+        let html = readFileSync(resolved.absPath, 'utf8');
+        if (/<head[^>]*>/i.test(html)) html = html.replace(/<head[^>]*>/i, m => m + themeShim);
+        else html = themeShim + html;
+        const buf = Buffer.from(html, 'utf8');
+        res.writeHead(200, {
+          'Content-Type': 'text/html; charset=utf-8',
+          'Content-Length': String(buf.length),
+          'Cache-Control': 'no-store',
+          'Content-Security-Policy': "default-src 'self' 'unsafe-inline' 'unsafe-eval' data: blob: https://www.gstatic.com https://cdn.jsdelivr.net; img-src 'self' data: blob: https:; frame-ancestors 'self'",
+          'X-Content-Type-Options': 'nosniff'
+        });
+        return res.end(buf);
+      }
+      const extMatch = lower.match(/(\.[a-z0-9]+)$/);
+      const mimeMap = {
+        '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg',
+        '.webp': 'image/webp', '.gif': 'image/gif', '.svg': 'image/svg+xml',
+        '.pdf': 'application/pdf', '.md': 'text/markdown; charset=utf-8',
+        '.json': 'application/json; charset=utf-8', '.txt': 'text/plain; charset=utf-8'
+      };
+      res.writeHead(200, {
+        'Content-Type': (extMatch && mimeMap[extMatch[1]]) || 'application/octet-stream',
+        'Content-Length': String(st.size),
+        'Cache-Control': 'private, max-age=300',
+        'X-Content-Type-Options': 'nosniff'
+      });
+      createReadStream(resolved.absPath).pipe(res);
+      return;
+    }
+
+    if (action === 'subagent' && req.method === 'GET') {
+      const childId = String(reqUrl.searchParams.get('id') || '').trim();
+      if (!childId) return json(res, 400, { error: '请指定子代理 ID。' });
+      const limit = Number(reqUrl.searchParams.get('limit')) || 80;
+      const detail = artifactsRuntime.readSubagentTranscript(chat, childId, { limit });
+      if (!detail) return json(res, 404, { error: '找不到该子代理记录。' });
+      return json(res, 200, detail);
+    }
+
+    if (action === 'tree' && req.method === 'GET') {
+      const dir = reqUrl.searchParams.get('dir') || '';
+      const hidden = reqUrl.searchParams.get('hidden') === '1';
+      return json(res, 200, await listTree(chat.cwd, dir, hidden));
+    }
+
+    if (action === 'file' && req.method === 'GET') {
+      const relPath = reqUrl.searchParams.get('path') || '';
+      return json(res, 200, await readWorkspaceFile(chat.cwd, relPath));
+    }
+
+    if (action === 'changes' && req.method === 'GET') {
+      return json(res, 200, await workspaceChanges(chat.cwd, chat.touchedPaths || []));
+    }
+
+    if (action === 'open-in' && req.method === 'POST') {
+      const data = await body(req);
+      const relPath = String(data.path || '').trim();
+      const { target: full } = await resolvePreviewOrOpenPath(chat.cwd, relPath, true);
+      const st = statSync(full, { throwIfNoEntry: false });
+      if (!st) return json(res, 404, { error: '文件或目录不存在。' });
+      const appTarget = String(data.target || 'finder');
+      try {
+        if (appTarget === 'finder') {
+          const isMacBundle = st.isDirectory() && /\.(app|appex|bundle|framework|xcodeproj|xcworkspace|pkg|mpkg|rtfd|pages|numbers|key|playground|photoslibrary|fcpbundle|logicx|band|sketch|graffle|plugin|kext|prefpane|saver|wdgt|xpc)$/i.test(full);
+          const args = (st.isDirectory() && !isMacBundle) ? ['-a', 'Finder', full] : ['-R', full];
+          await runFile('/usr/bin/open', args, { timeout: 8000 });
+        } else if (appTarget === 'terminal') {
+          const dir = st.isDirectory() ? full : dirname(full);
+          await runFile('/usr/bin/open', ['-a', 'Terminal', dir], { timeout: 8000 });
+        } else if (appTarget === 'vscode') {
+          await runFile('/usr/bin/open', ['-a', 'Visual Studio Code', full], { timeout: 8000 });
+        } else if (appTarget === 'cursor') {
+          await runFile('/usr/bin/open', ['-a', 'Cursor', full], { timeout: 8000 });
+        } else if (appTarget === 'antigravity') {
+          await runFile('/usr/bin/open', ['-a', 'Antigravity', full], { timeout: 8000 });
+        } else if (appTarget === 'default') {
+          await runFile('/usr/bin/open', [full], { timeout: 8000 });
+        } else {
+          return json(res, 400, { error: '不支持的打开方式。' });
+        }
+        return json(res, 200, { ok: true });
+      } catch {
+        return json(res, 500, { error: '无法打开目标应用，请确认本机已安装该程序。' });
+      }
+    }
+
+    if (action === 'copy-file' && req.method === 'POST') {
+      const data = await body(req);
+      const relPath = String(data.path || '').trim();
+      let full;
+      try {
+        ({ target: full } = await resolvePreviewOrOpenPath(chat.cwd, relPath, true));
+      } catch (err) {
+        if (err?.code === 'ENOENT') return json(res, 404, { error: '文件或目录不存在。' });
+        throw err;
+      }
+      const st = statSync(full, { throwIfNoEntry: false });
+      if (!st) return json(res, 404, { error: '文件或目录不存在。' });
+      try {
+        await runFile('/usr/bin/osascript', [
+          '-l', 'JavaScript',
+          '-e',
+          'function run(argv) { ObjC.import("AppKit"); var pb = $.NSPasteboard.generalPasteboard; pb.clearContents; var url = $.NSURL.fileURLWithPath(argv[0]); if (!pb.writeObjects($.NSArray.arrayWithObject(url))) throw new Error("writeObjects failed"); return "ok"; }',
+          full
+        ], { timeout: 8000 });
+        return json(res, 200, { ok: true, path: full, isDir: st.isDirectory() });
+      } catch {
+        return json(res, 500, { error: '无法复制文件到系统剪贴板。' });
+      }
+    }
+
+    if (action === 'exec' && req.method === 'POST') {
+      const data = await body(req);
+      const command = String(data.command || '').trim();
+      if (!command || command.length > 8000) return json(res, 400, { error: '请输入有效命令（不超过 8000 字符）。' });
+      const startedAt = Date.now();
+      const result = await new Promise((resolve) => {
+        const proc = spawn('/bin/zsh', ['-lc', command], {
+          cwd: chat.cwd,
+          env: { ...process.env, PATH: USER_PATH }
+        });
+        let stdout = '', stderr = '', truncated = false;
+        const limit = 200 * 1024;
+        const append = (chunk, isErr) => {
+          const str = chunk.toString('utf8');
+          if (stdout.length + stderr.length + str.length > limit) {
+            truncated = true;
+            const room = Math.max(0, limit - stdout.length - stderr.length);
+            if (room > 0) {
+              if (isErr) stderr += str.slice(0, room);
+              else stdout += str.slice(0, room);
+            }
+            return;
+          }
+          if (isErr) stderr += str;
+          else stdout += str;
+        };
+        proc.stdout.on('data', d => append(d, false));
+        proc.stderr.on('data', d => append(d, true));
+        const timer = setTimeout(() => {
+          proc.kill('SIGTERM');
+          setTimeout(() => proc.kill('SIGKILL'), 1500).unref();
+        }, 30000);
+        proc.once('error', err => {
+          clearTimeout(timer);
+          resolve({ code: 1, signal: null, stdout, stderr: stderr + err.message, truncated, durationMs: Date.now() - startedAt });
+        });
+        proc.once('close', (code, signal) => {
+          clearTimeout(timer);
+          resolve({ code: code ?? (signal ? 130 : 0), signal, stdout, stderr, truncated, durationMs: Date.now() - startedAt });
+        });
+      });
+      return json(res, 200, result);
+    }
+
+    if (live(chat) && !active.has(chat.remote) && !['files', 'dirs', 'tree', 'file', 'changes', 'commands', 'open-in', 'swarm', 'swarm-member', 'swarm-frame', 'overview', 'artifact', 'artifact-raw', 'subagent', 'messages', 'flags', 'title', 'dispatch'].includes(action)) {
+      return json(res, 409, { error: '该会话正在另一个窗口运行。' });
+    }
+
+    if (action === 'reconnect' && req.method === 'POST') {
+      if (live(chat) || opened.get(chat.id)?.busy || connecting.has(chat.id)) {
+        return json(res, 409, { error: '请先停止当前回复。' });
+      }
+      if (chat.remote) {
+        chat.previousRemote = chat.remote;
+        if (!Array.isArray(chat.previousRemotes)) chat.previousRemotes = [];
+        if (!chat.previousRemotes.includes(chat.remote)) chat.previousRemotes.push(chat.remote);
+      }
+      delete chat.remote;
+      delete chat.pending;
+      delete chat.lastError;
+      delete chat.usage;
+      chat.recoveryCount = chat.messages.length;
+      save(chat);
+      opened.delete(chat.id);
+      chatQueues.delete(chat.id);
+      return json(res, 200, plain(chat));
+    }
+
+    if (action === 'permission-mode' && req.method === 'POST') {
+      const data = await body(req);
+      if (!permissionModes.has(data.mode)) return json(res, 400, { error: '请选择有效的权限档位。' });
+      const current = readChat(get.get(chat.id));
+      if (live(current) || opened.get(current.id)?.busy || connecting.has(current.id)) {
+        return json(res, 409, { error: '请在当前回复结束后再切换权限。' });
+      }
+      const nativeMode = opened.get(current.id)?.options.find(option => option.id === 'mode');
+      if (nativeMode && !nativeMode.options.some(option => option.value === permissionModes.get(data.mode))) {
+        return json(res, 409, { error: '当前 CLI 版本不支持这个权限档位。' });
+      }
+      current.permissionMode = data.mode;
+      save(current);
+      return json(res, 200, { permissionMode: permissionMode(current) });
+    }
+
+    if (action === 'flags' && req.method === 'POST') {
+      const data = await body(req);
+      const current = readChat(get.get(chat.id));
+      const hasArchive = typeof data.archived === 'boolean';
+      const hasPin = typeof data.pinned === 'boolean';
+      if (!hasArchive && !hasPin) return json(res, 400, { error: '请选择要更新的会话状态。' });
+      let cwdFallback = false;
+      if (hasArchive) {
+        current.archived = data.archived;
+        // When unarchiving, if original folder no longer exists on disk, gracefully restore into default workspace.
+        if (data.archived === false) {
+          const existsDir = Boolean(current.cwd && statSync(current.cwd, { throwIfNoEntry: false })?.isDirectory());
+          if (!existsDir) {
+            current.cwd = localWorkspace;
+            current.managed = false;
+            cwdFallback = true;
+          } else {
+            addWorkspace.run(current.cwd, current.cwd === canonicalLocalWorkspace() ? '默认工作区' : (basename(current.cwd) || current.cwd), Date.now());
+          }
+        }
+      }
+      if (hasPin) current.pinned = data.pinned;
+      const activeTurn = current.remote ? active.get(current.remote) : null;
+      if (activeTurn?.chat && activeTurn.chat.id === current.id) {
+        if (hasArchive) activeTurn.chat.archived = data.archived;
+        if (hasPin) activeTurn.chat.pinned = data.pinned;
+        if (cwdFallback) {
+          activeTurn.chat.cwd = current.cwd;
+          activeTurn.chat.managed = current.managed;
+        }
+      }
+      save(current);
+      const summary = plain(current, { includeMessages: false });
+      broadcast({ type: 'chat_updated', chatId: current.id, chat: summary });
+      return json(res, 200, { ...summary, ...(cwdFallback ? { cwdFallback: true } : {}) });
+    }
+
+    if (action === 'move' && req.method === 'POST') {
+      const data = await body(req);
+      const current = readChat(get.get(chat.id));
+      if (!current) return json(res, 404, { error: '找不到该会话。' });
+      if (live(current) || opened.get(current.id)?.busy || connecting.has(current.id)) {
+        return json(res, 409, { error: '请等这条会话运行结束后再移动。' });
+      }
+      const targetRaw = String(data.cwd || '').trim();
+      if (!targetRaw || !isAbsolute(targetRaw) || !statSync(targetRaw, { throwIfNoEntry: false })?.isDirectory()) {
+        return json(res, 400, { error: '请选择有效的目标项目或文件夹。' });
+      }
+      const targetCwd = realpathSync(targetRaw);
+      const prevCwd = current.cwd;
+      const prevManaged = !!current.managed;
+      if (prevCwd === targetCwd) {
+        return json(res, 200, plain(current));
+      }
+      current.cwd = targetCwd;
+      current.managed = isProjectManagedDir(targetCwd);
+      // Reset remote & opened session so next turn binds cleanly to the new project directory & rules
+      if (current.remote) {
+        current.previousRemote = current.remote;
+        if (!Array.isArray(current.previousRemotes)) current.previousRemotes = [];
+        if (!current.previousRemotes.includes(current.remote)) current.previousRemotes.push(current.remote);
+        delete current.remote;
+        if (current.messages?.length) current.recoveryCount = current.messages.length;
+      }
+      opened.delete(current.id);
+      save(current);
+      if (current.managed) {
+        try { archiveChat(current); } catch {}
+      }
+      if (prevManaged && prevCwd) {
+        try {
+          const oldArchive = join(prevCwd, '对话记录', current.id + '.md');
+          if (statSync(oldArchive, { throwIfNoEntry: false })?.isFile()) {
+            unlinkSync(oldArchive);
+            updateFolderArchiveIndex(join(prevCwd, '对话记录'));
+          }
+        } catch {}
+      }
+      addWorkspace.run(targetCwd, targetCwd === canonicalLocalWorkspace() ? '默认工作区' : (basename(targetCwd) || targetCwd), Date.now());
+      broadcast({ type: 'chats_changed' });
+      return json(res, 200, plain(current));
+    }
+
+    if (action === 'rules') {
+      const file = join(chat.cwd, 'AGENTS.md');
+      const read = () => statSync(file, { throwIfNoEntry: false }) ? readFileSync(file, 'utf8') : '';
+      if (req.method === 'GET') {
+        return json(res, 200, {
+          global: readFileSync(join(install, 'profile/AGENTS.md'), 'utf8'),
+          project: read(),
+          file,
+          adapter: readFileSync(join(install, 'profile/.agents/rules/antigravity-cli.md'), 'utf8'),
+          mcp: Object.keys(JSON.parse(readFileSync(join(install, 'profile/.agents/mcp_config.json'), 'utf8')).mcpServers)
+        });
+      }
+      if (req.method === 'POST') {
+        const data = await body(req);
+        if (typeof data.text !== 'string' || data.text.length > 60000) throw Error('规则文本超长或无效。');
+        if (read() !== data.base) throw Error('项目规则已更新，请重新打开后再保存。');
+        if (statSync(file, { throwIfNoEntry: false }) && realpathSync(file) !== file) throw Error('此规则链接到其他位置，请编辑原文件。');
+        const tmp = file + '.' + randomUUID();
+        writeFileSync(tmp, data.text, { mode: 0o600, flag: 'wx' });
+        renameSync(tmp, file);
+        return json(res, 200, { ok: true });
+      }
+    }
+
+    if (action === 'title' && req.method === 'POST') {
+      const data = await body(req);
+      if (data.auto === true) {
+        const current = readChat(get.get(chat.id));
+        if (!current) return json(res, 404, { error: '找不到该会话。' });
+        current.customTitle = false;
+        const activeTurn = current.remote ? active.get(current.remote) : null;
+        if (activeTurn?.chat && activeTurn.chat.id === current.id) {
+          activeTurn.chat.customTitle = false;
+        }
+        save(current, { touchUpdatedAt: false });
+        titleRuntime.scheduleForChat(current.id, { force: true });
+        broadcast({ type: 'chat_updated', chatId: current.id, chat: plain(current, { includeMessages: false }) });
+        return json(res, 202, {
+          queued: true,
+          title: current.title,
+          customTitle: false,
+          titleHistory: Array.isArray(current.titleHistory) ? current.titleHistory : []
+        });
+      }
+      const title = String(data.title || '').trim().slice(0, 80);
+      if (!title) throw Error('请输入会话标题。');
+      const current = readChat(get.get(chat.id));
+      const prevTitle = String(current.title || '').trim();
+      if (prevTitle && prevTitle !== '新对话' && prevTitle !== title) {
+        if (!Array.isArray(current.titleHistory)) current.titleHistory = [];
+        if (!current.titleHistory.includes(prevTitle)) {
+          current.titleHistory.push(prevTitle);
+          if (current.titleHistory.length > 12) current.titleHistory = current.titleHistory.slice(-12);
+        }
+      }
+      current.title = title;
+      current.customTitle = data.unlockAuto === true ? false : true;
+      const activeTurn = current.remote ? active.get(current.remote) : null;
+      if (activeTurn?.chat && activeTurn.chat.id === current.id) {
+        activeTurn.chat.title = title;
+        activeTurn.chat.customTitle = current.customTitle;
+        activeTurn.chat.titleHistory = current.titleHistory;
+      }
+      save(current, { touchUpdatedAt: false });
+      try { archiveChat(current); } catch {}
+      broadcast({ type: 'chat_updated', chatId: current.id, chat: plain(current, { includeMessages: false }) });
+      return json(res, 200, {
+        title,
+        customTitle: current.customTitle,
+        titleHistory: Array.isArray(current.titleHistory) ? current.titleHistory : []
+      });
+    }
+
+    if (action === 'files' && req.method === 'GET') return json(res, 200, await files(chat.cwd));
+
+    if (action === 'options' && req.method === 'GET') {
+      const entry = await openChat(chat);
+      const activeTurn = active.get(chat.remote);
+      return json(res, 200, {
+        options: entry.options,
+        commands: entry.commands || [],
+        working: entry.busy,
+        approval: activeTurn?.approval,
+        question: activeTurn?.question
+      });
+    }
+
+    if (req.method !== 'POST') return json(res, 405, { error: '请求方式不支持。' });
+
+    if (action === 'options') {
+      const data = await body(req);
+      const entry = await openChat(chat);
+      if (entry.busy) return json(res, 409, { error: '请等待当前请求完成。' });
+      const option = entry.options.find(x => x.id === data.id);
+      if (!['model', 'thought_level'].includes(data.id) || !option?.options?.some(x => x.value === data.value)) {
+        return json(res, 400, { error: '这个选项当前不可用。' });
+      }
+      entry.busy = true;
+      try {
+        const changed = await acp.call('session/set_config_option', {
+          sessionId: entry.sessionId, configId: data.id, value: data.value
+        });
+        entry.options = sessionOptions(changed);
+        chat.selection = extractSelection(entry.options) || undefined;
+        save(chat);
+        writeDefaultSelection(chat.selection);
+        return json(res, 200, { options: entry.options });
+      } finally { entry.busy = false; }
+    }
+
+    if (action === 'send') return await sendTurn(req, res, chat);
+
+    if (action === 'queue') {
+      const data = await body(req);
+      const qAction = String(data.action || '');
+      const itemId = String(data.id || '');
+      const q = chatQueues.get(chat.id) || [];
+      const idx = q.findIndex(x => x.id === itemId);
+      if (idx === -1) return json(res, 404, { error: '该排队消息已不存在或已发送。' });
+
+      if (qAction === 'edit') {
+        const nextText = String(data.text || '').trim();
+        if (!nextText) return json(res, 400, { error: '消息内容不能为空。' });
+        q[idx].text = nextText;
+        broadcastQueue(chat.id);
+        return json(res, 200, { ok: true, queue: publicQueue(chat.id) });
+      }
+      if (qAction === 'delete') {
+        q.splice(idx, 1);
+        if (!q.length) chatQueues.delete(chat.id);
+        broadcastQueue(chat.id);
+        return json(res, 200, { ok: true, queue: publicQueue(chat.id) });
+      }
+      if (qAction === 'steer') {
+        const [item] = q.splice(idx, 1);
+        if (!q.length) chatQueues.delete(chat.id);
+        const entry = await openChat(chat);
+        if (entry.busy) {
+          const prevTurn = active.get(entry.sessionId);
+          if (!prevTurn || prevTurn.cancelRequested || prevTurn.approval || prevTurn.question) {
+            const restored = chatQueues.get(chat.id) || [];
+            restored.splice(Math.min(idx, restored.length), 0, item);
+            chatQueues.set(chat.id, restored);
+            broadcastQueue(chat.id);
+            const reasonMsg = prevTurn?.cancelRequested
+              ? '当前回复正在停止，暂不能插话。'
+              : prevTurn?.question
+                ? '请先回答当前待确认的问题，暂不能插话。'
+                : '请先处理待确认的权限请求或初始化。';
+            return json(res, 409, { error: reasonMsg });
+          }
+          broadcastQueue(chat.id);
+          await performSteer(entry, prevTurn, item);
+          return json(res, 202, { ok: true, steered: true, queue: publicQueue(chat.id) });
+        }
+        broadcastQueue(chat.id);
+        void runQueuedItem(chat.id, item);
+        return json(res, 202, { ok: true, started: true, queue: publicQueue(chat.id) });
+      }
+      return json(res, 400, { error: '不支持的队列操作。' });
+    }
+
+    if (action === 'cancel') {
+      const turn = active.get(chat.remote);
+      if (turn && !turn.cancelRequested) {
+        turn.cancelRequested = true;
+        turn.activity = '正在停止…';
+        for (const [key, value] of permissions) if (value.sessionId === chat.remote) finishPermission(key);
+        for (const [key, value] of questions) if (value.sessionId === chat.remote) finishQuestion(key, { action: 'cancel' });
+        acp.send({ method: 'session/cancel', params: { sessionId: chat.remote } });
+        if (turn.backgroundWakeup) {
+          setTimeout(() => finalizeBackgroundTurn(chat.remote, { cancelled: true }), 250).unref?.();
+          return json(res, 200, { ok: true });
+        }
+        turn.cancelTimer = setInterval(() => {
+          // The CLI connection is shared. Wait for unrelated requests before reopening it.
+          if (connecting.size || Array.from(active.values()).some(item => !item.cancelRequested)) return;
+          const busy = Array.from(opened.values()).filter(entry => entry.busy);
+          if (busy.some(entry => !active.get(entry.sessionId)?.cancelRequested)) return;
+          for (const item of active.values()) clearInterval(item.cancelTimer);
+          diagnostics('CLI 未确认停止，正在重新连接。');
+          acp.close();
+        }, 5000);
+      }
+      return json(res, 200, { ok: true });
+    }
+
+    const data = await body(req);
+    if (action === 'question') {
+      const ok = questions.get(data.key)?.sessionId === chat.remote &&
+        finishQuestion(data.key, { action: data.action || 'accept', answers: data.answers });
+      return json(res, ok ? 200 : 409, ok ? { ok: true } : { error: '这次提问已结束。' });
+    }
+    const accepted = permissions.get(data.key)?.sessionId === chat.remote && finishPermission(data.key, data.choice);
+    return json(res, accepted ? 200 : 409, accepted ? { ok: true } : { error: '这次授权请求已结束。' });
+  } catch (error) {
+    let statusCode = Number(error?.statusCode || error?.httpStatus) || 500;
+    let code = (typeof error?.code === 'string' && error.code.startsWith('AG_')) ? error.code : null;
+    let message = error?.message || '服务内部异常。';
+    const rawErrno = (typeof error?.code === 'string' && !error.code.startsWith('AG_')) ? error.code : null;
+    if (rawErrno === 'ENOENT') {
+      statusCode = 404;
+      code = 'AG_SRV_FS_ERROR';
+      if (!error.message || error.message.startsWith('ENOENT')) message = '目标文件或文件夹不存在。';
+    } else if (rawErrno === 'EACCES' || rawErrno === 'EPERM') {
+      statusCode = 403;
+      code = 'AG_SRV_FS_ERROR';
+      message = '没有权限访问目标文件或文件夹。';
+    } else if (rawErrno === 'ENOSPC') {
+      statusCode = 500;
+      code = 'AG_SRV_FS_ERROR';
+      message = '本机磁盘空间不足，写入失败。';
+    } else if (rawErrno) {
+      code = code || 'AG_SRV_FS_ERROR';
+      message = `文件或系统访问异常（${rawErrno}）：${error.message}`;
+    } else if (/会话已在另一窗口更新/.test(message)) {
+      statusCode = 409;
+      code = 'AG_SRV_DB_CONFLICT';
+    } else if (/消息太长/.test(message)) {
+      statusCode = 413;
+      code = 'AG_HTTP_413';
+    }
+    if (!code) code = defaultCodeForHttpStatus(statusCode);
+    const upstreamCode = error?.rpcCode != null ? `RPC_${error.rpcCode}` : rawErrno;
+    if (!res.headersSent) {
+      json(res, statusCode, {
+        error: message,
+        code,
+        upstreamCode,
+        rawDetail: error?.rawDetail || error?.message || ''
+      }, {
+        stack: error?.stack || '',
+        upstreamCode,
+        rawDetail: error?.rawDetail || ''
+      });
+    } else {
+      incidentLogger.recordIncident({
+        severity: 'error',
+        layer: 'server',
+        code,
+        httpStatus: statusCode,
+        upstreamCode,
+        requestId: res.__reqMeta?.requestId || null,
+        message,
+        rawDetail: error?.rawDetail || '',
+        stack: error?.stack || '',
+        context: { method: res.__reqMeta?.method, route: res.__reqMeta?.path, headersSent: true }
+      });
+      if (!res.writableEnded) res.end();
+    }
+  }
+});
+
+let fatalCrashing = false;
+process.on('uncaughtException', (error) => {
+  if (fatalCrashing) return;
+  fatalCrashing = true;
+  const incident = incidentLogger.recordIncident({
+    severity: 'fatal',
+    layer: 'server',
+    code: 'AG_SRV_UNCAUGHT',
+    httpStatus: 500,
+    message: error?.message || String(error || '未捕获的服务端异常'),
+    stack: error?.stack || '',
+    rawDetail: String(error || ''),
+    context: { pid: process.pid }
+  });
+  try { broadcast({ type: 'incident', incident }); } catch {}
+  try { process.stderr.write(`[FATAL ${incident.incidentId}] ${incident.code}: ${incident.message}\n${incident.stack}\n`); } catch {}
+  setTimeout(() => process.exit(1), 150).unref();
+});
+
+process.on('unhandledRejection', (reason) => {
+  const err = reason instanceof Error ? reason : new Error(String(reason || '未处理的异步异常'));
+  const incident = incidentLogger.recordIncident({
+    severity: 'error',
+    layer: 'server',
+    code: 'AG_SRV_UNHANDLED_REJECTION',
+    httpStatus: 500,
+    message: err.message,
+    stack: err.stack || '',
+    rawDetail: String(reason || ''),
+    context: { pid: process.pid }
+  });
+  try { broadcast({ type: 'incident', incident }); } catch {}
+});
+
+function close() {
+  clearInterval(swarmWatchTimer);
+  clearTimeout(initialTitleBackfillTimer);
+  for (const c of sseClients) try { c.end(); } catch {}
+  sseClients.clear();
+  speech.dispose();
+  acp.close();
+  dsh?.kill();
+  server.close();
+  setTimeout(() => process.exit(0), 500).unref();
+}
+process.on('SIGTERM', close);
+process.on('SIGINT', close);
+process.stdin.resume();
+process.stdin.on('end', close);
+server.listen(0, '127.0.0.1', () => {
+  console.log(JSON.stringify({ url: 'http://127.0.0.1:' + server.address().port + '/#' + token, token }));
+});

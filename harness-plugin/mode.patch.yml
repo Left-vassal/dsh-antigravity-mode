@@ -1,0 +1,5 @@
+# Template for ~/.dsh/profiles/desktop/cordis.patch.yml
+# Recommended: run ./install.sh instead of editing manually.
+- insert:
+    - id: dsh-antigravity-mode-local
+      name: /absolute/path/to/dsh-antigravity-mode/harness-plugin/host.mjs

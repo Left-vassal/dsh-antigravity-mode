@@ -1,0 +1,33 @@
+import assert from 'node:assert/strict';
+import { Writable } from 'node:stream';
+import { setImmediate } from 'node:timers/promises';
+import { createSseBroadcaster } from '../sse-broadcast.mjs';
+const events=[],fastEvents=[];
+let release;
+const slow=new Writable({highWaterMark:1024,write(chunk,encoding,done){events.push(JSON.parse(chunk.toString().slice(6)));if(!release)release=done;else done();}});
+const fast=new Writable({write(chunk,encoding,done){fastEvents.push(JSON.parse(chunk.toString().slice(6)));done();}});
+const clients=new Set([slow,fast]);const broadcast=createSseBroadcaster(clients);
+broadcast({type:'turn_started',chatId:'A',padding:'a'.repeat(2048)});
+let text='';
+for(let i=0;i<256;i++){
+ text+='测'.repeat(256);
+ broadcast({type:'turn_update',chatId:'A',text,blocks:[{type:'text',text}],...(i===128?{touchedPaths:['safe-fixture.txt'],activity:'writing'}:{})});
+ if(i===100)broadcast({type:'permission',chatId:'A',approval:{key:'p'}});
+ if(i===110)broadcast({type:'permission_resolved',chatId:'A',key:'p'});
+ if(i===120)broadcast({type:'question',chatId:'B',question:{key:'q'}});
+ if(i===130)broadcast({type:'turn_update',chatId:'B',text:'完整的B',blocks:[{type:'text',text:'完整的B'}]});
+}
+broadcast({type:'turn_done',chatId:'A',chat:{messages:[{text}]}});
+assert(slow.writableLength<4096,'Slow client stream must not accumulate snapshots');
+assert.equal(fastEvents.length,262);
+release();await setImmediate();await setImmediate();
+assert.deepEqual(events.map(e=>e.type),['turn_started','permission','permission_resolved','question','turn_update','turn_update','turn_done']);
+assert.equal(events[4].chatId,'B');
+assert.equal(events[5].chatId,'A');
+assert.equal(events[5].text,text);
+assert.equal(events[5].blocks[0].text,text);
+assert.deepEqual(events[5].touchedPaths,['safe-fixture.txt']);
+assert.equal(events[5].activity,'writing');
+assert.equal(slow.writableLength,0);
+slow.destroy();fast.destroy();await setImmediate();assert.equal(clients.size,0);
+console.log(JSON.stringify({pass:true,contentBytes:Buffer.byteLength(text),slowEvents:events.length,fastEvents:fastEvents.length,mandatoryEventsPreserved:true,finalLongTextExact:true,multipleChats:true,closedClientsRemoved:true}));

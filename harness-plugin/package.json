@@ -1,0 +1,11 @@
+{
+  "name": "dsh-antigravity-mode-local",
+  "version": "1.0.0",
+  "type": "module",
+  "exports": {
+    ".": "./host.mjs",
+    "./client": "./lib/client.js",
+    "./package.json": "./package.json"
+  },
+  "dsh": { "client": { "platform": "web", "inject": ["@deepseek-ai/dsh-client-ui-layout"] } }
+}
