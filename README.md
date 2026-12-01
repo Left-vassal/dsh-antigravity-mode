@@ -6,9 +6,9 @@
 
 # DSH Antigravity Mode
 
-**在 DeepSeek Harness (macOS) 中无侵入式解锁满血 Antigravity 工作台**
+**告别难用、多 Bug 的官方桌面端 —— 在 DeepSeek Harness (macOS) 中解锁满血 Antigravity 生产力工作台**
 
-*零第三方 npm 依赖 · 不改 DSH 本体 · 一键挂载/体检/修复/卸载 · 本地数据隐私可控*
+*直连 `agy` CLI 最新模型 · 零第三方 npm 依赖 · 不改 DSH 本体 · 嵌套项目拖拽 · AI 纠错离线语音 · 原生蜂群看板*
 
 <p>
   <img src="https://img.shields.io/badge/Platform-macOS%20(Apple%20Silicon%20%2F%20Intel)-000000?style=flat-square&logo=apple&logoColor=white" alt="macOS" />
@@ -19,7 +19,8 @@
 </p>
 
 <p>
-  <a href="#-功能亮点">功能亮点</a> •
+  <a href="#-为什么你需要它痛点直击">痛点直击</a> •
+  <a href="#-核心优势与亮点">核心优势</a> •
   <a href="#-界面预览">界面预览</a> •
   <a href="#-小白-3-分钟安装指南">3 分钟安装</a> •
   <a href="#-日常管理与卸载">日常管理</a> •
@@ -32,59 +33,74 @@
 ---
 
 > [!IMPORTANT]
-> **平台说明**：当前仅支持 **macOS（苹果笔记本 / Apple Silicon & Intel 均可）**，需要已安装 **DeepSeek Harness 桌面端** 与 **Antigravity CLI (`agy`)**。
+> **平台说明**：当前仅支持 **macOS（Apple Silicon / Intel 均可）**，需要已安装 **DeepSeek Harness 桌面端** 与 **Antigravity CLI (`agy`)**。
 
 ---
 
-## ✨ 为什么选择 DSH Antigravity Mode？
+## 🔥 为什么你需要它？（痛点直击）
 
-如果你同时喜欢 **DeepSeek Harness** 的桌面体验与 **Antigravity (`agy`)** 的强大 Agent / 蜂群 / Skills / MCP 能力，又不想在终端黑框与多个窗口间来回切换——本项目直接把完整的 Antigravity 工作台原生融合进 DeepSeek Harness 左下角，**一键切换，互不干扰**：
+如果你正在用 Antigravity，大概率已经踩过这些坑：
 
-| 痛点对比 | 传统用法 | 使用 DSH Antigravity Mode |
+- **官方桌面端难用且 Bug 频发**：界面卡顿、窗口管理混乱、长对话难找、缺少顺手的项目管理与工作区体验；
+- **充了 Pro / 会员却用不上最新模型**：官方桌面端经常刷不出最新模型或频繁受限，而底层 `agy` CLI 通道反而能稳定直连最新模型与完整工具链；
+- **纯 CLI 终端太反人类**：在黑框里敲命令，既看不到项目目录结构与文件改动，也无法直观追踪多 Agent 协作进度，更没法做语音输入、图文混排与历史检索。
+
+**DSH Antigravity Mode** 把最顺手的现代桌面工作台体验与满血 `agy` CLI 引擎合二为一，直接原生挂载到 DeepSeek Harness 左下角，**一键切换，互不干扰**：
+
+| 使用痛点 | 官方桌面端 / 纯终端 CLI | 使用 DSH Antigravity Mode |
 | :--- | :--- | :--- |
-| **使用入口** | 终端黑框敲命令，历史记录难以回溯 | 原生融入 DeepSeek Harness，左下角一键切换 |
-| **安装复杂度** | 自己配 Node、装依赖、改软件内部包 | **零 `npm install`**，自动复用 DSH 内置 Node，不改 `.app` 本体 |
-| **多项目管理** | 对话散落一团，上下文互相污染 | **GPT 同款项目分区 + 嵌套文件夹 + 自由拖拽归档** |
-| **复杂任务可视化** | 只能盯命令行滚动输出 | **原生蜂群看板 + 产物面板（Markdown / Mermaid / 交互组件）** |
-| **语音输入** | 依赖第三方付费 API 或在线服务 | **可选本地离线语音识别**（SenseVoice INT8，闲置自动释放内存） |
-| **升级与排障** | 宿主更新就挂、报错看不懂 | 内置 `./manage.sh repair` 一键修复 + `doctor.mjs` 体检 + AI 诊断交接包 |
+| **模型与稳定性** | 桌面端 Bug 多、Pro 会员常刷不出最新模型 | **直连底层 `agy` ACP 协议**，稳定调用最新可用模型 + 5h/周额度实时监测 |
+| **多项目管理** | 对话堆成一团、上下文互相污染、找不到旧记录 | **多层嵌套项目分区 + 自由拖拽迁移 + 跨对话归档记忆 + FTS5 全文秒搜** |
+| **语音交互** | 只能手打或靠第三方收费语音软件 | **纯本地离线语音（中英混说）+ AI 智能纠错 + 切窗口不串台** |
+| **长任务流控** | 跑任务时只能干等，中途想补充就得打断重来 | **运行中随时插话（Steer）+ 消息队列排队 + 分支会话 + 4 色状态灯** |
+| **多 Agent 与交付** | 命令行刷屏看不清进度，生成的文档/图表要切软件看 | **原生蜂群看板（Swarm）+ 产物面板（Markdown / Mermaid / 交互组件）** |
+| **安装与安全** | 自己配环境、装依赖、担心改坏软件本体 | **零 `npm install`**，复用 DSH 内置 Node，**绝不修改 `.app` 本体**，一键安装/卸载 |
 
 ---
 
-## 🚀 功能亮点
+## ✨ 核心优势与亮点
 
 <table>
   <tr>
     <td width="50%" valign="top">
-      <h3>🗂️ GPT 同款项目分区与拖拽</h3>
-      支持创建独立项目分区与多层嵌套文件夹，对话可自由拖拽迁移；每个项目可配置独立规则与归档记录，上下文清晰隔离。
+      <h3>🗂️ 嵌套项目分区与全自由拖拽管理</h3>
+      <ul>
+        <li><b>多层文件夹结构</b>：支持在项目下新建子文件夹，对话可跨项目自由拖拽，甚至把整个文件夹拖入另一个项目（自动联动迁移归档与上下文）。</li>
+        <li><b>项目级独立规则与跨对话记忆</b>：每个项目独立配置指令与归档沉淀，新开对话秒懂背景；AI 还能直接检索、引用、跨对话协作与归档管理。</li>
+        <li><b>草稿防丢 + FTS5 秒级全文检索</b>：切对话不丢草稿，历史标题演进全保留，几百条对话一搜即达。</li>
+      </ul>
     </td>
     <td width="50%" valign="top">
-      <h3>🐝 原生蜂群看板（Swarm）</h3>
-      实时只读解析 <code>agy</code> 原生多 Agent 蜂群协作进度，直观展示每个成员状态、分工计划与共享留言板。
-    </td>
-  </tr>
-  <tr>
-    <td width="50%" valign="top">
-      <h3>📄 产物面板（Artifacts & Mermaid）</h3>
-      AI 生成的报告、设计方案、图片、Mermaid 流程图与交互式 HTML 组件自动归集到右侧「产物」栏，无需切出窗口即可预览。
-    </td>
-    <td width="50%" valign="top">
-      <h3>🏷️ 智能中文动态标题</h3>
-      首轮对话即时生成中文标题，后台低消耗提炼并随任务演进自动更新，同时保留历史标题可检索。
+      <h3>🎙️ 纯本地离线语音 + AI 纠错（真正好用的语音工作流）</h3>
+      <ul>
+        <li><b>零费用、零隐私泄露</b>：基于 <code>SenseVoice INT8 + Silero VAD</code> 本地离线识别，中英混说与技术词汇识别精准。</li>
+        <li><b>AI 自动去口语与错别字校正</b>：说完自动把卡顿、同音错别字润色成通顺指令并发送，动嘴比打字快 3 倍。</li>
+        <li><b>切对话不串台 + 0 MB 常驻</b>：语音任务严格绑定发起会话，说完立刻切窗口干别的事也不会错发；闲置 5 分钟自动释放内存。</li>
+      </ul>
     </td>
   </tr>
   <tr>
     <td width="50%" valign="top">
-      <h3>🎙️ 本地离线语音输入（按需启用）</h3>
-      主框架麦克风桥接 + 独立 Python 虚拟环境运行 <code>sherpa-onnx</code>（SenseVoice INT8 + Silero VAD），闲置 5 分钟自动退出，0 MB 常驻占用。
+      <h3>⚡ 丝滑多任务流控与一站式工具箱</h3>
+      <ul>
+        <li><b>运行中插话（Steer）+ 消息排队</b>：AI 干活时随时补充纠偏或提前排队下达后续任务，配合侧栏 4 色状态灯掌控多线并行。</li>
+        <li><b><code>/</code> 与 <code>@</code> 高效触发</b>：输入 <code>/</code> 呼出命令与技能，<code>@</code> 快速引用本地文件、规则、MCP 工具或历史会话。</li>
+        <li><b>可视化管理中心</b>：内置 MCP 服务开关、Skills 技能库、项目规则、定时任务以及 <b>5h / 周账户额度实时监测</b>。</li>
+      </ul>
     </td>
     <td width="50%" valign="top">
-      <h3>🛡️ 专业级诊断与 AI 交接中心</h3>
-      内置结构化错误码与 <code>LATEST_AI_HANDOFF.md</code>，遇到任何异常可一键复制完整诊断包发给 AI 快速定位。
+      <h3>🐝 原生蜂群看板 & 产物可视化交付</h3>
+      <ul>
+        <li><b>原生多 Agent 蜂群看板（Swarm）</b>：实时只读观测蜂群分工计划、每个成员当前状态与共享留言板，多 Agent 协作一目了然。</li>
+        <li><b>右侧产物与工作区面板</b>：集中预览 Markdown 报告、<b>Mermaid 流程图</b>、图片与交互组件，同时内置文件树、Git 改动与终端。</li>
+        <li><b>智能中文动态标题</b>：首轮即时生成中文标题，长对话跨任务演进时自动更新，再也不用面对满屏英文乱码标题。</li>
+      </ul>
     </td>
   </tr>
 </table>
+
+> [!TIP]
+> **工程级省心维护**：内置 `doctor.mjs` 一键体检与结构化异常中心（`LATEST_AI_HANDOFF.md`），遇到任何环境或接口异常，一键复制诊断包发给 AI 即可快速定位；DSH 版本升级后一条 `./manage.sh repair` 3 秒恢复。
 
 ---
 
@@ -93,11 +109,11 @@
 <table>
   <tr>
     <td width="50%" align="center">
-      <a href="./docs/screenshots/main-workbench.png"><img src="./docs/screenshots/main-workbench.png" alt="主工作台与项目分区" width="100%" /></a>
+      <a href="./docs/screenshots/main-workbench.png"><img src="./docs/screenshots/main-workbench.png" alt="主工作台与嵌套项目分区" width="100%" /></a>
       <br />
-      <b>主工作台 & GPT 同款项目分区</b>
+      <b>主工作台 & 嵌套项目分区</b>
       <br />
-      <sub>嵌套项目文件夹、对话自由拖拽、亮/暗主题跟随 DSH</sub>
+      <sub>多层项目文件夹、对话自由拖拽、亮/暗主题无缝跟随 DSH</sub>
     </td>
     <td width="50%" align="center">
       <a href="./docs/screenshots/swarm-board.png"><img src="./docs/screenshots/swarm-board.png" alt="原生蜂群看板" width="100%" /></a>
@@ -113,7 +129,7 @@
       <br />
       <b>产物面板 & Mermaid 流程图渲染</b>
       <br />
-      <sub>自动归集 Markdown 报告、架构流程图与文件预览</sub>
+      <sub>自动归集 Markdown 报告、架构流程图与工作区文件预览</sub>
     </td>
     <td width="50%" align="center">
       <a href="./docs/screenshots/diagnostics.png"><img src="./docs/screenshots/diagnostics.png" alt="一键体检与异常诊断中心" width="100%" /></a>
@@ -274,7 +290,9 @@ dsh-antigravity-mode/
 ├── speech/                       # 本地离线语音引擎（按需启用）
 ├── swarm/                        # 原生蜂群只读解析引擎
 ├── web/                          # 工作台前端界面（原生 DOM，零构建依赖）
-├── docs/assets/                  # README 视觉资产（SVG Banner / 架构图 / 截图）
+├── docs/
+│   ├── assets/                   # README 矢量封面与架构图
+│   └── screenshots/              # 实机高清演示截图
 ├── RECOVERY_AND_MAINTENANCE.md   # 完整故障恢复与升级兼容手册
 └── LICENSE                       # GNU GPL v3.0
 ```
@@ -283,7 +301,14 @@ dsh-antigravity-mode/
 
 ## 📄 开源协议
 
-本项目基于 **[GNU General Public License v3.0 (GPL-3.0)](./LICENSE)** 开源。欢迎提交 Issue、PR 或 Star 支持！
+本项目基于 **[GNU General Public License v3.0 (GPL-3.0)](./LICENSE)** 开源。如果这个工具帮到了你，欢迎点个 **Star ⭐** 或提交 Issue / PR 一起完善！
+
+---
+
+<sub>
+<b>相关关键词 / 话题标签：</b>
+#Antigravity #Antigravity桌面端替代 #Antigravity客户端 #AntigravityPro最新模型 #AntigravityCLI #agy #DeepSeekHarness #DSH插件 #DSH扩展 #Gemini桌面端 #GeminiCLI #AI工作台 #AI桌面客户端 #macOS效率工具 #Mac开源工具 #本地离线语音 #SenseVoice #AI语音纠错 #多Agent协作 #AgentSwarm #蜂群看板 #MCP工具箱 #Mermaid流程图 #LocalFirst #VibeCoding
+</sub>
 
 <div align="center">
   <br />
