@@ -11561,3 +11561,231 @@ body[data-ds-dark-theme] .chip-trigger::after {
 .chip-trigger.is-lg-energized {
   transform: scale(0.965);
 }
+
+/* ============================================================================
+   Apple Concentric Radii Enforcement & Continuous Curvature (Squircle)
+   Every nested surface satisfies R_inner = R_outer - Padding.
+   ============================================================================ */
+/* 1. Sidebar (Outer Window 20px - Padding 10px = Inner 10px) */
+.sidebar-col {
+  padding: var(--ag-pad-sidebar) !important;
+}
+.sidebar-action-btn,
+.session-row,
+.ws-row,
+.panel-row,
+.foot-row {
+  border-radius: var(--ag-r-sidebar-item) !important;
+}
+
+/* 2. Global Search & Modal Dialogs (20px -> pad 8px -> 12px -> pad 4px -> 8px) */
+.gsearch-dialog,
+.modal-dialog {
+  border-radius: var(--ag-r-dialog) !important;
+}
+.gsearch-results {
+  padding: var(--ag-pad-dialog-list) !important;
+}
+.gsearch-card,
+.gsearch-row,
+.data-arch-list,
+.data-stat-cell,
+.mcp-card {
+  border-radius: var(--ag-r-dialog-item) !important;
+}
+.gsearch-snippets {
+  padding: 0 var(--ag-pad-dialog-sub) var(--ag-pad-dialog-sub) !important;
+}
+.gsearch-snippet-row {
+  border-radius: var(--ag-r-dialog-subitem) !important;
+}
+.settings-nav {
+  padding: var(--ag-pad-sidebar) !important;
+}
+.settings-nav button {
+  border-radius: var(--ag-r-sidebar-item) !important;
+}
+
+/* 3. Floating Composer Dock (24px -> pad 10px -> Inner Cards 14px) */
+#compose.composer-card {
+  border-radius: var(--ag-r-composer) !important;
+  padding: var(--ag-pad-composer) !important;
+}
+#compose.composer-card .att-thumb-card,
+#compose.composer-card .att-file-card,
+#compose.composer-card .voice-capture-row {
+  border-radius: var(--ag-r-composer-inner) !important;
+}
+
+/* 4. Popover & Context Menus (16px -> pad 6px -> Menu Items 10px) */
+.popover-menu,
+.popup-menu,
+.context-menu {
+  border-radius: var(--ag-r-menu) !important;
+  padding: var(--ag-pad-menu) !important;
+}
+.popover-menu .menu-item,
+.popup-menu .popup-row,
+.context-menu button {
+  border-radius: var(--ag-r-menu-item) !important;
+}
+
+/* 5. Segmented Controls (10px -> pad 3px -> Segment Item 7px) */
+.segmented {
+  border-radius: var(--ag-r-seg) !important;
+  padding: var(--ag-pad-seg) !important;
+}
+.segmented button {
+  border-radius: var(--ag-r-seg-item) !important;
+}
+
+/* 6. Code Blocks & Cards (14px -> pad 6px -> Action Buttons 8px) */
+.msg-assistant pre,
+.md-code-block {
+  border-radius: var(--ag-r-code) !important;
+}
+.md-code-block .code-copy-btn,
+.md-code-block button {
+  border-radius: var(--ag-r-code-btn) !important;
+}
+
+/* Progressive enhancement: Apple G2 continuous curvature (Squircle) in Chromium 139+ */
+@supports (corner-shape: squircle) {
+  .gsearch-dialog,
+  .modal-dialog,
+  #compose.composer-card,
+  .popover-menu,
+  .popup-menu,
+  .context-menu,
+  .sidebar-action-btn,
+  .session-row,
+  .ws-row,
+  .gsearch-card,
+  .msg-user-bubble,
+  .md-code-block {
+    corner-shape: squircle;
+  }
+}
+
+/* ============================================================================
+   Unified Minimalist Typography, Settings Rhythm & Liquid Glass Info Popovers
+   ============================================================================ */
+.setting-row {
+  min-height: 48px;
+  padding: 11px 0 !important;
+  gap: 16px;
+  align-items: center;
+  border-bottom: 0.5px solid var(--dsw-alias-border-l1) !important;
+}
+
+.setting-row:last-child {
+  border-bottom: none !important;
+}
+
+.setting-info.is-minimal {
+  display: flex;
+  align-items: center;
+}
+
+.setting-title-line {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.setting-title-line strong,
+.setting-info strong {
+  font-size: 13.5px;
+  font-weight: 500;
+  color: var(--dsw-alias-label-primary);
+  letter-spacing: -0.01em;
+}
+
+/* Restrained Info Icon + Hover Liquid Glass Detail Popover */
+.ag-info-hint {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  border-radius: 999px;
+  color: var(--dsw-alias-label-tertiary);
+  cursor: help;
+  outline: none;
+  transition: color 140ms var(--ag-ease-spring), background-color 140ms var(--ag-ease-spring);
+}
+
+.ag-info-hint:hover,
+.ag-info-hint:focus-visible {
+  color: var(--dsw-alias-label-primary);
+  background: var(--ag-surface-hover);
+}
+
+.ag-info-popover {
+  position: absolute;
+  left: 50%;
+  bottom: calc(100% + 8px);
+  transform: translateX(-50%) translateY(4px) scale(0.97);
+  width: max-content;
+  max-width: 260px;
+  padding: 8px 11px;
+  border-radius: 12px;
+  background: rgba(255, 255, 255, 0.86);
+  backdrop-filter: blur(28px) saturate(210%);
+  -webkit-backdrop-filter: blur(28px) saturate(210%);
+  border: 0.5px solid rgba(0, 0, 0, 0.10);
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.12), inset 0 1px 0 rgba(255, 255, 255, 0.95);
+  color: #1d1d1f;
+  font-size: 12px;
+  font-weight: 400;
+  line-height: 1.5;
+  white-space: normal;
+  pointer-events: none;
+  opacity: 0;
+  visibility: hidden;
+  z-index: 120;
+  transition: opacity 150ms var(--ag-ease-spring), transform 170ms var(--ag-ease-spring), visibility 150ms;
+}
+
+body[data-ds-dark-theme] .ag-info-popover {
+  background: rgba(26, 26, 30, 0.88);
+  border: 0.5px solid rgba(255, 255, 255, 0.16);
+  box-shadow: 0 16px 40px rgba(0, 0, 0, 0.72), inset 0 1px 0 rgba(255, 255, 255, 0.18);
+  color: #f5f5f7;
+}
+
+.ag-info-hint:hover .ag-info-popover,
+.ag-info-hint:focus-visible .ag-info-popover {
+  opacity: 1;
+  visibility: visible;
+  transform: translateX(-50%) translateY(0) scale(1);
+}
+
+/* Concentric Segmented Control (.segmented-control 10px -> pad 3px -> thumb 7px) */
+.segmented-control {
+  border-radius: var(--ag-r-seg) !important;
+  padding: var(--ag-pad-seg) !important;
+  background: var(--ag-surface-subtle) !important;
+  border: 0.5px solid var(--dsw-alias-border-l1) !important;
+}
+
+.segmented-control .segmented-thumb,
+.segmented-control button {
+  border-radius: var(--ag-r-seg-item) !important;
+}
+
+/* Unified Settings Dialog Rhythm */
+#settings-dialog .modal-head {
+  padding: 14px 18px !important;
+  border-bottom: 0.5px solid var(--dsw-alias-border-l1) !important;
+}
+
+#settings-dialog .settings-body {
+  padding: 18px 24px 24px !important;
+}
+
+#settings-dialog .settings-nav {
+  border-right: 0.5px solid var(--dsw-alias-border-l1) !important;
+  gap: 2px;
+}

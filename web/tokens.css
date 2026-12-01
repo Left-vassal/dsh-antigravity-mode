@@ -750,3 +750,40 @@ body[data-ds-dark-theme] {
   --ag-glass-border: rgba(255, 255, 255, 0.11);
   --ag-glass-specular: inset 0 1px 0 rgba(255, 255, 255, 0.14);
 }
+
+/* ============================================================================
+   Apple Concentric Corner Radius Mathematics (R_inner = R_outer - Padding)
+   ============================================================================ */
+:root {
+  /* Level 0: Window & Modal Shells */
+  --ag-r-window: 20px;
+  --ag-pad-sidebar: 10px;
+  --ag-r-sidebar-item: calc(var(--ag-r-window) - var(--ag-pad-sidebar)); /* 10px */
+
+  /* Level 1: Modal / Command Palette */
+  --ag-r-dialog: 20px;
+  --ag-pad-dialog-list: 8px;
+  --ag-r-dialog-item: calc(var(--ag-r-dialog) - var(--ag-pad-dialog-list)); /* 12px */
+  --ag-pad-dialog-sub: 4px;
+  --ag-r-dialog-subitem: calc(var(--ag-r-dialog-item) - var(--ag-pad-dialog-sub)); /* 8px */
+
+  /* Level 2: Floating Composer Dock */
+  --ag-r-composer: 24px;
+  --ag-pad-composer: 10px;
+  --ag-r-composer-inner: calc(var(--ag-r-composer) - var(--ag-pad-composer)); /* 14px */
+
+  /* Level 3: Popover & Context Menus */
+  --ag-r-menu: 16px;
+  --ag-pad-menu: 6px;
+  --ag-r-menu-item: calc(var(--ag-r-menu) - var(--ag-pad-menu)); /* 10px */
+
+  /* Level 4: Segmented Controls */
+  --ag-r-seg: 10px;
+  --ag-pad-seg: 3px;
+  --ag-r-seg-item: calc(var(--ag-r-seg) - var(--ag-pad-seg)); /* 7px */
+
+  /* Level 5: Cards & Code Blocks */
+  --ag-r-code: 14px;
+  --ag-pad-code-btn: 6px;
+  --ag-r-code-btn: calc(var(--ag-r-code) - var(--ag-pad-code-btn)); /* 8px */
+}

@@ -8539,38 +8539,38 @@ async function renderSettingsTab(tab) {
 
   if (tab === 'general') {
     body.append(
-      settingSegmentedRow('智能中文动态标题', '新对话自动拟定中文标题，长对话跨任务（A→B→C）兼顾演进，并保留旧标题供检索', [
+      settingSegmentedRow('动态中文标题', '新对话自动拟定中文标题，长对话跨任务（A→B→C）兼顾演进，旧标题仍保留供检索', [
         { label: '开启', val: true },
         { label: '关闭', val: false }
       ], prefs.autoChineseTitle !== false, val => void savePreferences({ autoChineseTitle: val })),
 
-      settingSegmentedRow('外观主题', '与 DeepSeek Harness 宿主同步或固定为浅色/深色', [
-        { label: '跟随宿主', val: 'system' },
-        { label: '浅色', val: 'light' },
-        { label: '深色', val: 'dark' }
+      settingSegmentedRow('外观', '纯白与 OLED 纯黑双主题；可跟随宿主自动切换', [
+        { label: '跟随系统', val: 'system' },
+        { label: '纯白', val: 'light' },
+        { label: '纯黑', val: 'dark' }
       ], prefs.theme, val => void savePreferences({ theme: val })),
 
-      settingSegmentedRow('过程展示模式', '精简 / 标准默认收起为单行摘要（点击可展开），详细默认展开思考与工具', [
+      settingSegmentedRow('过程展示', '精简与标准默认收起思考与工具为单行摘要（点击可展开）；详细默认全部展开', [
         { label: '精简', val: 'compact' },
         { label: '标准', val: 'standard' },
         { label: '详细', val: 'detailed' }
       ], prefs.transcriptView, val => setTranscriptView(val)),
 
-      settingSegmentedRow('正文文字大小', '调整对话正文与代码块阅读字号', [
-        { label: '小 (13px)', val: 13 },
-        { label: '标准 (14px)', val: 14 },
-        { label: '大 (15px)', val: 15 },
-        { label: '特大 (16px)', val: 16 }
+      settingSegmentedRow('正文字号', '调整对话正文与代码块的阅读字号', [
+        { label: '13px', val: 13 },
+        { label: '14px', val: 14 },
+        { label: '15px', val: 15 },
+        { label: '16px', val: 16 }
       ], prefs.fontSize, val => void savePreferences({ fontSize: val })),
 
-      settingSegmentedRow('发送快捷键', '自定义消息输入框的发送按键方式', [
-        { label: 'Enter 发送', val: 'enter' },
-        { label: '⌘ + Enter 发送', val: 'cmd-enter' }
+      settingSegmentedRow('发送按键', '自定义消息输入框的默认发送快捷键', [
+        { label: 'Enter', val: 'enter' },
+        { label: '⌘ Enter', val: 'cmd-enter' }
       ], prefs.enterBehavior, val => void savePreferences({ enterBehavior: val })),
 
-      settingSegmentedRow('运行中发送行为', '模型思考或执行工具时 Enter 键与发送按钮的行为，⌘+Enter 使用另一行为', [
-        { label: '排队发送', val: 'queue' },
-        { label: '插话发送', val: 'steer' }
+      settingSegmentedRow('运行中发送', 'AI 回复时按发送键的行为（另一行为可用 ⌘+Enter 触发）', [
+        { label: '排队', val: 'queue' },
+        { label: '插话', val: 'steer' }
       ], prefs.busyEnter, val => void savePreferences({ busyEnter: val }))
     );
 
@@ -9980,14 +9980,40 @@ function syncAllSegmentedThumbs(animate = false) {
   }
 }
 
+function createInfoHint(detailText) {
+  const txt = String(detailText || '').trim();
+  if (!txt) return null;
+  const wrap = document.createElement('span');
+  wrap.className = 'ag-info-hint';
+  wrap.tabIndex = 0;
+  wrap.setAttribute('role', 'note');
+  wrap.setAttribute('aria-label', txt);
+  wrap.innerHTML = '<svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="8" cy="8" r="6"/><path d="M8 7.2v3.6M8 5.2h.01"/></svg>';
+  const pop = document.createElement('span');
+  pop.className = 'ag-info-popover';
+  pop.textContent = txt;
+  wrap.append(pop);
+  return wrap;
+}
+
+function createSettingLabel(title, detailText) {
+  const info = document.createElement('div');
+  info.className = 'setting-info is-minimal';
+  const titleRow = document.createElement('div');
+  titleRow.className = 'setting-title-line';
+  const st = document.createElement('strong');
+  st.textContent = title;
+  titleRow.append(st);
+  const hint = createInfoHint(detailText);
+  if (hint) titleRow.append(hint);
+  info.append(titleRow);
+  return info;
+}
+
 function settingSegmentedRow(title, subtitle, items, currentVal, onSelect) {
   const row = document.createElement('div');
   row.className = 'setting-row';
-  const info = document.createElement('div');
-  info.className = 'setting-info';
-  const st = document.createElement('strong'); st.textContent = title;
-  const sm = document.createElement('small'); sm.textContent = subtitle;
-  info.append(st, sm);
+  const info = createSettingLabel(title, subtitle);
 
   const seg = document.createElement('div');
   seg.className = 'segmented-control';
