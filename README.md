@@ -73,9 +73,18 @@
 像管理本地文件夹一样组织对话：支持在项目下建立子文件夹，对话可跨项目拖拽，整个文件夹也可以直接拖入另一个项目，关联的归档与上下文记忆自动同步迁移，切走窗口时未发送的草稿自动保留。
 
 <p align="center">
-  <a href="./docs/screenshots/main-workbench.png">
-    <img src="./docs/screenshots/main-workbench.png" alt="主工作台与嵌套项目分区" width="92%" />
-  </a>
+  <table>
+    <tr>
+      <td width="50%" align="center">
+        <a href="./docs/screenshots/main-workbench-dark.png"><img src="./docs/screenshots/main-workbench-dark.png" alt="深色模式 · 苹果液态玻璃主界面" width="100%" /></a>
+        <br /><sub><b>Dark Mode · 曜石黑液态玻璃</b></sub>
+      </td>
+      <td width="50%" align="center">
+        <a href="./docs/screenshots/main-workbench-light.png"><img src="./docs/screenshots/main-workbench-light.png" alt="浅色模式 · 苹果液态玻璃主界面" width="100%" /></a>
+        <br /><sub><b>Light Mode · 冰霜白液态玻璃</b></sub>
+      </td>
+    </tr>
+  </table>
 </p>
 
 <details>
