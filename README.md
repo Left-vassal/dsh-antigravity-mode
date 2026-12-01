@@ -73,19 +73,27 @@
 像管理本地文件夹一样组织对话：支持在项目下建立子文件夹，对话可跨项目拖拽，整个文件夹也可以直接拖入另一个项目，关联的归档与上下文记忆自动同步迁移，切走窗口时未发送的草稿自动保留。
 
 <p align="center">
-  <table>
-    <tr>
-      <td width="50%" align="center">
-        <a href="./docs/screenshots/main-workbench-dark.png"><img src="./docs/screenshots/main-workbench-dark.png" alt="深色模式 · 苹果液态玻璃主界面" width="100%" /></a>
-        <br /><sub><b>Dark Mode · 曜石黑液态玻璃</b></sub>
-      </td>
-      <td width="50%" align="center">
-        <a href="./docs/screenshots/main-workbench-light.png"><img src="./docs/screenshots/main-workbench-light.png" alt="浅色模式 · 苹果液态玻璃主界面" width="100%" /></a>
-        <br /><sub><b>Light Mode · 冰霜白液态玻璃</b></sub>
-      </td>
-    </tr>
-  </table>
+  <img src="./docs/screenshots/demo-liquid-glass.gif" alt="苹果液态玻璃光学高光与黑白双主题实时演示" width="92%" />
+  <br /><sub><b>实机录屏动图：光标光学高光追踪 · 滚动毛玻璃 · 曜石黑 ↔ 冰霜白无缝切换</b></sub>
 </p>
+
+<details>
+<summary><b>查看黑 / 白双主题高清静态原图对比</b></summary>
+
+<table>
+  <tr>
+    <td width="50%" align="center">
+      <a href="./docs/screenshots/main-workbench-dark.png"><img src="./docs/screenshots/main-workbench-dark.png" alt="深色模式 · 苹果液态玻璃主界面" width="100%" /></a>
+      <br /><sub><b>Dark Mode · 曜石黑液态玻璃</b></sub>
+    </td>
+    <td width="50%" align="center">
+      <a href="./docs/screenshots/main-workbench-light.png"><img src="./docs/screenshots/main-workbench-light.png" alt="浅色模式 · 苹果液态玻璃主界面" width="100%" /></a>
+      <br /><sub><b>Light Mode · 冰霜白液态玻璃</b></sub>
+    </td>
+  </tr>
+</table>
+
+</details>
 
 <details>
 <summary><b>技术细节：目录迁移联动、跨对话记忆与检索</b></summary>
@@ -142,7 +150,7 @@
 
 <p align="center">
   <a href="./docs/screenshots/swarm-board.png">
-    <img src="./docs/screenshots/swarm-board.png" alt="原生蜂群看板" width="92%" />
+    <img src="./docs/screenshots/demo-swarm.gif" alt="原生蜂群看板实机动图" width="92%" />
   </a>
 </p>
 
@@ -162,7 +170,7 @@
 
 <p align="center">
   <a href="./docs/screenshots/artifacts-panel.png">
-    <img src="./docs/screenshots/artifacts-panel.png" alt="产物面板与 Mermaid 流程图渲染" width="92%" />
+    <img src="./docs/screenshots/demo-artifacts.gif" alt="产物面板与 Mermaid 流程图实机动图" width="92%" />
   </a>
 </p>
 
@@ -182,7 +190,7 @@
 
 <p align="center">
   <a href="./docs/screenshots/diagnostics.png">
-    <img src="./docs/screenshots/diagnostics.png" alt="运行诊断与异常中心" width="92%" />
+    <img src="./docs/screenshots/demo-diagnostics.gif" alt="设置版本号悬停与运行诊断中心实机动图" width="92%" />
   </a>
 </p>
 
