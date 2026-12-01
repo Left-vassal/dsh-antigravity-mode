@@ -314,10 +314,33 @@ function save(chat, { updateFts = true, touchUpdatedAt = false } = {}) {
   if (touchUpdatedAt || !chat.updatedAt) {
     chat.updatedAt = Date.now();
   }
-  if (put.run(JSON.stringify(chat), chat.id, chat.rev).changes !== 1) {
+  let saved = false;
+  for (let attempt = 0; attempt < 3; attempt++) {
+    if (put.run(JSON.stringify(chat), chat.id, chat.rev).changes === 1) {
+      chat.rev++;
+      saved = true;
+      break;
+    }
+    const latest = readChat(get.get(chat.id));
+    if (!latest) break;
+    const curLen = Array.isArray(chat.messages) ? chat.messages.length : 0;
+    const dbLen = Array.isArray(latest.messages) ? latest.messages.length : 0;
+    if (dbLen > curLen) break;
+    // Same-process metadata update (e.g. background dynamic title / pin / archive while turn is running or steering)
+    if (!chat.customTitle && latest.title && latest.title !== '新对话' && latest.title !== chat.title) {
+      chat.title = latest.title;
+      if (latest.customTitle) chat.customTitle = true;
+    }
+    if (Array.isArray(latest.titleHistory) && latest.titleHistory.length > (chat.titleHistory?.length || 0)) {
+      chat.titleHistory = latest.titleHistory;
+    }
+    if (latest.archived !== undefined && chat.archived === undefined) chat.archived = latest.archived;
+    if (latest.pinned !== undefined && chat.pinned === undefined) chat.pinned = latest.pinned;
+    chat.rev = latest.rev;
+  }
+  if (!saved) {
     throw Error('会话已在另一窗口更新，请重新打开该会话。');
   }
-  chat.rev++;
   try {
     const rowOrder = Number(getChatRowOrder.get(chat.id)?.rowid) || 0;
     upsertChatIndex(chat, rowOrder, { updateFts });
