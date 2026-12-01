@@ -1320,7 +1320,9 @@ const voice = createVoiceController({
     if (!finalText) return;
     const targetRunning = jobs.has(target.id) || Boolean(target.working);
     const chosenMode = targetRunning ? prefs.busyEnter : 'normal';
+    clearLocalDraft(target.id);
     await sendDirectText(finalText, false, chosenMode, target);
+    api(`chats/${target.id}/draft`, undefined, 'DELETE', { silentError: true, skipBreadcrumb: true }).catch(() => {});
   },
   onUpdateDraft: (chatId, oldText, newText, fallbackFullText) => {
     if (!chatId) return;
@@ -3552,6 +3554,7 @@ function formatDuration(ms) {
 }
 
 let editingMessageKey = null; // `${chatId}:${msgIdx}`
+let editingBubbleWidth = 0;
 let turnNavHoverIdx = -1;
 let turnNavCandidateIdx = -1;
 let turnNavRailEngaged = false;
@@ -4020,6 +4023,8 @@ function createMessageActions(msg, msgIdx, isLatest, isUser) {
       editBtn.append(icon('edit-outline', { size: 15 }));
       editBtn.onclick = () => {
         if (!chat || running) return;
+        const bubbleEl = editBtn.closest('.msg-user')?.querySelector('.msg-user-bubble');
+        editingBubbleWidth = bubbleEl ? Math.ceil(bubbleEl.getBoundingClientRect().width) : 0;
         editingMessageKey = `${chat.id}:${msgIdx}`;
         renderMessages(false);
       };
@@ -4203,6 +4208,7 @@ function createMessageArticle(msg, msgIdx, isLatest, isLiveAssistant) {
     const isEditing = Boolean(chat && editingMessageKey === `${chat.id}:${msgIdx}`);
     if (isEditing) {
       const editBox = domEl('div', 'msg-edit-box');
+      if (editingBubbleWidth > 0) editBox.style.width = `${editingBubbleWidth}px`;
       const ta = document.createElement('textarea');
       ta.className = 'msg-edit-textarea';
       ta.value = msg.text || '';
@@ -4218,9 +4224,21 @@ function createMessageArticle(msg, msgIdx, isLatest, isLiveAssistant) {
       cancelBtn.type = 'button';
       cancelBtn.title = '取消编辑 (Esc)';
       cancelBtn.setAttribute('aria-label', '取消编辑');
-      cancelBtn.append(icon('close', { size: 14 }));
+      const closeSvg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+      closeSvg.setAttribute('viewBox', '0 0 16 16');
+      closeSvg.setAttribute('width', '14');
+      closeSvg.setAttribute('height', '14');
+      closeSvg.setAttribute('fill', 'none');
+      closeSvg.setAttribute('stroke', 'currentColor');
+      closeSvg.setAttribute('stroke-width', '1.8');
+      closeSvg.setAttribute('stroke-linecap', 'round');
+      const closePath = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+      closePath.setAttribute('d', 'M4.2 4.2L11.8 11.8M11.8 4.2L4.2 11.8');
+      closeSvg.append(closePath);
+      cancelBtn.append(closeSvg);
       cancelBtn.onclick = () => {
         editingMessageKey = null;
+        editingBubbleWidth = 0;
         renderMessages(false);
       };
       const sendBtn = domEl('button', 'msg-edit-icon-btn is-send');
@@ -9342,10 +9360,32 @@ async function renderSettingsTab(tab) {
     try {
       const skData = await (await api('skills/catalog')).json();
       cachedSkillCatalog = skData;
-      const builtins = Array.isArray(skData?.builtins) ? skData.builtins : [];
-      const skills = Array.isArray(skData?.skills) ? skData.skills : [];
+      const builtins = (Array.isArray(skData?.builtins) ? skData.builtins : []).map(item => ({
+        ...item,
+        source: 'antigravity',
+        sourceLabel: '反重力官方',
+        isSlashBuiltin: true
+      }));
+      const GPT_OFFICIAL_SKILL_FALLBACK = new Set([
+        'create-statusline', 'documents', 'excel-live-control', 'imagegen',
+        'openai-docs', 'pdf', 'presentations', 'review-agent',
+        'skill-creator', 'skill-installer', 'spreadsheets', 'template-creator', 'visualize'
+      ]);
+      const skills = (Array.isArray(skData?.skills) ? skData.skills : []).map(item => {
+        const src = item.source || (GPT_OFFICIAL_SKILL_FALLBACK.has(item.name) ? 'gpt' : 'personal');
+        return {
+          ...item,
+          source: src,
+          sourceLabel: item.sourceLabel || (src === 'antigravity' ? '反重力官方' : src === 'gpt' ? 'GPT官方' : '个人'),
+          isSlashBuiltin: false
+        };
+      });
 
-      let filter = 'all'; // all | fav | builtin | skill
+      const personalSkills = skills.filter(x => x.source === 'personal');
+      const agyItems = [...builtins, ...skills.filter(x => x.source === 'antigravity')];
+      const gptSkills = skills.filter(x => x.source === 'gpt');
+
+      let filter = 'all'; // all | personal | antigravity | gpt | fav
       let query = '';
       let expandedSkill = '';
       const detailCache = new Map();
@@ -9355,7 +9395,7 @@ async function renderSettingsTab(tab) {
       searchWrap.append(icon('search-outline', { size: 14 }));
       const searchInp = document.createElement('input');
       searchInp.type = 'search';
-      searchInp.placeholder = '搜索技能名称或用途描述…';
+      searchInp.placeholder = '搜索技能名称、来源标签或用途描述…';
       searchWrap.append(searchInp);
 
       const filterPills = domEl('div', 'mgmt-filter-pills');
@@ -9365,9 +9405,10 @@ async function renderSettingsTab(tab) {
 
       const filters = [
         ['all', `全部 (${builtins.length + skills.length})`],
-        ['fav', '收藏 ★'],
-        ['builtin', `内置命令 (${builtins.length})`],
-        ['skill', `自定义 Skills (${skills.length})`]
+        ['personal', `个人 (${personalSkills.length})`],
+        ['antigravity', `反重力官方 (${agyItems.length})`],
+        ['gpt', `GPT官方 (${gptSkills.length})`],
+        ['fav', '收藏 ★']
       ];
 
       function renderFilters() {
@@ -9380,7 +9421,10 @@ async function renderSettingsTab(tab) {
         }
       }
 
-      function makeSkillCard(item, isBuiltin) {
+      function makeSkillCard(item) {
+        const isSlashBuiltin = Boolean(item.isSlashBuiltin);
+        const src = item.source || 'personal';
+        const srcLabel = item.sourceLabel || (src === 'antigravity' ? '反重力官方' : src === 'gpt' ? 'GPT官方' : '个人');
         const favs = new Set(prefs.favoriteSkills || []);
         const isFav = favs.has(item.name);
         const card = domEl('div', 'mgmt-card' + (item.name === 'swarm' ? ' is-swarm-highlight' : ''));
@@ -9389,8 +9433,11 @@ async function renderSettingsTab(tab) {
         if (item.name === 'swarm') titleGroup.append(createBeeSprite('coordinator', 'working', { size: 'xs' }));
         titleGroup.append(
           domEl('strong', 'mgmt-card-title', '/' + item.name + (item.displayName ? ' · ' + item.displayName : '')),
-          domEl('span', 'mgmt-badge ' + (isBuiltin ? 'is-builtin' : 'is-skill'), isBuiltin ? '核心命令' : 'Skill')
+          domEl('span', `mgmt-badge is-src-${src}`, srcLabel)
         );
+        if (isSlashBuiltin) {
+          titleGroup.append(domEl('span', 'mgmt-badge is-builtin', '核心命令'));
+        }
 
         const topBtns = domEl('div', 'mgmt-card-actions');
         const favBtn = domEl('button', 'mgmt-icon-btn' + (isFav ? ' is-fav' : ''), isFav ? '★' : '☆');
@@ -9407,7 +9454,7 @@ async function renderSettingsTab(tab) {
         const desc = domEl('p', 'mgmt-card-desc', item.description || '点击挂载到对话或直接插入输入框使用');
         const foot = domEl('div', 'mgmt-card-foot');
 
-        if (!isBuiltin) {
+        if (!isSlashBuiltin) {
           const previewBtn = domEl('button', 'pill-btn', expandedSkill === item.name ? '收起说明' : '查看 SKILL.md');
           previewBtn.type = 'button';
           previewBtn.onclick = async () => {
@@ -9430,11 +9477,11 @@ async function renderSettingsTab(tab) {
           foot.append(previewBtn);
         }
 
-        const mountBtn = domEl('button', 'pill-btn is-primary', isBuiltin ? '插入到输入框' : '挂载到对话');
+        const mountBtn = domEl('button', 'pill-btn is-primary', isSlashBuiltin ? '插入到输入框' : '挂载到对话');
         mountBtn.type = 'button';
         mountBtn.onclick = () => {
           $('#settings-dialog').close();
-          if (isBuiltin) {
+          if (isSlashBuiltin) {
             insertComposerPrompt('/' + item.name + ' ', { replace: false });
           } else {
             mountToolToChat('skill', item.name, '/' + item.name);
@@ -9446,7 +9493,7 @@ async function renderSettingsTab(tab) {
 
         card.append(top, desc, foot);
 
-        if (!isBuiltin && expandedSkill === item.name) {
+        if (!isSlashBuiltin && expandedSkill === item.name) {
           const det = detailCache.get(item.name);
           const drawer = domEl('div', 'mgmt-preview-drawer');
           if (!det) drawer.append(domEl('div', 'popup-empty', '正在读取 SKILL.md…'));
@@ -9465,30 +9512,36 @@ async function renderSettingsTab(tab) {
         contentHost.replaceChildren();
         const q = query.trim().toLowerCase();
         const favs = new Set(prefs.favoriteSkills || []);
-        const matchFn = (x) => !q || x.name.toLowerCase().includes(q) || (x.displayName || '').toLowerCase().includes(q) || (x.description || '').toLowerCase().includes(q);
+        const matchFn = (x) => !q
+          || x.name.toLowerCase().includes(q)
+          || (x.displayName || '').toLowerCase().includes(q)
+          || (x.description || '').toLowerCase().includes(q)
+          || (x.sourceLabel || '').toLowerCase().includes(q);
         const sortFav = (arr) => [...arr].sort((a, b) => (favs.has(b.name) ? 1 : 0) - (favs.has(a.name) ? 1 : 0));
 
-        const showBuiltins = (filter === 'all' || filter === 'builtin' || filter === 'fav')
-          ? sortFav(builtins.filter(x => matchFn(x) && (filter !== 'fav' || favs.has(x.name))))
-          : [];
-        const showSkills = (filter === 'all' || filter === 'skill' || filter === 'fav')
-          ? sortFav(skills.filter(x => matchFn(x) && (filter !== 'fav' || favs.has(x.name))))
-          : [];
+        const filterGroup = (arr, srcKey) => {
+          if (filter !== 'all' && filter !== 'fav' && filter !== srcKey) return [];
+          return sortFav(arr.filter(x => matchFn(x) && (filter !== 'fav' || favs.has(x.name))));
+        };
 
-        if (!showBuiltins.length && !showSkills.length) {
+        const showPersonal = filterGroup(personalSkills, 'personal');
+        const showAgy = filterGroup(agyItems, 'antigravity');
+        const showGpt = filterGroup(gptSkills, 'gpt');
+
+        if (!showPersonal.length && !showAgy.length && !showGpt.length) {
           contentHost.append(domEl('div', 'popup-empty', filter === 'fav' ? '还没有收藏任何技能，点击卡片右上角 ☆ 即可收藏' : '没有匹配的技能或命令'));
           return;
         }
-        if (showBuiltins.length) {
-          contentHost.append(domEl('div', 'mgmt-group-label', `Antigravity 内置核心命令 (${showBuiltins.length})`));
+        const sections = [
+          [showPersonal, `个人 Skills (${showPersonal.length})`],
+          [showAgy, `反重力官方 · 内置命令与 Skills (${showAgy.length})`],
+          [showGpt, `GPT官方 · 内置 Skills (${showGpt.length})`]
+        ];
+        for (const [items, heading] of sections) {
+          if (!items.length) continue;
+          contentHost.append(domEl('div', 'mgmt-group-label', heading));
           const g = domEl('div', 'mgmt-grid');
-          for (const item of showBuiltins) g.append(makeSkillCard(item, true));
-          contentHost.append(g);
-        }
-        if (showSkills.length) {
-          contentHost.append(domEl('div', 'mgmt-group-label', `本机 Skills 技能库 (${showSkills.length})`));
-          const g = domEl('div', 'mgmt-grid');
-          for (const item of showSkills) g.append(makeSkillCard(item, false));
+          for (const item of items) g.append(makeSkillCard(item));
           contentHost.append(g);
         }
       }
@@ -9509,7 +9562,42 @@ async function renderSettingsTab(tab) {
       let mcpList = Array.isArray(mcpData?.mcp) ? mcpData.mcp : [];
       cachedMcpCatalog = mcpList;
 
-      let filter = 'all'; // all | enabled | disabled | fav
+      function buildBuiltinMcps() {
+        const fastOn = prefs.fastMcpEnabled !== false;
+        return [
+          {
+            id: 'workbench_fast',
+            displayName: '批处理提速插件',
+            description: '零外部依赖内置 MCP，提供 batch_read_files（一次读 12 文件）、batch_search（并发多词搜索）、workspace_outline（目录+符号大纲）与 batch_edit_and_check（原子多文件修改+校验），把多轮探索合并成 1 轮。',
+            source: 'antigravity',
+            sourceLabel: '反重力官方',
+            enabled: fastOn,
+            transport: 'stdio',
+            builtinType: 'workbench_fast'
+          },
+          {
+            id: 'workbench_chats',
+            displayName: '跨会话协作与历史检索',
+            description: '工作台内置 MCP，支持列出/搜索/读取历史对话，并可跨会话发送消息、创建与归档对话，实现多对话协作。',
+            source: 'antigravity',
+            sourceLabel: '反重力官方',
+            enabled: true,
+            transport: 'stdio',
+            builtinType: 'workbench_chats'
+          }
+        ];
+      }
+
+      function allMcpItems() {
+        const normalizedConfigured = mcpList.map(m => ({
+          ...m,
+          source: m.source || 'personal',
+          sourceLabel: m.sourceLabel || (m.source === 'antigravity' ? '反重力官方' : m.source === 'gpt' ? 'GPT官方' : '个人')
+        }));
+        return [...normalizedConfigured, ...buildBuiltinMcps()];
+      }
+
+      let filter = 'all'; // all | personal | antigravity | gpt | enabled | disabled | fav
       let query = '';
 
       const toolbar = domEl('div', 'mgmt-toolbar');
@@ -9517,46 +9605,29 @@ async function renderSettingsTab(tab) {
       searchWrap.append(icon('search-outline', { size: 14 }));
       const searchInp = document.createElement('input');
       searchInp.type = 'search';
-      searchInp.placeholder = '搜索 MCP 中文名、ID 或功能描述…';
+      searchInp.placeholder = '搜索 MCP 中文名、ID、来源标签或功能描述…';
       searchWrap.append(searchInp);
 
       const filterPills = domEl('div', 'mgmt-filter-pills');
-      const hintBar = domEl('div', 'mgmt-tip-banner', '本机 MCP 插件已在本地运行，可直接通过顶部开关启停，或点击「挂载到对话」像 GPT 工具一样轻松调用（也可在输入框按 @ 或点左下角「工具」）。');
-
-      // Built-in Zero-Dep Batch Acceleration MCP (`workbench_fast`) toggle card
-      const fastCard = domEl('div', 'mgmt-card is-builtin-fast');
-      const fastTop = domEl('div', 'mgmt-card-top');
-      const fastTitleGrp = domEl('div', 'mgmt-card-title-group');
-      const fastOn = prefs.fastMcpEnabled !== false;
-      fastTitleGrp.append(
-        domEl('strong', 'mgmt-card-title', '内置批处理提速插件 (workbench_fast)'),
-        domEl('span', 'mgmt-badge ' + (fastOn ? 'is-ok' : 'is-muted'), fastOn ? '已自动挂载' : '已关闭'),
-        domEl('span', 'mgmt-badge is-builtin', '提速 · 省额度')
-      );
-      const fastSw = document.createElement('input');
-      fastSw.type = 'checkbox';
-      fastSw.className = 'mgmt-switch';
-      fastSw.checked = fastOn;
-      fastSw.title = '开启后新会话将自动挂载批处理读/搜/改/验工具';
-      fastSw.onchange = () => {
-        void savePreferences({ fastMcpEnabled: fastSw.checked });
-        showToast(fastSw.checked ? '已开启批处理加速 MCP（新会话生效）' : '已关闭批处理加速 MCP（新会话生效）', 'success');
-        void renderSettingsTab('mcp');
-      };
-      fastTop.append(fastTitleGrp, fastSw);
-      const fastDesc = domEl('p', 'mgmt-card-desc', '零外部依赖内置 MCP，提供 batch_read_files（一次读 12 文件）、batch_search（并发多词搜索）、workspace_outline（目录+符号大纲）与 batch_edit_and_check（原子多文件修改+校验），把多轮探索合并成 1 轮。');
-      fastCard.append(fastTop, fastDesc);
+      const hintBar = domEl('div', 'mgmt-tip-banner', '已按来源自动分类为「个人」「反重力官方」「GPT官方」。可直接通过开关启停，或点击「挂载到对话」调用（也可在输入框按 @ 或点左下角「工具」）。');
 
       const contentHost = domEl('div', 'mgmt-content-host');
       toolbar.append(searchWrap, filterPills);
-      body.replaceChildren(hintBar, fastCard, toolbar, contentHost);
+      body.replaceChildren(hintBar, toolbar, contentHost);
 
       function renderFilters() {
-        const enabledCnt = mcpList.filter(m => m.enabled !== false).length;
-        const disabledCnt = mcpList.length - enabledCnt;
+        const items = allMcpItems();
+        const personalCnt = items.filter(m => m.source === 'personal').length;
+        const agyCnt = items.filter(m => m.source === 'antigravity').length;
+        const gptCnt = items.filter(m => m.source === 'gpt').length;
+        const enabledCnt = items.filter(m => m.enabled !== false).length;
+        const disabledCnt = items.length - enabledCnt;
         filterPills.replaceChildren();
         for (const [id, label] of [
-          ['all', `全部 (${mcpList.length})`],
+          ['all', `全部 (${items.length})`],
+          ['personal', `个人 (${personalCnt})`],
+          ['antigravity', `反重力官方 (${agyCnt})`],
+          ['gpt', `GPT官方 (${gptCnt})`],
           ['enabled', `已启用 (${enabledCnt})`],
           ['disabled', `已停用 (${disabledCnt})`],
           ['fav', '收藏 ★']
@@ -9568,42 +9639,25 @@ async function renderSettingsTab(tab) {
         }
       }
 
-      function renderList() {
-        contentHost.replaceChildren();
-        const q = query.trim().toLowerCase();
-        const favs = new Set(prefs.favoriteMcps || []);
-        const filtered = mcpList
-          .filter(m => {
-            if (filter === 'enabled' && m.enabled === false) return false;
-            if (filter === 'disabled' && m.enabled !== false) return false;
-            if (filter === 'fav' && !favs.has(m.id)) return false;
-            if (!q) return true;
-            return m.id.toLowerCase().includes(q)
-              || (m.displayName || '').toLowerCase().includes(q)
-              || (m.description || '').toLowerCase().includes(q);
-          })
-          .sort((a, b) => (favs.has(b.id) ? 1 : 0) - (favs.has(a.id) ? 1 : 0));
+      function makeMcpCard(item, favs) {
+        const enabled = item.enabled !== false;
+        const isFav = favs.has(item.id);
+        const src = item.source || 'personal';
+        const srcLabel = item.sourceLabel || (src === 'antigravity' ? '反重力官方' : src === 'gpt' ? 'GPT官方' : '个人');
+        const isBuiltin = Boolean(item.builtinType);
+        const card = domEl('div', 'mgmt-card' + (isBuiltin ? ' is-builtin-fast' : '') + (enabled ? '' : ' is-disabled'));
 
-        if (!filtered.length) {
-          contentHost.append(domEl('div', 'popup-empty', filter === 'fav' ? '还没有收藏任何 MCP 插件，点击 ☆ 即可置顶' : '没有匹配的 MCP 插件'));
-          return;
-        }
+        const top = domEl('div', 'mgmt-card-top');
+        const titleGroup = domEl('div', 'mgmt-card-title-group');
+        titleGroup.append(
+          domEl('strong', 'mgmt-card-title', item.displayName || item.id),
+          domEl('span', `mgmt-badge is-src-${src}`, srcLabel),
+          domEl('span', 'mgmt-badge ' + (enabled ? 'is-ok' : 'is-muted'), isBuiltin ? (enabled ? '已自动挂载' : '已关闭') : (enabled ? '已启用' : '已停用')),
+          domEl('span', 'mgmt-badge is-transport', (item.transport || 'stdio').toUpperCase())
+        );
 
-        const grid = domEl('div', 'mgmt-grid');
-        for (const item of filtered) {
-          const enabled = item.enabled !== false;
-          const isFav = favs.has(item.id);
-          const card = domEl('div', 'mgmt-card' + (enabled ? '' : ' is-disabled'));
-
-          const top = domEl('div', 'mgmt-card-top');
-          const titleGroup = domEl('div', 'mgmt-card-title-group');
-          titleGroup.append(
-            domEl('strong', 'mgmt-card-title', item.displayName || item.id),
-            domEl('span', 'mgmt-badge ' + (enabled ? 'is-ok' : 'is-muted'), enabled ? '已启用' : '已停用'),
-            domEl('span', 'mgmt-badge is-transport', (item.transport || 'stdio').toUpperCase())
-          );
-
-          const controls = domEl('div', 'mgmt-card-actions');
+        const controls = domEl('div', 'mgmt-card-actions');
+        if (!isBuiltin) {
           const favBtn = domEl('button', 'mgmt-icon-btn' + (isFav ? ' is-fav' : ''), isFav ? '★' : '☆');
           favBtn.type = 'button';
           favBtn.title = isFav ? '取消收藏' : '收藏到常用工具';
@@ -9612,7 +9666,23 @@ async function renderSettingsTab(tab) {
             showToast(added ? `已收藏 ${item.displayName || item.id}` : `已取消收藏 ${item.displayName || item.id}`);
             renderList();
           };
+          controls.append(favBtn);
+        }
 
+        if (item.builtinType === 'workbench_fast') {
+          const fastSw = document.createElement('input');
+          fastSw.type = 'checkbox';
+          fastSw.className = 'mgmt-switch';
+          fastSw.checked = enabled;
+          fastSw.title = '开启后新会话将自动挂载批处理读/搜/改/验工具';
+          fastSw.onchange = () => {
+            void savePreferences({ fastMcpEnabled: fastSw.checked });
+            showToast(fastSw.checked ? '已开启批处理加速 MCP（新会话生效）' : '已关闭批处理加速 MCP（新会话生效）', 'success');
+            renderFilters();
+            renderList();
+          };
+          controls.append(fastSw);
+        } else if (!isBuiltin) {
           const sw = document.createElement('input');
           sw.type = 'checkbox';
           sw.className = 'mgmt-switch';
@@ -9636,13 +9706,16 @@ async function renderSettingsTab(tab) {
               sw.disabled = false;
             }
           };
+          controls.append(sw);
+        }
 
-          controls.append(favBtn, sw);
-          top.append(titleGroup, controls);
+        top.append(titleGroup, controls);
 
-          const idLine = domEl('code', 'mcp-card-id', item.id);
-          const desc = domEl('p', 'mgmt-card-desc', item.description || '本地 MCP 工具服务');
+        const idLine = domEl('code', 'mcp-card-id', item.id);
+        const desc = domEl('p', 'mgmt-card-desc', item.description || '本地 MCP 工具服务');
+        card.append(top, idLine, desc);
 
+        if (!isBuiltin) {
           const foot = domEl('div', 'mgmt-card-foot');
           const mountBtn = domEl('button', 'pill-btn is-primary', '挂载到对话');
           mountBtn.type = 'button';
@@ -9654,11 +9727,50 @@ async function renderSettingsTab(tab) {
             $('#input').focus();
           };
           foot.append(mountBtn);
-
-          card.append(top, idLine, desc, foot);
-          grid.append(card);
+          card.append(foot);
         }
-        contentHost.append(grid);
+
+        return card;
+      }
+
+      function renderList() {
+        contentHost.replaceChildren();
+        const q = query.trim().toLowerCase();
+        const favs = new Set(prefs.favoriteMcps || []);
+        const filtered = allMcpItems()
+          .filter(m => {
+            if (filter === 'personal' && m.source !== 'personal') return false;
+            if (filter === 'antigravity' && m.source !== 'antigravity') return false;
+            if (filter === 'gpt' && m.source !== 'gpt') return false;
+            if (filter === 'enabled' && m.enabled === false) return false;
+            if (filter === 'disabled' && m.enabled !== false) return false;
+            if (filter === 'fav' && !favs.has(m.id)) return false;
+            if (!q) return true;
+            return m.id.toLowerCase().includes(q)
+              || (m.displayName || '').toLowerCase().includes(q)
+              || (m.description || '').toLowerCase().includes(q)
+              || (m.sourceLabel || '').toLowerCase().includes(q);
+          })
+          .sort((a, b) => (favs.has(b.id) ? 1 : 0) - (favs.has(a.id) ? 1 : 0));
+
+        if (!filtered.length) {
+          contentHost.append(domEl('div', 'popup-empty', filter === 'fav' ? '还没有收藏任何 MCP 插件，点击 ☆ 即可置顶' : '没有匹配的 MCP 插件'));
+          return;
+        }
+
+        const groups = [
+          ['personal', '个人 MCP 插件'],
+          ['antigravity', '反重力官方 · 内置 MCP'],
+          ['gpt', 'GPT官方 · 内置 MCP']
+        ];
+        for (const [srcKey, label] of groups) {
+          const items = filtered.filter(m => m.source === srcKey);
+          if (!items.length) continue;
+          contentHost.append(domEl('div', 'mgmt-group-label', `${label} (${items.length})`));
+          const grid = domEl('div', 'mgmt-grid');
+          for (const item of items) grid.append(makeMcpCard(item, favs));
+          contentHost.append(grid);
+        }
       }
 
       searchInp.oninput = () => { query = searchInp.value; renderList(); };
