@@ -10,7 +10,7 @@ import { createBeeSprite } from './swarm-view.js';
 import { createVoiceController } from './voice.js?v=ag4';
 import { createErrorCenter, WorkbenchApiError } from './error-center.js';
 import { createSafeGuard } from './safe-guard.js?v=ag14';
-import { initLiquidGlass } from './liquid-glass.js?v=ag25';
+import { initLiquidGlass } from './liquid-glass.js?v=ag26';
 import { WORKBENCH_RELEASE } from './version.js?v=ag20';
 
 const guard = createSafeGuard({

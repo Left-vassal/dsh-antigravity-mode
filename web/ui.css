@@ -11822,79 +11822,12 @@ body[data-ds-dark-theme] .ag-info-popover {
 }
 
 /* ============================================================================
-   Apple Liquid Glass v2.1: Restrained Inertial Spring Physics, Subtle Fresnel
-   Prismatic Rim & Unified Sidebar Hover/Active Geometry
+   Unified Sidebar Hover/Active Geometry (Clean, zero rainbow/jelly gimmicks)
    ============================================================================ */
-
-/* Fix: Unify sidebar hover vs active width & corner radius (remove border-inline clip mismatch) */
 .ws-row,
 .session-row {
   border-inline: none !important;
   margin-inline: var(--dsh-sidebar-paint-inset);
   background-clip: border-box !important;
   border-radius: var(--ag-r-sidebar-item) !important;
-}
-
-/* Subtle cursor-reactive Fresnel rim on composer & pills (restrained, never garish) */
-.composer-card,
-.header-pill-btn,
-.header-ws-chip,
-.chip-trigger,
-.pill-btn,
-#send {
-  position: relative;
-}
-
-.composer-card::after {
-  content: "";
-  position: absolute;
-  inset: 0;
-  border-radius: inherit;
-  padding: 1px;
-  pointer-events: none;
-  z-index: 3;
-  background: conic-gradient(
-    from var(--lg-angle, 135deg) at 50% 50%,
-    rgba(255, 255, 255, 0.04) 0deg,
-    rgba(125, 211, 252, 0.24) 60deg,
-    rgba(165, 180, 252, 0.26) 120deg,
-    rgba(244, 114, 182, 0.16) 180deg,
-    rgba(255, 255, 255, 0.08) 260deg,
-    rgba(255, 255, 255, 0.04) 360deg
-  );
-  -webkit-mask: linear-gradient(#fff 0 0) content-box, linear-gradient(#fff 0 0);
-  -webkit-mask-composite: xor;
-  mask: linear-gradient(#fff 0 0) content-box, linear-gradient(#fff 0 0);
-  mask-composite: exclude;
-  opacity: 0.28;
-  transition: opacity 220ms ease;
-}
-
-body[data-ds-dark-theme] .composer-card::after {
-  opacity: 0.36;
-}
-
-.composer-card.is-lg-hover::after,
-.composer-card:focus-within::after {
-  opacity: 0.72;
-}
-
-/* Critically-damped velocity-driven spring transform (no cartoon jelly wobble) */
-.header-pill-btn,
-.header-ws-chip,
-.chip-trigger,
-.pill-btn,
-#send {
-  will-change: transform;
-  transform: translate3d(var(--lg-tx, 0px), var(--lg-ty, 0px), 0) scale(var(--lg-scale, 1));
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .header-pill-btn,
-  .header-ws-chip,
-  .chip-trigger,
-  .pill-btn,
-  #send {
-    transform: none !important;
-  }
 }
