@@ -9398,14 +9398,17 @@ dialog[data-severity="warning"] .err-dialog-icon {
   overflow-x: visible;
   scrollbar-width: none;
   padding: 6px 6px 6px 2px;
-  opacity: 0.32;
-  transition: opacity 180ms ease;
+  opacity: 0.24;
+  transform: translateX(-1.5px);
+  transition: opacity 220ms ease, transform 220ms ease;
 }
 
-.turn-nav:hover .turn-rail,
-.turn-rail:hover,
+.turn-rail.is-engaged,
 .turn-rail:focus-within {
   opacity: 1;
+  transform: translateX(0);
+  transition: opacity 420ms cubic-bezier(0.42, 0, 0.16, 1),
+              transform 420ms cubic-bezier(0.42, 0, 0.16, 1);
 }
 
 .turn-rail::-webkit-scrollbar {
@@ -9436,11 +9439,18 @@ dialog[data-severity="warning"] .err-dialog-icon {
   height: 2.5px;
   border-radius: 999px;
   background: var(--dsw-alias-label-primary);
-  opacity: var(--tick-op, 0.28);
-  transition: width 140ms cubic-bezier(0.2, 0.8, 0.2, 1),
-              opacity 140ms ease,
-              background-color 140ms ease,
-              height 140ms ease;
+  opacity: var(--tick-op, 0.22);
+  transition: width 220ms cubic-bezier(0.25, 0.8, 0.25, 1),
+              opacity 220ms ease,
+              background-color 180ms ease,
+              height 180ms ease;
+}
+
+.turn-rail.is-engaged .turn-tick-bar {
+  transition: width 360ms cubic-bezier(0.42, 0, 0.16, 1),
+              opacity 340ms cubic-bezier(0.42, 0, 0.16, 1),
+              background-color 220ms ease,
+              height 240ms cubic-bezier(0.42, 0, 0.16, 1);
 }
 
 .turn-tick.is-hover .turn-tick-bar,
@@ -9473,7 +9483,17 @@ dialog[data-severity="warning"] .err-dialog-icon {
   gap: 8px;
   cursor: pointer;
   user-select: none;
-  transition: top 120ms cubic-bezier(0.2, 0.8, 0.2, 1);
+  opacity: 0;
+  transform: translateX(-6px) scale(0.975);
+  transform-origin: left center;
+  transition: top 180ms cubic-bezier(0.22, 1, 0.36, 1),
+              opacity 240ms cubic-bezier(0.38, 0, 0.16, 1),
+              transform 260ms cubic-bezier(0.38, 0, 0.16, 1);
+}
+
+.turn-preview-card.is-visible {
+  opacity: 1;
+  transform: translateX(0) scale(1);
 }
 
 .turn-preview-card[hidden] {
@@ -9555,24 +9575,37 @@ dialog[data-severity="warning"] .err-dialog-icon {
   animation: jump-flash 1200ms ease-out;
 }
 
-/* Historical User Message In-Place Edit Box */
+/* Historical User Message In-Place Edit Box (Unified Minimal Workbench Style) */
 .msg-edit-box {
   width: min(100%, calc(var(--dsh-chat-content-width, 760px) * 0.82));
   align-self: flex-end;
   display: flex;
   flex-direction: column;
-  gap: 10px;
-  padding: 12px 16px 10px;
-  border-radius: var(--dsw-radius-xl);
-  border: 1px solid var(--dsw-alias-border-l2);
-  background: var(--dsw-specific-bubble);
-  box-shadow: var(--dsw-shadow-lv1);
-  transition: border-color 140ms ease, box-shadow 140ms ease;
+  gap: 8px;
+  padding: 12px 14px 10px 16px;
+  border-radius: 18px;
+  border: 0.5px solid var(--dsw-alias-border-l2);
+  background: rgba(255, 255, 255, 0.82);
+  backdrop-filter: blur(20px) saturate(180%);
+  -webkit-backdrop-filter: blur(20px) saturate(180%);
+  box-shadow: 0 2px 12px rgba(0, 0, 0, 0.06), inset 0 0.5px 0 rgba(255, 255, 255, 0.85);
+  transition: border-color 140ms ease, box-shadow 140ms ease, background-color 140ms ease;
+}
+
+body[data-ds-dark-theme] .msg-edit-box {
+  background: rgba(28, 28, 32, 0.86);
+  border-color: rgba(255, 255, 255, 0.12);
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.36), inset 0 0.5px 0 rgba(255, 255, 255, 0.08);
 }
 
 .msg-edit-box:focus-within {
-  border-color: color-mix(in srgb, var(--dsw-alias-button-info-fill) 60%, var(--dsw-alias-border-l2));
-  box-shadow: 0 0 0 3px color-mix(in srgb, var(--dsw-alias-button-info-fill) 16%, transparent);
+  border-color: rgba(0, 0, 0, 0.22);
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.08), inset 0 0.5px 0 rgba(255, 255, 255, 0.9);
+}
+
+body[data-ds-dark-theme] .msg-edit-box:focus-within {
+  border-color: rgba(255, 255, 255, 0.22);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45), inset 0 0.5px 0 rgba(255, 255, 255, 0.12);
 }
 
 .msg-edit-textarea {
@@ -9594,37 +9627,55 @@ dialog[data-severity="warning"] .err-dialog-icon {
   display: flex;
   align-items: center;
   justify-content: flex-end;
-  gap: 8px;
+  gap: 6px;
 }
 
 .msg-edit-actions {
   display: inline-flex;
   align-items: center;
-  gap: 8px;
+  gap: 6px;
 }
 
-.msg-edit-actions .pill-btn {
-  height: 30px;
-  padding: 0 14px;
+.msg-edit-icon-btn {
+  width: 28px;
+  height: 28px;
+  padding: 0;
   border-radius: 999px;
-  font-size: 12.5px;
-  font-weight: 500;
-  transition: background-color 120ms ease, border-color 120ms ease, transform 80ms ease;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  border: 0.5px solid transparent;
+  transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease, opacity 140ms ease;
 }
 
-.msg-edit-actions .pill-btn:not(.is-primary) {
+.msg-edit-icon-btn.is-cancel {
   background: transparent;
-  border-color: var(--dsw-alias-border-l2);
   color: var(--dsw-alias-label-secondary);
 }
 
-.msg-edit-actions .pill-btn:not(.is-primary):hover {
+.msg-edit-icon-btn.is-cancel:hover {
   background: var(--dsw-alias-interactive-bg-hover);
   color: var(--dsw-alias-label-primary);
 }
 
-.msg-edit-actions .pill-btn:active {
-  transform: scale(0.98);
+.msg-edit-icon-btn.is-send {
+  background: var(--dsw-alias-button-primary-fill, #1d1d1f);
+  color: var(--dsw-alias-label-on-color, #ffffff);
+}
+
+body[data-ds-dark-theme] .msg-edit-icon-btn.is-send {
+  background: #f5f5f7;
+  color: #111114;
+}
+
+.msg-edit-icon-btn.is-send:hover {
+  opacity: 0.88;
+}
+
+.msg-edit-icon-btn svg {
+  width: 14px;
+  height: 14px;
 }
 
 /* Upgraded Deep Context Popover */

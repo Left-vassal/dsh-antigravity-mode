@@ -3553,6 +3553,11 @@ function formatDuration(ms) {
 
 let editingMessageKey = null; // `${chatId}:${msgIdx}`
 let turnNavHoverIdx = -1;
+let turnNavCandidateIdx = -1;
+let turnNavRailEngaged = false;
+let turnNavPreviewOpened = false;
+let turnNavRailDelayTimer = null;
+let turnNavCardDelayTimer = null;
 let turnNavHideTimer = null;
 let turnNavTurns = [];
 let activeTurnMsgIdx = -1;
@@ -3650,12 +3655,13 @@ function applyTurnTickStyles() {
   if (!ticks.length) return;
   const bookmarks = chat ? getChatTurnBookmarks(chat.id) : new Set();
   const activePos = turnNavTurns.findIndex(t => t.idx === activeTurnMsgIdx);
-  const focusPos = turnNavHoverIdx >= 0 ? turnNavHoverIdx : activePos;
+  const effectiveHoverIdx = turnNavRailEngaged ? turnNavHoverIdx : -1;
+  const focusPos = effectiveHoverIdx >= 0 ? effectiveHoverIdx : activePos;
 
   ticks.forEach((btn, i) => {
     const t = turnNavTurns[i];
     const isActive = t && t.idx === activeTurnMsgIdx;
-    const isHover = i === turnNavHoverIdx;
+    const isHover = i === effectiveHoverIdx;
     const isBookmarked = t && bookmarks.has(t.idx);
     btn.classList.toggle('is-active', Boolean(isActive));
     btn.classList.toggle('is-hover', isHover);
@@ -3663,37 +3669,59 @@ function applyTurnTickStyles() {
 
     const dist = focusPos >= 0 ? Math.abs(i - focusPos) : 99;
     let w = 8;
-    let op = 0.28;
-    if (turnNavHoverIdx >= 0) {
-      if (dist === 0) { w = 26; op = 1; }
-      else if (dist === 1) { w = 18; op = 0.62; }
-      else if (dist === 2) { w = 13; op = 0.44; }
-      else if (dist === 3) { w = 10; op = 0.34; }
-      else { w = isBookmarked ? 12 : 8; op = isBookmarked ? 0.65 : 0.24; }
+    let op = 0.24;
+    if (effectiveHoverIdx >= 0) {
+      if (dist === 0) { w = 24; op = 0.96; }
+      else if (dist === 1) { w = 17; op = 0.58; }
+      else if (dist === 2) { w = 12; op = 0.40; }
+      else if (dist === 3) { w = 9.5; op = 0.30; }
+      else { w = isBookmarked ? 12 : 8; op = isBookmarked ? 0.62 : 0.22; }
     } else {
-      if (isActive) { w = 22; op = 0.96; }
-      else if (dist === 1) { w = 13; op = 0.48; }
-      else if (isBookmarked) { w = 14; op = 0.72; }
-      else { w = 8; op = 0.26; }
+      if (isActive) { w = 18; op = 0.72; }
+      else if (dist === 1) { w = 11; op = 0.36; }
+      else if (isBookmarked) { w = 13; op = 0.62; }
+      else { w = 8; op = 0.22; }
     }
     btn.style.setProperty('--tick-w', `${w}px`);
     btn.style.setProperty('--tick-op', String(op));
   });
 }
 
+function clearTurnNavPendingTimers() {
+  if (turnNavRailDelayTimer) {
+    clearTimeout(turnNavRailDelayTimer);
+    turnNavRailDelayTimer = null;
+  }
+  if (turnNavCardDelayTimer) {
+    clearTimeout(turnNavCardDelayTimer);
+    turnNavCardDelayTimer = null;
+  }
+}
+
 function hideTurnPreviewCard() {
+  clearTurnNavPendingTimers();
   turnNavHoverIdx = -1;
-  const card = $('#turn-nav')?.querySelector('.turn-preview-card');
-  if (card) card.hidden = true;
+  turnNavCandidateIdx = -1;
+  turnNavRailEngaged = false;
+  turnNavPreviewOpened = false;
+  const host = $('#turn-nav');
+  const rail = host?.querySelector('.turn-rail');
+  if (rail) rail.classList.remove('is-engaged');
+  const card = host?.querySelector('.turn-preview-card');
+  if (card) {
+    card.classList.remove('is-visible');
+    card.hidden = true;
+  }
   applyTurnTickStyles();
 }
 
 function scheduleHideTurnPreview() {
+  clearTurnNavPendingTimers();
   if (turnNavHideTimer) clearTimeout(turnNavHideTimer);
   turnNavHideTimer = setTimeout(() => {
     turnNavHideTimer = null;
     hideTurnPreviewCard();
-  }, 130);
+  }, 140);
 }
 
 function cancelHideTurnPreview() {
@@ -3703,18 +3731,70 @@ function cancelHideTurnPreview() {
   }
 }
 
+function handleTurnTickEnter(posIdx, { immediate = false } = {}) {
+  cancelHideTurnPreview();
+  turnNavCandidateIdx = posIdx;
+
+  const host = $('#turn-nav');
+  if (!host || host.hidden) return;
+  const rail = host.querySelector('.turn-rail');
+
+  if (immediate) {
+    clearTurnNavPendingTimers();
+    turnNavRailEngaged = true;
+    turnNavHoverIdx = posIdx;
+    rail?.classList.add('is-engaged');
+    applyTurnTickStyles();
+    showTurnPreviewAt(posIdx);
+    return;
+  }
+
+  // 1. Left tick-rail feedback: wait 300ms before engaging wave expansion
+  if (turnNavRailEngaged) {
+    turnNavHoverIdx = posIdx;
+    rail?.classList.add('is-engaged');
+    applyTurnTickStyles();
+  } else if (!turnNavRailDelayTimer) {
+    turnNavRailDelayTimer = setTimeout(() => {
+      turnNavRailDelayTimer = null;
+      if (turnNavCandidateIdx < 0) return;
+      turnNavRailEngaged = true;
+      turnNavHoverIdx = turnNavCandidateIdx;
+      host.querySelector('.turn-rail')?.classList.add('is-engaged');
+      applyTurnTickStyles();
+    }, 300);
+  }
+
+  // 2. Preview popup card: wait 520ms (>= 0.5s) before popping open
+  if (turnNavPreviewOpened) {
+    showTurnPreviewAt(posIdx);
+  } else {
+    if (turnNavCardDelayTimer) clearTimeout(turnNavCardDelayTimer);
+    turnNavCardDelayTimer = setTimeout(() => {
+      turnNavCardDelayTimer = null;
+      if (turnNavCandidateIdx < 0) return;
+      showTurnPreviewAt(turnNavCandidateIdx);
+    }, 520);
+  }
+}
+
 function showTurnPreviewAt(posIdx) {
   cancelHideTurnPreview();
   const host = $('#turn-nav');
   if (!host || host.hidden) return;
   const t = turnNavTurns[posIdx];
   if (!t) return;
+  turnNavRailEngaged = true;
   turnNavHoverIdx = posIdx;
+  host.querySelector('.turn-rail')?.classList.add('is-engaged');
   applyTurnTickStyles();
 
   const card = host.querySelector('.turn-preview-card');
   const tickBtn = host.querySelectorAll('.turn-tick')[posIdx];
   if (!card || !tickBtn) return;
+
+  const wasAlreadyOpen = turnNavPreviewOpened && !card.hidden;
+  turnNavPreviewOpened = true;
 
   const isBookmarked = chat ? getChatTurnBookmarks(chat.id).has(t.idx) : false;
   card.replaceChildren();
@@ -3749,6 +3829,14 @@ function showTurnPreviewAt(posIdx) {
   };
 
   card.hidden = false;
+  if (wasAlreadyOpen) {
+    card.classList.add('is-visible');
+  } else {
+    card.classList.remove('is-visible');
+    requestAnimationFrame(() => {
+      if (!card.hidden) card.classList.add('is-visible');
+    });
+  }
 
   // Position card vertically aligned with the hovered tick, clamped inside .center-col
   const hostRect = host.getBoundingClientRect();
@@ -3816,23 +3904,27 @@ function renderTurnNavigator() {
   }
   turnNavTurns = userTurns;
   if (activeProjectHubPath || userTurns.length < 2) {
+    clearTurnNavPendingTimers();
     host.hidden = true;
     host.replaceChildren();
     turnNavHoverIdx = -1;
+    turnNavCandidateIdx = -1;
+    turnNavRailEngaged = false;
+    turnNavPreviewOpened = false;
     return;
   }
   host.hidden = false;
   host.replaceChildren();
 
-  const rail = domEl('div', 'turn-rail');
+  const rail = domEl('div', 'turn-rail' + (turnNavRailEngaged ? ' is-engaged' : ''));
   userTurns.forEach((t, posIdx) => {
     const tick = document.createElement('button');
     tick.type = 'button';
     tick.className = 'turn-tick';
     tick.setAttribute('aria-label', `第 ${t.num} 轮：${t.question.slice(0, 40)}`);
     tick.append(domEl('span', 'turn-tick-bar'));
-    tick.onmouseenter = () => showTurnPreviewAt(posIdx);
-    tick.onfocus = () => showTurnPreviewAt(posIdx);
+    tick.onmouseenter = () => handleTurnTickEnter(posIdx);
+    tick.onfocus = () => handleTurnTickEnter(posIdx, { immediate: true });
     tick.onclick = () => {
       jumpToTurnMessage(t.idx);
       hideTurnPreviewCard();
@@ -3845,7 +3937,18 @@ function renderTurnNavigator() {
   card.onmouseenter = () => cancelHideTurnPreview();
   card.onmouseleave = () => scheduleHideTurnPreview();
 
-  rail.onmouseenter = () => cancelHideTurnPreview();
+  rail.onmouseenter = () => {
+    cancelHideTurnPreview();
+    if (!turnNavRailEngaged && !turnNavRailDelayTimer) {
+      turnNavRailDelayTimer = setTimeout(() => {
+        turnNavRailDelayTimer = null;
+        turnNavRailEngaged = true;
+        if (turnNavCandidateIdx >= 0) turnNavHoverIdx = turnNavCandidateIdx;
+        rail.classList.add('is-engaged');
+        applyTurnTickStyles();
+      }, 300);
+    }
+  };
   rail.onmouseleave = () => scheduleHideTurnPreview();
 
   host.append(rail, card);
@@ -3854,7 +3957,7 @@ function renderTurnNavigator() {
     activeTurnMsgIdx = userTurns[userTurns.length - 1].idx;
   }
   applyTurnTickStyles();
-  if (turnNavHoverIdx >= 0 && turnNavHoverIdx < userTurns.length) {
+  if (turnNavPreviewOpened && turnNavHoverIdx >= 0 && turnNavHoverIdx < userTurns.length) {
     showTurnPreviewAt(turnNavHoverIdx);
   }
 }
@@ -4111,14 +4214,20 @@ function createMessageArticle(msg, msgIdx, isLatest, isLiveAssistant) {
       ta.addEventListener('input', syncHeight);
       const hintRow = domEl('div', 'msg-edit-foot');
       const btnRow = domEl('div', 'msg-edit-actions');
-      const cancelBtn = domEl('button', 'pill-btn', '取消');
+      const cancelBtn = domEl('button', 'msg-edit-icon-btn is-cancel');
       cancelBtn.type = 'button';
+      cancelBtn.title = '取消编辑 (Esc)';
+      cancelBtn.setAttribute('aria-label', '取消编辑');
+      cancelBtn.append(icon('close', { size: 14 }));
       cancelBtn.onclick = () => {
         editingMessageKey = null;
         renderMessages(false);
       };
-      const sendBtn = domEl('button', 'pill-btn is-primary', '保存并重新发送');
+      const sendBtn = domEl('button', 'msg-edit-icon-btn is-send');
       sendBtn.type = 'button';
+      sendBtn.title = '保存并重新发送 (⌘Enter)';
+      sendBtn.setAttribute('aria-label', '保存并重新发送');
+      sendBtn.append(sendArrowIcon());
       sendBtn.onclick = () => void editAndResendAt(msgIdx, ta.value);
       ta.onkeydown = (e) => {
         if (e.key === 'Escape') {
@@ -7411,7 +7520,7 @@ async function openChatItem(item) {
   if (badgeChanged) notifyHostStatus();
   chat = item;
   editingMessageKey = null;
-  turnNavHoverIdx = -1;
+  hideTurnPreviewCard();
   activeTurnMsgIdx = -1;
   editingQueueId = null;
   queueBusyId = null;
@@ -10007,11 +10116,28 @@ function createInfoHint(detailText) {
   wrap.tabIndex = 0;
   wrap.setAttribute('role', 'note');
   wrap.setAttribute('aria-label', txt);
-  wrap.innerHTML = '<svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="8" cy="8" r="6"/><path d="M8 7.2v3.6M8 5.2h.01"/></svg>';
+  const svgNS = 'http://www.w3.org/2000/svg';
+  const svg = document.createElementNS(svgNS, 'svg');
+  svg.setAttribute('viewBox', '0 0 16 16');
+  svg.setAttribute('width', '13');
+  svg.setAttribute('height', '13');
+  svg.setAttribute('fill', 'none');
+  svg.setAttribute('stroke', 'currentColor');
+  svg.setAttribute('stroke-width', '1.4');
+  svg.setAttribute('stroke-linecap', 'round');
+  svg.setAttribute('stroke-linejoin', 'round');
+  svg.setAttribute('aria-hidden', 'true');
+  const circle = document.createElementNS(svgNS, 'circle');
+  circle.setAttribute('cx', '8');
+  circle.setAttribute('cy', '8');
+  circle.setAttribute('r', '6');
+  const path = document.createElementNS(svgNS, 'path');
+  path.setAttribute('d', 'M8 7.2v3.6M8 5.2h.01');
+  svg.append(circle, path);
   const pop = document.createElement('span');
   pop.className = 'ag-info-popover';
   pop.textContent = txt;
-  wrap.append(pop);
+  wrap.append(svg, pop);
   return wrap;
 }
 
