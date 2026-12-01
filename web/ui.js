@@ -10,7 +10,7 @@ import { createBeeSprite } from './swarm-view.js';
 import { createVoiceController } from './voice.js?v=ag4';
 import { createErrorCenter, WorkbenchApiError } from './error-center.js';
 import { createSafeGuard } from './safe-guard.js?v=ag14';
-import { initLiquidGlass } from './liquid-glass.js?v=ag23';
+import { initLiquidGlass } from './liquid-glass.js?v=ag24';
 import { WORKBENCH_RELEASE } from './version.js?v=ag20';
 
 const guard = createSafeGuard({
@@ -1796,10 +1796,22 @@ function formatCompactTokens(n) {
   return (v / 1000000).toFixed(2) + 'M';
 }
 
+const contextBreakdownCache = new Map();
+let contextPopLoading = false;
+
 $('#context-trigger').onclick = async () => {
   const u = chat?.usage;
   if (!u || !u.size || !chat) return;
   const pop = $('#context-popover');
+  const trigger = $('#context-trigger');
+
+  // Toggle off cleanly if already open
+  if (!pop.hidden) {
+    closePopovers();
+    return;
+  }
+  if (contextPopLoading) return;
+
   const pct = Math.min(100, Math.round((u.used / u.size) * 100));
 
   const renderPop = (bd) => {
@@ -1913,17 +1925,24 @@ $('#context-trigger').onclick = async () => {
     }
   };
 
-  renderPop(null);
-  const opened = openPopover(pop, $('#context-trigger'), { align: 'left', prefer: 'up' });
-  if (!opened) return;
   const targetId = chat.id;
-  try {
-    const bd = await (await api(`chats/${targetId}/context-breakdown`, undefined, 'GET', { silentError: true, skipBreadcrumb: true })).json();
-    if (!pop.hidden && chat?.id === targetId) {
-      renderPop(bd);
-      positionPopover(pop, $('#context-trigger'), { align: 'left', prefer: 'up' });
+  const cacheKey = `${targetId}:${chat.messages?.length || 0}:${u.used}`;
+  let bd = contextBreakdownCache.get(cacheKey) || null;
+  if (!bd) {
+    contextPopLoading = true;
+    try {
+      bd = await (await api(`chats/${targetId}/context-breakdown`, undefined, 'GET', { silentError: true, skipBreadcrumb: true })).json();
+      if (bd) {
+        if (contextBreakdownCache.size > 20) contextBreakdownCache.clear();
+        contextBreakdownCache.set(cacheKey, bd);
+      }
+    } catch {} finally {
+      contextPopLoading = false;
     }
-  } catch {}
+  }
+  if (chat?.id !== targetId) return;
+  renderPop(bd);
+  openPopover(pop, trigger, { align: 'left', prefer: 'up' });
 };
 
 // --- Account Quota Meter & Popover ---

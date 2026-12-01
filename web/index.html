@@ -5,9 +5,9 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Antigravity · AI 工作台</title>
   <link rel="icon" href="data:,">
-  <link rel="stylesheet" href="/tokens.css?v=ag26">
-  <link rel="stylesheet" href="/ui.css?v=ag26">
-  <script type="module" src="/ui.js?v=ag26"></script>
+  <link rel="stylesheet" href="/tokens.css?v=ag28">
+  <link rel="stylesheet" href="/ui.css?v=ag29">
+  <script type="module" src="/ui.js?v=ag29"></script>
 </head>
 <body>
   <div id="app-frame" class="app-frame">
@@ -164,12 +164,12 @@
           </div>
         </div>
 
-        <button type="button" id="scroll-bottom-btn" class="scroll-bottom-btn" hidden title="回到底部" aria-label="回到底部"></button>
       </section>
 
       <aside id="turn-nav" class="turn-nav" hidden aria-label="对话进度导航"></aside>
 
       <div class="compose-area">
+        <button type="button" id="scroll-bottom-btn" class="scroll-bottom-btn" hidden title="回到底部" aria-label="回到底部"></button>
         <div id="todo-dock" class="todo-dock" hidden></div>
         <div id="approval-dock" class="approval-dock" hidden></div>
         <div id="question-dock" class="question-dock" hidden></div>
@@ -249,7 +249,7 @@
             <span id="quota-dock-dot" class="quota-dot" aria-hidden="true"></span>
             <span id="quota-dock-text" class="quota-dock-text">额度 …</span>
           </button>
-          <span class="dock-hint" id="dock-hint">Enter 发送 · Shift+Enter 换行</span>
+          <span class="dock-hint" id="dock-hint" hidden></span>
         </div>
       </div>
     </main>
@@ -461,7 +461,6 @@
       <div class="gsearch-results" id="gsearch-results" role="listbox"></div>
       <footer class="gsearch-foot">
         <span id="gsearch-stats" class="gsearch-stats">输入关键词检索全部对话与交流记录</span>
-        <span class="gsearch-hints"><kbd>↑</kbd><kbd>↓</kbd> 选择 · <kbd>Enter</kbd> 直达消息 · <kbd>Esc</kbd> 关闭</span>
       </footer>
     </div>
   </dialog>
