@@ -11418,6 +11418,11 @@ body[data-ds-dark-theme] .popup-menu {
   border: 0.5px solid var(--dsw-alias-border-l1);
 }
 
+.segmented-control .segmented-thumb {
+  top: var(--ag-pad-seg);
+  bottom: var(--ag-pad-seg);
+}
+
 .segmented button,
 .segmented-control .segmented-thumb,
 .segmented-control button {
@@ -11575,6 +11580,8 @@ body[data-ds-dark-theme] .mcp-card.is-lg-energized {
 }
 
 #settings-dialog .modal-head {
+  position: relative;
+  z-index: 10;
   padding: 14px 18px;
   border-bottom: 0.5px solid var(--dsw-alias-border-l1);
 }
@@ -11612,6 +11619,7 @@ body[data-ds-dark-theme] .mcp-card.is-lg-energized {
 
 .setting-info.is-minimal {
   display: flex;
+  flex-direction: row;
   align-items: center;
 }
 
@@ -11745,9 +11753,9 @@ body[data-ds-dark-theme] .mcp-card.is-lg-energized {
 
 .ag-info-popover {
   position: absolute;
-  left: 50%;
-  bottom: calc(100% + 8px);
-  transform: translateX(-50%) translateY(4px) scale(0.97);
+  left: -8px;
+  top: calc(100% + 8px);
+  transform: translateY(-4px) scale(0.97);
   width: max-content;
   max-width: 260px;
   padding: 8px 11px;
@@ -11780,7 +11788,7 @@ body[data-ds-dark-theme] .ag-info-popover {
 .ag-info-hint:focus-visible .ag-info-popover {
   opacity: 1;
   visibility: visible;
-  transform: translateX(-50%) translateY(0) scale(1);
+  transform: translateY(0) scale(1);
 }
 
 #dock-hint,

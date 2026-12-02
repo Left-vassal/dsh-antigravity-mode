@@ -26,6 +26,7 @@ guard.safeSync('液态玻璃交互', () => initLiquidGlass());
 
 const $ = sel => document.querySelector(sel);
 const key = location.hash.slice(1) || sessionStorage.getItem('workbench-key') || '';
+let mediaKey = '';
 if (location.hash && key) {
   sessionStorage.setItem('workbench-key', key);
   history.replaceState(null, '', location.pathname);
@@ -763,7 +764,7 @@ function renderSwarmHeaderBtn() {
 const rightbar = createRightbar({
   root: $('#rightbar'),
   api,
-  getKey: () => key,
+  getKey: () => mediaKey,
   status: (msg, isErr) => isErr ? showToast(msg, 'error') : status(msg, false),
   onInsertReference: (relPath) => {
     refs.insertFileReference(relPath);
@@ -1087,6 +1088,7 @@ const refs = references({
   input: $('#input'),
   chatId: () => chat?.id,
   key,
+  getMediaKey: () => mediaKey,
   load: async path => (await api(path)).json(),
   status: (msg, isErr) => { if (isErr) showToast(msg, 'error'); else status(msg); },
   getChats: () => chats,
@@ -1420,7 +1422,7 @@ function formatAttachmentSize(bytes) {
 
 function sentAttachmentUrl(chatId, attId, { download = false } = {}) {
   if (!chatId || !attId) return '';
-  const base = `/api/chats/${chatId}/attachments/${attId}?key=${encodeURIComponent(key)}`;
+  const base = `/api/chats/${chatId}/attachments/${attId}?key=${encodeURIComponent(mediaKey)}`;
   return download ? `${base}&download=1` : base;
 }
 
@@ -3607,7 +3609,7 @@ function renderBlocksInto(container, msg, chatObj, msgIdx, isLive) {
       streaming: isLive && segIdx === segments.length - 1,
       chats,
       chatId: chatObj?.id || chat?.id || '',
-      authKey: key,
+      authKey: mediaKey,
       theme: resolvedTheme,
       onOpenChat: id => void openLinkedChat(id),
       onOpenFile: (p, l) => void openFileFromChat(p, l),
@@ -11100,6 +11102,7 @@ document.addEventListener('keydown', (e) => {
     chats = chatRes.chats || [];
     workspaces = chatRes.workspaces || [];
     localWorkspace = chatRes.localWorkspace || '';
+    mediaKey = chatRes.mediaKey || '';
     applyPreferences();
     connectSSE();
     void voice.init();

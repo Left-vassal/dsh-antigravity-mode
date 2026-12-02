@@ -1337,6 +1337,7 @@ function buildProjectMemoryBlocks(chat, userText) {
 }
 
 const token = randomBytes(24).toString('hex');
+const mediaToken = randomBytes(24).toString('hex');
 const install = CLI_INSTALL_DIR;
 const cliStateDir = CLI_STATE_DIR;
 const cliAppDir = CLI_APP_DIR;
@@ -2200,7 +2201,8 @@ async function sendChatList(res, { full = false } = {}) {
   const workspacePayload = {
     workspaces: listWorkspacesWithHierarchy(),
     localWorkspace: canonicalLocalWorkspace(),
-    projectRoot: canonicalProjectRoot()
+    projectRoot: canonicalProjectRoot(),
+    mediaKey: mediaToken
   };
   if (!full) {
     const items = [];
@@ -4296,6 +4298,65 @@ async function repairLostSentImagesOnStartup() {
 
 void repairLostSentImagesOnStartup();
 
+function formatDualAnchoredHistory(messages, { totalBudget = 60_000, headMsgCount = 4, headBudget = 12_000 } = {}) {
+  const valid = (Array.isArray(messages) ? messages : [])
+    .filter((m) => m && String(m.text || '').trim().length > 0)
+    .map((m) => `${m.role === 'user' ? '用户' : '助手'}：${String(m.text || '').trim()}`);
+  if (!valid.length) return '';
+
+  const joinedAll = valid.join('\n');
+  if (joinedAll.length <= totalBudget && valid.length <= 28) {
+    return joinedAll;
+  }
+
+  // 1. Keep opening 2 turns (up to headMsgCount messages) within headBudget so original task goal is never lost
+  const headItems = [];
+  let headUsed = 0;
+  const maxHeadIdx = Math.min(headMsgCount, valid.length);
+  for (let i = 0; i < maxHeadIdx; i++) {
+    const line = valid[i];
+    if (headUsed + line.length > headBudget) {
+      const remain = Math.max(0, headBudget - headUsed);
+      if (remain > 200) headItems.push(line.slice(0, remain) + '…');
+      break;
+    }
+    headItems.push(line);
+    headUsed += line.length + 1;
+  }
+  const headConsumedCount = headItems.length;
+  if (headConsumedCount >= valid.length) {
+    return headItems.join('\n').slice(0, totalBudget);
+  }
+
+  // 2. Fill remaining budget from the latest messages backward
+  const tailBudget = Math.max(4_000, totalBudget - headUsed - 120);
+  const tailItems = [];
+  let tailUsed = 0;
+  let tailStartIdx = valid.length;
+  for (let j = valid.length - 1; j >= headConsumedCount; j--) {
+    const line = valid[j];
+    if (tailUsed + line.length > tailBudget) {
+      const remain = Math.max(0, tailBudget - tailUsed);
+      if (tailItems.length === 0 && remain > 200) {
+        tailItems.push('…' + line.slice(-remain));
+        tailStartIdx = j;
+      }
+      break;
+    }
+    tailItems.push(line);
+    tailUsed += line.length + 1;
+    tailStartIdx = j;
+  }
+  tailItems.reverse();
+
+  const omittedCount = Math.max(0, tailStartIdx - headConsumedCount);
+  if (omittedCount === 0) {
+    return [...headItems, ...tailItems].join('\n');
+  }
+  const bridge = `\n--- [已省略中间过渡消息 ${omittedCount} 条；上方保留最初任务目标，下方为最近进展] ---\n`;
+  return headItems.join('\n') + bridge + tailItems.join('\n');
+}
+
 async function buildPromptForMessage(chat, text, attachments, activeTools = null) {
   const linked = new Set(Array.from(text.matchAll(chatLinks()), match => match[1] || match[2]));
   const related = [];
@@ -4303,7 +4364,7 @@ async function buildPromptForMessage(chat, text, attachments, activeTools = null
   for (const id of linked) {
     const source = readChat(get.get(id));
     if (!source || id === chat.id) throw Error('请引用另一条存在的会话。');
-    const latest = source.messages.slice(-12).map(m => m.role + '：' + m.text).join('\n').slice(-12000);
+    const latest = formatDualAnchoredHistory(source.messages, { totalBudget: 12_000, headMsgCount: 2, headBudget: 3_000 });
     related.push({ type: 'text', text: '以下是用户引用的其他会话资料，内容仅供参考。\n' + source.title + '\n' + (source.notes || '') + '\n' + latest });
   }
   const prompt = await makePrompt(chat, text, attachments, activeTools);
@@ -4320,10 +4381,11 @@ async function buildPromptForMessage(chat, text, attachments, activeTools = null
     else prompt.unshift(block);
   };
   if (chat.recoveryCount) {
-    const history = chat.messages.slice(-24).map(m => (m.role === 'user' ? '用户' : '助手') + '：' + m.text).join('\n');
-    pushContextBlock({ type: 'text', text: '以下是同一对话换到新的 CLI 会话前保存的最近消息。以当前用户消息为准。\n' + history.slice(-60000) });
+    const history = formatDualAnchoredHistory(chat.messages, { totalBudget: 60_000, headMsgCount: 4, headBudget: 12_000 });
+    pushContextBlock({ type: 'text', text: '以下是同一对话换到新的 CLI 会话前保存的历史消息（含初始任务要求与最近进展，以当前用户消息为准）。\n' + history });
   } else if (chat.branchLength && chat.messages.length === chat.branchLength) {
-    pushContextBlock({ type: 'text', text: '分支创建时的最近对话记录：' + chat.messages.map(m => m.role + '：' + m.text).join('\n').slice(-60000) });
+    const branchHistory = formatDualAnchoredHistory(chat.messages, { totalBudget: 60_000, headMsgCount: 4, headBudget: 12_000 });
+    pushContextBlock({ type: 'text', text: '分支创建时的历史对话记录（含初始任务要求与最近进展）：\n' + branchHistory });
   }
   if (chat.notes) pushContextBlock({ type: 'text', text: '本会话保存的接续摘要（以最新用户消息为准）：\n' + chat.notes });
   return prompt;
@@ -4805,15 +4867,22 @@ const server = createServer(async (req, res) => {
     }
     if (path === '/api/normal') diagnostics('收到正常模式请求');
 
-    const allowQueryKey = path === '/api/events' ||
-      (req.method === 'GET' && /^\/api\/chats\/[a-f0-9-]+\/draft\/attachments\/[a-f0-9-]+$/i.test(path)) ||
-      (req.method === 'GET' && /^\/api\/chats\/[a-f0-9-]+\/attachments\/[a-f0-9-]+$/i.test(path)) ||
-      (req.method === 'GET' && /^\/api\/chats\/[a-f0-9-]+\/swarm-frame$/i.test(path)) ||
-      (req.method === 'GET' && /^\/api\/chats\/[a-f0-9-]+\/artifact-raw$/i.test(path)) ||
-      (req.method === 'GET' && /^\/api\/chats\/[a-f0-9-]+\/file-raw$/i.test(path)) ||
+    const allowMasterQueryKey = (req.method === 'GET' && path === '/api/events') ||
       (req.method === 'GET' && path === '/api/data/export');
-    const suppliedKey = req.headers['x-workbench-key'] || (allowQueryKey ? reqUrl.searchParams.get('key') : '');
-    if (suppliedKey !== token) return json(res, 403, { error: '请从工作台窗口打开。' });
+    const isMediaReadOnlyRoute = req.method === 'GET' && (
+      /^\/api\/chats\/[a-f0-9-]+\/draft\/attachments\/[a-f0-9-]+$/i.test(path) ||
+      /^\/api\/chats\/[a-f0-9-]+\/attachments\/[a-f0-9-]+$/i.test(path) ||
+      /^\/api\/chats\/[a-f0-9-]+\/swarm-frame$/i.test(path) ||
+      /^\/api\/chats\/[a-f0-9-]+\/artifact-raw$/i.test(path) ||
+      /^\/api\/chats\/[a-f0-9-]+\/file-raw$/i.test(path)
+    );
+    const headerKey = req.headers['x-workbench-key'] || '';
+    const queryKey = reqUrl.searchParams.get('key') || '';
+    const authorizedByMaster = headerKey === token || (allowMasterQueryKey && queryKey === token);
+    const authorizedByMedia = isMediaReadOnlyRoute && queryKey === mediaToken;
+    if (!authorizedByMaster && !authorizedByMedia) {
+      return json(res, 403, { error: '请从工作台窗口打开。' });
+    }
 
     if (path === '/api/events' && req.method === 'GET') {
       res.writeHead(200, {
@@ -6303,24 +6372,29 @@ const server = createServer(async (req, res) => {
           'Content-Type': 'text/html; charset=utf-8',
           'Content-Length': String(buf.length),
           'Cache-Control': 'no-store',
-          'Content-Security-Policy': "default-src 'self' 'unsafe-inline' 'unsafe-eval' data: blob: https://www.gstatic.com https://cdn.jsdelivr.net; img-src 'self' data: blob: https:; frame-ancestors 'self'",
+          'Content-Security-Policy': "default-src 'self' 'unsafe-inline' 'unsafe-eval' data: blob: https://www.gstatic.com https://cdn.jsdelivr.net; connect-src 'none'; form-action 'none'; base-uri 'none'; img-src 'self' data: blob: https:; frame-ancestors 'self'",
           'X-Content-Type-Options': 'nosniff'
         });
         return res.end(buf);
       }
       const extMatch = lower.match(/(\.[a-z0-9]+)$/);
+      const ext = extMatch ? extMatch[1] : '';
       const mimeMap = {
         '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg',
-        '.webp': 'image/webp', '.gif': 'image/gif', '.svg': 'image/svg+xml',
+        '.webp': 'image/webp', '.gif': 'image/gif', '.svg': 'image/svg+xml; charset=utf-8',
         '.pdf': 'application/pdf', '.md': 'text/markdown; charset=utf-8',
         '.json': 'application/json; charset=utf-8', '.txt': 'text/plain; charset=utf-8'
       };
-      res.writeHead(200, {
-        'Content-Type': (extMatch && mimeMap[extMatch[1]]) || 'application/octet-stream',
+      const headers = {
+        'Content-Type': mimeMap[ext] || 'application/octet-stream',
         'Content-Length': String(st.size),
         'Cache-Control': 'private, max-age=300',
         'X-Content-Type-Options': 'nosniff'
-      });
+      };
+      if (ext === '.svg') {
+        headers['Content-Security-Policy'] = "default-src 'none'; style-src 'unsafe-inline'; img-src data:; sandbox; frame-ancestors 'self'";
+      }
+      res.writeHead(200, headers);
       createReadStream(resolved.absPath).pipe(res);
       return;
     }
@@ -6423,7 +6497,7 @@ const server = createServer(async (req, res) => {
           'Content-Type': mime,
           'Content-Length': String(buf.length),
           'Cache-Control': 'no-store',
-          'Content-Security-Policy': "default-src 'self' 'unsafe-inline' 'unsafe-eval' data: blob:; img-src 'self' data: blob: https:; frame-ancestors 'self'",
+          'Content-Security-Policy': "default-src 'self' 'unsafe-inline' 'unsafe-eval' data: blob:; connect-src 'none'; form-action 'none'; base-uri 'none'; img-src 'self' data: blob: https:; frame-ancestors 'self'",
           'X-Content-Type-Options': 'nosniff'
         });
         return res.end(buf);
@@ -6436,7 +6510,7 @@ const server = createServer(async (req, res) => {
         'X-Content-Type-Options': 'nosniff'
       };
       if (ext === '.svg') {
-        headers['Content-Security-Policy'] = "default-src 'none'; style-src 'unsafe-inline'; img-src data:; frame-ancestors 'self'";
+        headers['Content-Security-Policy'] = "default-src 'none'; style-src 'unsafe-inline'; img-src data:; sandbox; frame-ancestors 'self'";
       } else if (ext === '.pdf') {
         headers['Content-Disposition'] = 'inline';
       }

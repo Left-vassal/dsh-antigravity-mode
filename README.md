@@ -93,6 +93,10 @@
 - **自动瘦身 96%**：实测 **650MB** 的重度聊天数据库直接压到 **24MB**，省下 96% 磁盘空间；
 - **文件定稿兜底**：即使电脑里某个改好的文件不小心误删了，也能直接从历史对话里把那次生成的最终定稿一键救回来。
 
+<p align="center">
+  <img src="./docs/assets/demo-storage-speed.svg" alt="存储瘦身96%与0.01秒秒开动态逻辑图" width="92%" />
+</p>
+
 <details>
 <summary><b>技术细节：存储瘦身与冷启动加速原理（开发者向）</b></summary>
 
@@ -110,7 +114,31 @@
 - **会自己演进的中文标题**：新对话自动起好中文标题；同一窗口先做 A 任务、后来转去做 B 和 C 任务，标题会自动跟着更新，而且**以前用过的旧标题依然能被 `⌘K` 全文搜索命中**；
 - **像本地文件夹一样好管**：支持多层嵌套项目文件夹、颜色标签筛选、双层置顶（全局置顶 + 项目内置顶），对话与整个文件夹都能自由拖拽迁移，归档与背景记忆自动跟着走；
 - **AI 帮你管对话**：AI 可以直接跨对话查历史记录、给另一个对话发消息派活、帮你整理归档和置顶；
-- **左侧悬浮进度刻度尺**：几百轮的长对话不用疯狂滚轮，鼠标移到左侧边缘（带防误触慢启缓动），滑一下就能预览每一轮要点并秒跳回去。
+- **左侧悬浮进度刻度尺 + 原地无跳动编辑**：几百轮长对话滑一下左侧刻度尺即可预览并秒跳；点历史消息编辑原地舒展，不跳动、可随时分支重发。
+
+<p align="center">
+  <img src="./docs/assets/demo-title-and-mcp.svg" alt="动态中文标题演进与跨对话AI协作思维图" width="92%" />
+</p>
+
+<table>
+  <tr>
+    <td width="50%" align="center">
+      <a href="./docs/screenshots/global-search.png"><img src="./docs/screenshots/demo-global-search.gif" alt="⌘K 全局毫秒级检索动图" width="100%" /></a>
+      <br /><sub><b>⌘K 全局毫秒级检索</b>（支持正文、旧标题、活跃/归档与时间筛选）</sub>
+    </td>
+    <td width="50%" align="center">
+      <a href="./docs/screenshots/inline-edit.png"><img src="./docs/screenshots/demo-inline-edit.gif" alt="原地无跳动编辑与极简图标动图" width="100%" /></a>
+      <br /><sub><b>原地无跳动编辑重发</b>（锁定原气泡宽度，右下锚定舒展）</sub>
+    </td>
+  </tr>
+</table>
+
+<p align="center">
+  <a href="./docs/screenshots/turn-ruler.png">
+    <img src="./docs/screenshots/demo-turn-ruler.gif" alt="左侧悬浮进度刻度尺实机动图" width="92%" />
+  </a>
+  <br /><sub><b>左侧悬浮进度刻度尺</b>（防误触缓动，几百轮长对话滑一下秒跳任意一轮）</sub>
+</p>
 
 <p align="center">
   <img src="./docs/assets/demo-multitask.svg" alt="多任务流控与四色状态灯动态演示" width="92%" />
@@ -178,9 +206,10 @@
 </p>
 
 <p align="center">
-  <a href="./docs/screenshots/diagnostics.png">
-    <img src="./docs/screenshots/demo-diagnostics.gif" alt="设置版本号悬停与运行诊断中心实机动图" width="92%" />
+  <a href="./docs/screenshots/settings-version.png">
+    <img src="./docs/screenshots/demo-diagnostics.gif" alt="新版设置面板：v2.2.0 悬停更新卡片、数据管理与运行诊断" width="92%" />
   </a>
+  <br /><sub><b>全新修复版设置面板：顶部 v2.2.0 悬停看更新 · 数据管理一键瘦身 · 运行诊断中心</b></sub>
 </p>
 
 <details>

@@ -1,0 +1,72 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1080 350" width="1080" height="350" role="img" aria-label="存储瘦身96%与0.01秒秒开逻辑演示图">
+  <defs>
+    <linearGradient id="sBg" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#0b1020"/>
+      <stop offset="100%" stop-color="#111a33"/>
+    </linearGradient>
+    <linearGradient id="sCard" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#16213c"/>
+      <stop offset="100%" stop-color="#0f172a"/>
+    </linearGradient>
+    <linearGradient id="barGreen" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#34d399"/>
+      <stop offset="100%" stop-color="#38bdf8"/>
+    </linearGradient>
+    <style>
+      .shrink { animation: shrinkBar 4.5s ease-in-out infinite; }
+      .flow { stroke-dasharray: 6 6; animation: dash 1.2s linear infinite; }
+      .pulse { animation: pulse 2.2s ease-in-out infinite; }
+      @keyframes shrinkBar { 0%, 15% { width: 340px; } 45%, 85% { width: 22px; } 100% { width: 340px; } }
+      @keyframes dash { from { stroke-dashoffset: 24; } to { stroke-dashoffset: 0; } }
+      @keyframes pulse { 0%, 100% { opacity: 0.65; } 50% { opacity: 1; } }
+    </style>
+  </defs>
+
+  <rect width="1080" height="350" rx="18" fill="url(#sBg)" stroke="#1e293b" stroke-width="1.5"/>
+
+  <text x="36" y="42" fill="#f8fafc" font-family="-apple-system, BlinkMacSystemFont, 'PingFang SC', sans-serif" font-size="18.5" font-weight="600">为什么越用越快？650MB 瘦身到 24MB · 0.01 秒打开 · 误删文件还能救回</text>
+
+  <!-- Left: Traditional Bloat -->
+  <g transform="translate(36, 70)">
+    <rect width="420" height="246" rx="14" fill="url(#sCard)" stroke="#ef4444" stroke-opacity="0.4" stroke-width="1.5"/>
+    <text x="20" y="34" fill="#fca5a5" font-family="-apple-system, BlinkMacSystemFont, 'PingFang SC', sans-serif" font-size="14" font-weight="700">传统聊天存储（越用越卡）</text>
+    <text x="20" y="64" fill="#cbd5e1" font-family="-apple-system, BlinkMacSystemFont, 'PingFang SC', sans-serif" font-size="13">每次改几行代码，都把整份几千行文件重复存进对话</text>
+
+    <rect x="20" y="84" width="380" height="26" rx="8" fill="#1e293b"/>
+    <rect x="20" y="84" width="340" height="26" rx="8" fill="#ef4444" fill-opacity="0.75"/>
+    <text x="370" y="102" text-anchor="end" fill="#fecaca" font-family="ui-monospace, Menlo, monospace" font-size="12" font-weight="700">650 MB</text>
+
+    <text x="20" y="142" fill="#94a3b8" font-family="-apple-system, BlinkMacSystemFont, 'PingFang SC', sans-serif" font-size="13">• 重启点开长对话：一次性全量读取，卡顿转圈</text>
+    <text x="20" y="168" fill="#94a3b8" font-family="-apple-system, BlinkMacSystemFont, 'PingFang SC', sans-serif" font-size="13">• 用半年硬盘被冗余快照吃掉数 GB</text>
+    <text x="20" y="194" fill="#94a3b8" font-family="-apple-system, BlinkMacSystemFont, 'PingFang SC', sans-serif" font-size="13">• 电脑原文件误删后，聊天记录里难找完整定稿</text>
+    <rect x="20" y="210" width="160" height="24" rx="12" fill="#7f1d1d" fill-opacity="0.5"/>
+    <text x="100" y="226" text-anchor="middle" fill="#fca5a5" font-family="-apple-system, BlinkMacSystemFont, 'PingFang SC', sans-serif" font-size="11.5">重启冷加载：数秒转圈</text>
+  </g>
+
+  <!-- Center Arrow -->
+  <g stroke="#38bdf8" stroke-width="2.2" fill="none">
+    <line x1="464" y1="193" x2="508" y2="193" class="flow"/>
+    <polyline points="500,186 509,193 500,200"/>
+  </g>
+
+  <!-- Right: Workbench v2.2.0 -->
+  <g transform="translate(516, 70)">
+    <rect width="528" height="246" rx="14" fill="url(#sCard)" stroke="#34d399" stroke-opacity="0.55" stroke-width="1.5"/>
+    <text x="20" y="34" fill="#6ee7b7" font-family="-apple-system, BlinkMacSystemFont, 'PingFang SC', sans-serif" font-size="14" font-weight="700">v2.2.0 智能瘦身 + 秒开引擎（省下 96% 空间）</text>
+
+    <rect x="20" y="54" width="380" height="26" rx="8" fill="#1e293b"/>
+    <rect x="20" y="54" width="22" height="26" rx="8" fill="url(#barGreen)" class="shrink"/>
+    <text x="412" y="72" fill="#6ee7b7" font-family="ui-monospace, Menlo, monospace" font-size="13" font-weight="700">24 MB (-96%)</text>
+
+    <g transform="translate(20, 96)" font-family="-apple-system, BlinkMacSystemFont, 'PingFang SC', sans-serif" font-size="13">
+      <rect x="0" y="0" width="488" height="36" rx="9" fill="#0b1222" stroke="#334155"/>
+      <text x="14" y="23" fill="#e2e8f0">1. 只存「改了哪几行」精简差异，大段工具输出自动无损压缩外置</text>
+
+      <rect x="0" y="44" width="488" height="36" rx="9" fill="#0b1222" stroke="#334155"/>
+      <text x="14" y="67" fill="#e2e8f0">2. 重启先秒出最近 40 轮，点开百兆长对话仅需 <tspan fill="#38bdf8" font-weight="700">0.01 秒 (~14ms)</tspan></text>
+
+      <rect x="0" y="88" width="488" height="36" rx="9" fill="#064e3b" fill-opacity="0.45" stroke="#10b981" stroke-opacity="0.55" class="pulse"/>
+      <text x="14" y="111" fill="#ecfdf5">3. 每个修改过的文件自动留一份压缩最终定稿 —— <tspan fill="#6ee7b7" font-weight="700">原文件误删也能救回</tspan></text>
+    </g>
+  </g>
+</svg>

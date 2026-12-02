@@ -31,7 +31,7 @@ function classifyFileBadge(name = '', mime = '') {
 }
 
 export function references({
-  input, chatId, key = '', load, status, getChats,
+  input, chatId, key = '', getMediaKey = null, load, status, getChats,
   getFavoriteSkills, getFavoriteMcps, onMountTool,
   onOpenLinkDialog, onPreviewImage, onAttachmentsChange
 }) {
@@ -65,7 +65,8 @@ export function references({
   }
 
   function draftPreviewUrl(owner, attId) {
-    return '/api/chats/' + owner + '/draft/attachments/' + attId + '?key=' + encodeURIComponent(key);
+    const mk = typeof getMediaKey === 'function' ? getMediaKey() : '';
+    return '/api/chats/' + owner + '/draft/attachments/' + attId + '?key=' + encodeURIComponent(mk);
   }
 
   function deleteDraftAttachmentFromServer(owner, attId) {

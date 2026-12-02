@@ -257,8 +257,8 @@ export function extractUpstreamHttpStatus(text) {
 export function sanitizeText(value, maxLen = 4000) {
   let str = String(value ?? '');
   str = str
-    .replace(/(x-workbench-key|authorization|bearer|token|api[_-]?key|secret|password)\s*[:=]\s*["']?[A-Za-z0-9._~+/=-]{8,}["']?/gi, '$1=[REDACTED]')
-    .replace(/([?&](?:key|token|api_key)=)[^&\s"'`]+/gi, '$1[REDACTED]')
+    .replace(/(?:\\?["'])?(x-workbench-key|x-api-key|authorization|bearer|cookie|set-cookie|token|access[_-]?token|refresh[_-]?token|api[_-]?key|private[_-]?key|secret|password)(?:\\?["'])?\s*[:=]\s*(?:\\?["'])?[A-Za-z0-9._~+/=-]{8,}(?:\\?["'])?/gi, '$1=[REDACTED]')
+    .replace(/([?&](?:key|mkey|token|api_key|access_token)=)[^&\s"'`]+/gi, '$1[REDACTED]')
     .replace(/(https?:\/\/127\.0\.0\.1:\d+\/#)[a-f0-9]{16,}/gi, '$1[REDACTED]')
     .replace(/\bBearer\s+[A-Za-z0-9._~+/=-]{12,}/gi, 'Bearer [REDACTED]');
   if (str.length > maxLen) {
@@ -280,7 +280,7 @@ export function sanitizeObject(value, depth = 0) {
     let count = 0;
     for (const [k, v] of Object.entries(value)) {
       if (count >= 40) break;
-      if (/^(?:x-workbench-key|authorization|token|secret|password|apikey|api_key)$/i.test(k)) {
+      if (/^(?:x-workbench-key|x-api-key|authorization|cookie|set-cookie|token|access_token|refresh_token|secret|password|apikey|api_key|private_key)$/i.test(k)) {
         out[k] = '[REDACTED]';
       } else {
         out[k] = sanitizeObject(v, depth + 1);

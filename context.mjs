@@ -610,16 +610,45 @@ export async function workspaceChanges(cwd, touchedPaths = []) {
   return { isGit: true, files: filesOut, total: changed.length };
 }
 
-async function textFile(path) {
+const MAX_SINGLE_TEXT_FILE_BYTES = 512_000;
+const MAX_PROMPT_INLINE_CHARS = 200_000;
+
+async function readTextWithBudget(path, remainingBudget) {
   const meta = await stat(path);
-  if (!meta.isFile() || meta.size > 512000) throw Error('请选择 500 KB 以内的文本文件。');
+  if (!meta.isFile()) throw Error('请选择有效的文本文件。');
+  if (meta.size > MAX_SINGLE_TEXT_FILE_BYTES) {
+    const fdBuf = Buffer.alloc(Math.min(8192, meta.size));
+    const full = await readFile(path);
+    full.copy(fdBuf, 0, 0, fdBuf.length);
+    if (fdBuf.includes(0)) throw Error('该文件不是可读取的文本。');
+    const preview = new TextDecoder('utf-8', { fatal: false }).decode(fdBuf).slice(0, 3000);
+    return {
+      inlined: false,
+      size: meta.size,
+      text: `[文件体积较大（${meta.size} 字节），为保护上下文窗口仅展示开头预览；请使用 read_file 按需分段读取 ${path}]\n${preview}\n…`
+    };
+  }
   const buf = await readFile(path);
   if (buf.includes(0)) throw Error('该文件不是可读取的文本。');
-  return new TextDecoder('utf-8', { fatal: true }).decode(buf);
+  const decoded = new TextDecoder('utf-8', { fatal: true }).decode(buf);
+  if (decoded.length <= remainingBudget) {
+    return { inlined: true, size: meta.size, text: decoded };
+  }
+  const previewLen = Math.max(800, Math.min(3000, remainingBudget));
+  return {
+    inlined: false,
+    size: meta.size,
+    text: `[单轮内联上下文已达预算上限，仅展示开头预览；完整文件共 ${meta.size} 字节，请使用 read_file 工具读取 ${path}]\n${decoded.slice(0, previewLen)}\n…`
+  };
 }
 
 export async function makePrompt(chat, text, attachments = [], activeTools = null) {
   const blocks = [{ type: 'text', text }];
+  let inlineBudgetLeft = MAX_PROMPT_INLINE_CHARS;
+  const consumeBudget = (len) => {
+    inlineBudgetLeft = Math.max(0, inlineBudgetLeft - len);
+  };
+
   const names = new Set(await skillNames());
   const requested = new Set(Array.from(text.matchAll(/(?:^|\s)\/([^\s，。；]+)/gu), m => m[1]).filter(n => names.has(n)));
   if (Array.isArray(activeTools?.skills)) {
@@ -632,7 +661,9 @@ export async function makePrompt(chat, text, attachments = [], activeTools = nul
     let folder = join(skills, n);
     try { folder = await realpath(join(folder, 'origin')); } catch {}
     const path = await realpath(join(folder, 'SKILL.md'));
-    blocks.push({ type: 'text', text: '用户选择了技能 ' + n + '。请遵循下列技能正文，配套文件相对于 ' + path + '。\n' + await textFile(path) });
+    const loaded = await readTextWithBudget(path, Math.min(inlineBudgetLeft, 64_000));
+    consumeBudget(loaded.text.length);
+    blocks.push({ type: 'text', text: '用户选择了技能 ' + n + '。请遵循下列技能正文，配套文件相对于 ' + path + '。\n' + loaded.text });
   }
   const mcpMatches = Array.from(text.matchAll(/\[MCP:\s*([^\]]+)\]/g), m => m[1].trim());
   const atMcpMatches = Array.from(text.matchAll(/@MCP\{([^}\n]+)\}/g), m => m[1].trim());
@@ -678,14 +709,17 @@ export async function makePrompt(chat, text, attachments = [], activeTools = nul
   if (/@规则\{[^}\n]*\}/.test(text)) {
     try {
       const rulePath = join(chat.cwd, 'AGENTS.md');
-      const content = await textFile(rulePath);
-      blocks.push({ type: 'text', text: `用户显式引用了项目规则（${rulePath}）：\n${content}` });
+      const loaded = await readTextWithBudget(rulePath, Math.min(inlineBudgetLeft, 40_000));
+      consumeBudget(loaded.text.length);
+      blocks.push({ type: 'text', text: `用户显式引用了项目规则（${rulePath}）：\n${loaded.text}` });
     } catch {}
   }
   for (const name of new Set(Array.from(text.matchAll(/@\{([^}\n]+)\}/g), m => m[1]))) {
     const path = await realpath(join(chat.cwd, name)); const rel = relative(chat.cwd, path);
     if (!rel || rel.startsWith('..') || isAbsolute(rel) || rel.split('/').some(x => x.startsWith('.'))) throw Error('引用超出了当前工作区。');
-    blocks.push({ type: 'text', text: '用户引用的文件 ' + rel + '\n' + await textFile(path) });
+    const loaded = await readTextWithBudget(path, inlineBudgetLeft);
+    consumeBudget(loaded.text.length);
+    blocks.push({ type: 'text', text: '用户引用的文件 ' + rel + '\n' + loaded.text });
   }
   if (!Array.isArray(attachments)) throw Error('附件列表格式无效。');
   for (const f of attachments) {
@@ -700,7 +734,13 @@ export async function makePrompt(chat, text, attachments = [], activeTools = nul
     if (typeof f.name !== 'string' || typeof f.data !== 'string') throw Error('附件格式无效。');
     if (['image/png', 'image/jpeg', 'image/webp'].includes(f.mime)) {
       blocks.push({ type: 'image', mimeType: f.mime, data: f.data });
-    } else if (f.mime === 'text/plain') blocks.push({ type: 'text', text: '用户添加的文本附件 ' + f.name + '\n' + f.data });
+    } else if (f.mime === 'text/plain') {
+      const txtAtt = f.data.length <= inlineBudgetLeft
+        ? f.data
+        : f.data.slice(0, Math.max(800, Math.min(3000, inlineBudgetLeft))) + `\n… [文本附件已按单轮总预算截断，原始长度 ${f.data.length} 字符]`;
+      consumeBudget(txtAtt.length);
+      blocks.push({ type: 'text', text: '用户添加的文本附件 ' + f.name + '\n' + txtAtt });
+    }
     else if (f.mime === 'application/octet-stream') {
       const dir = await mkdtemp(join(chat.cwd, '.antigravity-upload-'));
       const name = basename(f.name).replace(/[^\p{L}\p{N}._ -]/gu, '_').slice(0, 160);
