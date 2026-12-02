@@ -1,17 +1,19 @@
 import { chatLink, chatLinks } from './chat-links.mjs';
 import {
   icon, sparkIcon, permissionIcon, sendArrowIcon, stopSquareIcon, spinnerIcon,
+  globalPinIcon, projectPinIcon,
   ensureFallbackSprite, installHostSprite
-} from './icons.js?v=ag14';
-import { renderMarkdown } from './markdown.js?v=ag3';
-import { references } from './references.js?v=ag3';
-import { createRightbar } from './rightbar.js?v=ag4';
+} from './icons.js';
+import { renderMarkdown } from './markdown.js';
+import { references } from './references.js';
+import { createRightbar } from './rightbar.js';
 import { createBeeSprite } from './swarm-view.js';
-import { createVoiceController } from './voice.js?v=ag4';
+import { createVoiceController } from './voice.js';
 import { createErrorCenter, WorkbenchApiError } from './error-center.js';
-import { createSafeGuard } from './safe-guard.js?v=ag14';
-import { initLiquidGlass } from './liquid-glass.js?v=ag26';
-import { WORKBENCH_RELEASE } from './version.js?v=ag20';
+import { createSafeGuard } from './safe-guard.js';
+import { initLiquidGlass } from './liquid-glass.js';
+import { WORKBENCH_RELEASE } from './version.js';
+import { domEl, uiBadge, uiInfoHint } from './ui-kit.js';
 
 const guard = createSafeGuard({
   onError: (moduleName, err) => {
@@ -23,12 +25,6 @@ const guard = createSafeGuard({
 guard.safeSync('液态玻璃交互', () => initLiquidGlass());
 
 const $ = sel => document.querySelector(sel);
-const domEl = (tag, className, text) => {
-  const node = document.createElement(tag);
-  if (className) node.className = className;
-  if (text !== undefined) node.textContent = text;
-  return node;
-};
 const key = location.hash.slice(1) || sessionStorage.getItem('workbench-key') || '';
 if (location.hash && key) {
   sessionStorage.setItem('workbench-key', key);
@@ -111,6 +107,7 @@ const DEFAULT_PREFS = {
   favoriteMcps: [],
   recentTools: [], // [{ kind: 'mcp'|'skill', id, label }]
   turnBookmarks: {}, // { [chatId]: number[] }
+  auroraEasterUnlocked: false,
   projectOrder: {}, // { [parentPath || '__root__']: string[] }
   partitionOrder: ['pinned', 'projects', 'chats']
 };
@@ -141,6 +138,7 @@ let searchResults = null;
 let searchFolders = [];
 let renameTarget = null;
 let activeProjectHubPath = null;
+let activeColorFilter = '';
 let activeProjectHubData = null;
 let projectHubSearchQuery = '';
 let projectHubSearchResults = null;
@@ -663,6 +661,7 @@ function closePopovers(except) {
     el.hidden = true;
     openPopovers.delete(el);
     if (el._trigger) el._trigger.setAttribute('aria-expanded', 'false');
+    delete el._onEscape;
   }
   if (!except || except.id !== 'model-menu') hideModelInfoTooltip();
 }
@@ -1320,7 +1319,6 @@ const voice = createVoiceController({
     if (!finalText) return;
     const targetRunning = jobs.has(target.id) || Boolean(target.working);
     const chosenMode = targetRunning ? prefs.busyEnter : 'normal';
-    clearLocalDraft(target.id);
     await sendDirectText(finalText, false, chosenMode, target);
     api(`chats/${target.id}/draft`, undefined, 'DELETE', { silentError: true, skipBreadcrumb: true }).catch(() => {});
   },
@@ -2960,6 +2958,7 @@ function toolIconName(kind, title, name = '') {
 }
 
 function summarizeToolInput(block) {
+  if (block.inputSummary) return block.inputSummary;
   if (block.locations?.length) {
     return block.locations.map(l => l.path + (l.line ? ':' + l.line : '')).join(', ');
   }
@@ -3044,6 +3043,8 @@ function formatBlockContent(content) {
   for (const item of content) {
     if (!item) continue;
     if (typeof item === 'string') out.push(item);
+    else if (item.type === 'patch' && item.patch) out.push(item.patch);
+    else if (item.type === 'patch_ref') out.push(`[文件变更] ${item.path || 'file'} (+${item.added || 0} / -${item.removed || 0} 行)`);
     else if (item.type === 'content' && item.content?.text) out.push(item.content.text);
     else if (item.type === 'diff') out.push(`--- ${item.path || ''}\n${item.oldText || ''}\n+++ ${item.path || ''}\n${item.newText || ''}`);
     else if (item.text) out.push(item.text);
@@ -3288,57 +3289,141 @@ function renderProcessBlockItem(b, chatObj, msgIdx, bIdx, isLive, isLastBlock) {
     statusState: st,
     isRunning: st === 'running',
     renderBody: (body) => {
+      const renderSectionContents = (sec, { rawInput, rawOutput, content, loading, missing }) => {
+        sec.replaceChildren();
+        if (b.locations?.length) {
+          const locs = document.createElement('div');
+          locs.className = 'tool-locs';
+          for (const loc of b.locations) {
+            const btn = document.createElement('button');
+            btn.type = 'button';
+            btn.className = 'tool-loc-chip';
+            const chipLabel = loc.path + (loc.line ? ':' + loc.line : '');
+            btn.textContent = chipLabel;
+            btn.title = chipLabel + '（点击预览 · 右键复制文件或地址）';
+            btn.onclick = () => void openFileFromChat(loc.path, loc.line);
+            btn.oncontextmenu = (e) => {
+              e.preventDefault();
+              e.stopPropagation();
+              showFileMenu(e, loc.path, loc.line);
+            };
+            locs.append(btn);
+          }
+          sec.append(locs);
+        }
+        if (rawInput) {
+          const lbl = document.createElement('div');
+          lbl.className = 'tool-detail-label';
+          lbl.textContent = '参数';
+          const pre = document.createElement('pre');
+          pre.className = 'tool-detail-pre';
+          pre.textContent = typeof rawInput === 'string' ? rawInput : JSON.stringify(rawInput, null, 2);
+          sec.append(lbl, pre);
+        } else if (missing && b.inputSummary) {
+          const lbl = document.createElement('div');
+          lbl.className = 'tool-detail-label';
+          lbl.textContent = '参数摘要';
+          const pre = document.createElement('pre');
+          pre.className = 'tool-detail-pre';
+          pre.textContent = b.inputSummary;
+          sec.append(lbl, pre);
+        }
+        const outTxt = rawOutput
+          ? (typeof rawOutput === 'string' ? rawOutput : JSON.stringify(rawOutput, null, 2))
+          : (formatBlockContent(content) || (b.outputPreview || ''));
+        if (outTxt) {
+          const lbl = document.createElement('div');
+          lbl.className = 'tool-detail-label';
+          lbl.textContent = '输出 / 变更补丁';
+          const pre = document.createElement('pre');
+          pre.className = 'tool-detail-pre';
+          pre.textContent = outTxt.slice(0, 12000);
+          sec.append(lbl, pre);
+        }
+        if (loading) {
+          const note = domEl('div', 'tool-detail-label', '正在按需加载完整工具详情…');
+          sec.append(note);
+        } else if (missing) {
+          const note = domEl('div', 'tool-detail-label', '原始长输出已归档清理（上方可点击文件标签查看会话保存的最终定稿）');
+          sec.append(note);
+        } else if (!sec.hasChildNodes()) {
+          const empty = document.createElement('span');
+          empty.textContent = st === 'running' ? '正在执行…' : '无额外输出参数';
+          sec.append(empty);
+        }
+      };
+
       const sec = document.createElement('div');
       sec.className = 'tool-detail-section';
-      if (b.locations?.length) {
-        const locs = document.createElement('div');
-        locs.className = 'tool-locs';
-        for (const loc of b.locations) {
-          const btn = document.createElement('button');
-          btn.type = 'button';
-          btn.className = 'tool-loc-chip';
-          const chipLabel = loc.path + (loc.line ? ':' + loc.line : '');
-          btn.textContent = chipLabel;
-          btn.title = chipLabel + '（点击预览 · 右键复制文件或地址）';
-          btn.onclick = () => void openFileFromChat(loc.path, loc.line);
-          btn.oncontextmenu = (e) => {
-            e.preventDefault();
-            e.stopPropagation();
-            showFileMenu(e, loc.path, loc.line);
-          };
-          locs.append(btn);
-        }
-        sec.append(locs);
-      }
-      if (b.rawInput) {
-        const lbl = document.createElement('div');
-        lbl.className = 'tool-detail-label';
-        lbl.textContent = '参数';
-        const pre = document.createElement('pre');
-        pre.className = 'tool-detail-pre';
-        pre.textContent = typeof b.rawInput === 'string' ? b.rawInput : JSON.stringify(b.rawInput, null, 2);
-        sec.append(lbl, pre);
-      }
-      const outTxt = b.rawOutput
-        ? (typeof b.rawOutput === 'string' ? b.rawOutput : JSON.stringify(b.rawOutput, null, 2))
-        : formatBlockContent(b.content);
-      if (outTxt) {
-        const lbl = document.createElement('div');
-        lbl.className = 'tool-detail-label';
-        lbl.textContent = '输出';
-        const pre = document.createElement('pre');
-        pre.className = 'tool-detail-pre';
-        pre.textContent = outTxt.slice(0, 8000);
-        sec.append(lbl, pre);
-      }
-      if (!sec.hasChildNodes()) {
-        const empty = document.createElement('span');
-        empty.textContent = st === 'running' ? '正在执行…' : '无额外输出参数';
-        sec.append(empty);
-      }
       body.append(sec);
+
+      if (b.payloadRef && !b._payloadHydrated && chatObj?.id) {
+        renderSectionContents(sec, {
+          rawInput: b.rawInput,
+          rawOutput: b.rawOutput,
+          content: b.content,
+          loading: true,
+          missing: false
+        });
+        void api(`chats/${encodeURIComponent(chatObj.id)}/tool-payload?toolId=${encodeURIComponent(b.payloadRef)}`)
+          .then(r => r.json())
+          .then((det) => {
+            b._payloadHydrated = true;
+            if (det && !det.missing) {
+              b._hydratedInput = det.rawInput ?? b.rawInput;
+              b._hydratedOutput = det.rawOutput ?? b.rawOutput;
+              b._hydratedContent = det.content ?? b.content;
+              b._payloadMissing = false;
+            } else {
+              b._payloadMissing = true;
+            }
+            if (sec.isConnected) {
+              renderSectionContents(sec, {
+                rawInput: b._hydratedInput ?? b.rawInput,
+                rawOutput: b._hydratedOutput ?? b.rawOutput,
+                content: b._hydratedContent ?? b.content,
+                loading: false,
+                missing: Boolean(b._payloadMissing)
+              });
+            }
+          })
+          .catch(() => {
+            b._payloadHydrated = true;
+            b._payloadMissing = true;
+            if (sec.isConnected) {
+              renderSectionContents(sec, {
+                rawInput: b.rawInput,
+                rawOutput: b.rawOutput,
+                content: b.content,
+                loading: false,
+                missing: true
+              });
+            }
+          });
+      } else {
+        renderSectionContents(sec, {
+          rawInput: b._hydratedInput ?? b.rawInput,
+          rawOutput: b._hydratedOutput ?? b.rawOutput,
+          content: b._hydratedContent ?? b.content,
+          loading: false,
+          missing: Boolean(b._payloadMissing)
+        });
+      }
     }
   });
+}
+
+function fastBlockSig(b) {
+  if (!b) return 'null';
+  if (b.type === 'text' || b.type === 'thinking') {
+    const t = b.text || '';
+    const len = t.length;
+    return `${b.type}:${b._rev || 0}:${len}:${len ? t.charCodeAt(0) : 0}:${len ? t.charCodeAt(len - 1) : 0}`;
+  }
+  const qPart = b.askQuestion
+    ? `${b.askQuestion.status || ''}:${(b.askQuestion.questions || []).map(q => `${q.skipped ? 1 : 0}:${(q.answers || []).join(',')}`).join(';')}`
+    : '';
+  return `tool:${b.id || ''}:${b._rev || 0}:${b.status || ''}:${b.title || ''}:${b.endedAt || 0}:${b.payloadRef || ''}:${qPart}`;
 }
 
 function syncProcessBody(bodyEl, tpEl, items, msg, chatObj, msgIdx, isLive, totalBlocks, onCollapse) {
@@ -3351,7 +3436,7 @@ function syncProcessBody(bodyEl, tpEl, items, msg, chatObj, msgIdx, isLive, tota
 
   items.forEach(({ block, bIdx }, idx) => {
     const isLastBlock = bIdx === totalBlocks - 1;
-    const itemSig = JSON.stringify(block);
+    const itemSig = fastBlockSig(block);
     const itemLive = isLive && isLastBlock;
     let itemSlot = bodyEl.children[idx];
     if (itemSlot && itemSlot.dataset.sig === itemSig && (!itemLive || itemSlot.dataset.live === 'true')) {
@@ -3463,7 +3548,7 @@ function renderBlocksInto(container, msg, chatObj, msgIdx, isLive) {
     if (seg.kind === 'process') {
       const groupKey = `${chatObj.id}:${msgIdx}:g${segIdx}`;
       const isLiveGroup = isLive && segIdx === segments.length - 1;
-      const sig = JSON.stringify(seg.items.map(x => x.block)) + '|view:' + (prefs.transcriptView || 'standard') +
+      const sig = seg.items.map(x => fastBlockSig(x.block)).join('^') + '|view:' + (prefs.transcriptView || 'standard') +
         '|live:' + isLiveGroup + '|pg:' + totalProcessGroups + '|stop:' + (msg.meta?.stopReason || '');
       const existingTp = slot.firstElementChild?.classList?.contains('turn-process') ? slot.firstElementChild : null;
 
@@ -3492,7 +3577,7 @@ function renderBlocksInto(container, msg, chatObj, msgIdx, isLive) {
     if (seg.kind === 'question') {
       const qKey = `${chatObj.id}:${msgIdx}:${seg.bIdx}`;
       const hasActiveQ = Boolean(jobs.get(chatObj.id)?.question);
-      const sig = JSON.stringify(seg.block) + '|qopen:' + String(!collapsedQuestionBlocks.has(qKey)) + '|active:' + String(hasActiveQ);
+      const sig = fastBlockSig(seg.block) + '|qopen:' + String(!collapsedQuestionBlocks.has(qKey)) + '|active:' + String(hasActiveQ);
       if (slot.firstElementChild?.classList?.contains('q-transcript') && slot.dataset.sig === sig) {
         return;
       }
@@ -3509,7 +3594,7 @@ function renderBlocksInto(container, msg, chatObj, msgIdx, isLive) {
       .trimEnd();
     const hasBoardMarker = /(?:^|\n)\s*(?:\/swarm\s+board|sidecar:\/\/[^\s]+)\s*(?:\n|$)/i.test(rawText) ||
       (Array.isArray(msg.blocks) && msg.blocks.some(tb => tb?.type === 'tool' && tb.name === 'swarm' && segIdx === segments.length - 1));
-    const sig = JSON.stringify(b) + '|sw:' + String(hasBoardMarker);
+    const sig = fastBlockSig(b) + '|sw:' + String(hasBoardMarker);
     if (slot.firstElementChild && !slot.firstElementChild.classList.contains('turn-process')) {
       if (slot.dataset.sig === sig && (!isLive || slot.dataset.live === 'true')) return;
     }
@@ -3639,7 +3724,10 @@ function extractAssistantReplyPreview(msgs, userIdx) {
   return clean.slice(0, 180);
 }
 
-function jumpToTurnMessage(msgIdx) {
+async function jumpToTurnMessage(msgIdx) {
+  if (chat && msgIdx < (chat.messagesStart || 0)) {
+    await loadOlderMessagesPage(chat, { fromIdx: Math.max(0, msgIdx - 4) });
+  }
   activeTurnMsgIdx = msgIdx;
   const targetEl = $('#messages')?.querySelector(`article[data-idx="${msgIdx}"]`);
   if (targetEl) {
@@ -3827,7 +3915,7 @@ function showTurnPreviewAt(posIdx) {
   card.append(replyEl);
 
   card.onclick = () => {
-    jumpToTurnMessage(t.idx);
+    void jumpToTurnMessage(t.idx);
     hideTurnPreviewCard();
   };
 
@@ -3896,6 +3984,7 @@ function renderTurnNavigator() {
   const host = $('#turn-nav');
   if (!host) return;
   const msgs = chat?.messages || [];
+  const outlineMap = new Map((chat?.turnOutline || []).map(o => [o.idx, o]));
   const userTurns = [];
   for (let i = 0; i < msgs.length; i++) {
     if (msgs[i]?.role === 'user') {
@@ -3903,6 +3992,15 @@ function renderTurnNavigator() {
       const question = qRaw ? stripMarkdownPreview(qRaw) : '（附件消息）';
       const reply = extractAssistantReplyPreview(msgs, i);
       userTurns.push({ idx: i, num: userTurns.length + 1, question, reply, time: msgs[i].time });
+    } else if (!msgs[i] && outlineMap.has(i)) {
+      const o = outlineMap.get(i);
+      userTurns.push({
+        idx: i,
+        num: userTurns.length + 1,
+        question: o.question || '（历史消息）',
+        reply: o.reply || '',
+        time: o.time || null
+      });
     }
   }
   turnNavTurns = userTurns;
@@ -3929,7 +4027,7 @@ function renderTurnNavigator() {
     tick.onmouseenter = () => handleTurnTickEnter(posIdx);
     tick.onfocus = () => handleTurnTickEnter(posIdx, { immediate: true });
     tick.onclick = () => {
-      jumpToTurnMessage(t.idx);
+      void jumpToTurnMessage(t.idx);
       hideTurnPreviewCard();
     };
     rail.append(tick);
@@ -4143,6 +4241,32 @@ function createMessageArticle(msg, msgIdx, isLatest, isLiveAssistant) {
           img.alt = entry.name;
           img.loading = 'lazy';
           img.decoding = 'async';
+          let imgRetryCount = 0;
+          img.onerror = () => {
+            if (imgRetryCount < 1 && entry.att?.id && ownerId) {
+              imgRetryCount++;
+              const sepChar = entry.src.includes('?') ? '&' : '?';
+              img.src = `${entry.src}${sepChar}retry=${Date.now()}`;
+              return;
+            }
+            btn.classList.add('is-broken');
+            btn.replaceChildren();
+            const brokenBox = domEl('div', 'msg-user-img-broken');
+            brokenBox.append(
+              icon('warning-outline', { size: 15 }),
+              domEl('span', '', entry.name || '图片暂不可用'),
+              domEl('small', '', '点击重新加载')
+            );
+            btn.append(brokenBox);
+            btn.onclick = (ev) => {
+              ev.stopPropagation();
+              btn.classList.remove('is-broken');
+              btn.replaceChildren(img, badge);
+              const sepChar = entry.src.includes('?') ? '&' : '?';
+              img.src = `${entry.src}${sepChar}retry=${Date.now()}`;
+              btn.onclick = () => openLightbox(entry.src, entry.name, { gallery: galleryItems, index: idx });
+            };
+          };
           const badge = domEl('span', 'msg-user-img-overlay');
           badge.append(icon('fullscreen-outline', { size: 13 }));
           btn.append(img, badge);
@@ -4297,30 +4421,115 @@ function scrollTimelineToBottom() {
   updateScrollBottomBtn();
 }
 
-function renderMessages(forceRebuild = false, { scrollToBottom = false } = {}) {
+function ensureOlderTurnsBanner() {
+  const tl = $('#timeline');
+  const msgsEl = $('#messages');
+  if (!tl || !msgsEl) return null;
+  let banner = document.getElementById('older-turns-banner');
+  if (!banner) {
+    banner = domEl('div', 'older-turns-banner');
+    banner.id = 'older-turns-banner';
+    banner.hidden = true;
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'pill-btn is-ghost';
+    btn.onclick = () => {
+      if (chat) void loadOlderMessagesPage(chat);
+    };
+    banner.append(btn);
+    tl.insertBefore(banner, msgsEl);
+  }
+  return banner;
+}
+
+const olderPageInFlight = new Map();
+async function loadOlderMessagesPage(targetChat, { fromIdx = null } = {}) {
+  if (!targetChat?.id) return;
+  const curStart = Number(targetChat.messagesStart) || 0;
+  if (curStart <= 0) return;
+  if (olderPageInFlight.has(targetChat.id)) return olderPageInFlight.get(targetChat.id);
+
+  const banner = chat?.id === targetChat.id ? ensureOlderTurnsBanner() : null;
+  const btn = banner?.querySelector('button');
+  if (btn) {
+    btn.disabled = true;
+    btn.textContent = '正在加载更早记录…';
+  }
+
+  const p = (async () => {
+    try {
+      const qs = new URLSearchParams({ before: String(curStart) });
+      if (fromIdx !== null && Number.isFinite(fromIdx)) qs.set('from', String(Math.max(0, fromIdx)));
+      else qs.set('limit', '40');
+      const snap = await (await api(`chats/${targetChat.id}/snapshot?${qs}`, undefined, 'GET', { silentError: true, skipBreadcrumb: true })).json();
+      if (!Array.isArray(snap?.messagesSlice)) return;
+      if (!Array.isArray(targetChat.messages)) {
+        targetChat.messages = new Array(snap.totalMessages || snap.sliceEnd).fill(null);
+      }
+      for (let k = 0; k < snap.messagesSlice.length; k++) {
+        targetChat.messages[snap.sliceStart + k] = snap.messagesSlice[k];
+      }
+      targetChat.messagesStart = snap.sliceStart;
+
+      if (chat?.id === targetChat.id) {
+        const tl = $('#timeline');
+        const prevHeight = tl.scrollHeight;
+        const prevTop = tl.scrollTop;
+        renderMessages(true, { scrollToBottom: false, preserveScrollAnchor: true });
+        tl.scrollTop = Math.max(0, prevTop + (tl.scrollHeight - prevHeight));
+      }
+    } catch {}
+    finally {
+      olderPageInFlight.delete(targetChat.id);
+      if (btn) btn.disabled = false;
+    }
+  })();
+  olderPageInFlight.set(targetChat.id, p);
+  return p;
+}
+
+function renderMessages(forceRebuild = false, { scrollToBottom = false, preserveScrollAnchor = false } = {}) {
   const container = $('#messages');
   const msgs = chat?.messages || [];
+  const banner = ensureOlderTurnsBanner();
   if (!msgs.length) {
+    if (banner) banner.hidden = true;
     container.replaceChildren();
+    container._renderedStart = 0;
     renderTurnNavigator();
     updateControls();
     return;
   }
 
-  const timeline = $('#timeline');
-  const shouldScroll = scrollToBottom || (timeline.scrollHeight - timeline.scrollTop - timeline.clientHeight < 90);
-
-  if (forceRebuild || container.children.length > msgs.length) {
-    container.replaceChildren();
+  const startIdx = Math.max(0, Math.min(msgs.length, Number(chat?.messagesStart) || 0));
+  if (banner) {
+    banner.hidden = startIdx <= 0;
+    if (startIdx > 0) {
+      const btn = banner.querySelector('button');
+      if (btn && !olderPageInFlight.has(chat.id)) {
+        btn.textContent = `↑ 向上滚动或点击加载更早的 ${startIdx} 条消息`;
+      }
+    }
   }
 
-  for (let i = 0; i < msgs.length; i++) {
+  const timeline = $('#timeline');
+  const shouldScroll = !preserveScrollAnchor && (scrollToBottom || (timeline.scrollHeight - timeline.scrollTop - timeline.clientHeight < 90));
+  const expectedChildren = msgs.length - startIdx;
+
+  if (forceRebuild || container._renderedStart !== startIdx || container.children.length > expectedChildren) {
+    container.replaceChildren();
+    container._renderedStart = startIdx;
+  }
+
+  for (let i = startIdx; i < msgs.length; i++) {
     const msg = msgs[i];
+    if (!msg) continue;
+    const domIdx = i - startIdx;
     const isLast = i === msgs.length - 1;
     const isLiveAssistant = running && isLast && msg.role === 'assistant';
-    const existing = container.children[i];
+    const existing = container.children[domIdx];
 
-    if (existing && existing.dataset.role === msg.role && (msg.role !== 'user' || existing.dataset.userSig === userMessageSignature(msg, i))) {
+    if (existing && existing.dataset.role === msg.role && Number(existing.dataset.idx) === i && (msg.role !== 'user' || existing.dataset.userSig === userMessageSignature(msg, i))) {
       existing.classList.toggle('is-latest', isLast || i === msgs.length - 2);
       if (msg.role === 'assistant') {
         const blocksWrap = existing.querySelector('.msg-blocks');
@@ -4349,7 +4558,7 @@ function renderMessages(forceRebuild = false, { scrollToBottom = false } = {}) {
         if (chat?.id === targetChatId) scrollTimelineToBottom();
       });
     }
-  } else {
+  } else if (!preserveScrollAnchor) {
     updateScrollBottomBtn();
   }
 }
@@ -4358,6 +4567,9 @@ function updateScrollBottomBtn() {
   const tl = $('#timeline');
   const far = tl.scrollHeight - tl.scrollTop - tl.clientHeight > 160;
   $('#scroll-bottom-btn').hidden = !far || !(chat?.messages?.length);
+  if (tl.scrollTop < 140 && (chat?.messagesStart || 0) > 0 && chat && !olderPageInFlight.has(chat.id)) {
+    void loadOlderMessagesPage(chat);
+  }
   syncActiveTurnFromScroll();
 }
 $('#timeline').addEventListener('scroll', updateScrollBottomBtn);
@@ -4453,7 +4665,7 @@ function populateMenuItems(menu, actions) {
     b.className = 'menu-item';
     if (act.danger) b.style.color = 'var(--dsw-alias-state-error-primary)';
     if (act.title) b.title = act.title;
-    b.append(icon(act.ico, { size: 15 }), document.createTextNode(act.label));
+    b.append(act.iconNode || icon(act.ico, { size: 15 }), document.createTextNode(act.label));
     b.onclick = async () => {
       closePopovers();
       try { await act.run(); } catch (err) { showToast(err.message, 'error'); }
@@ -5004,10 +5216,17 @@ function renderProjectHubResultsSection(folder) {
       const row = document.createElement('button');
       row.type = 'button';
       row.className = 'project-hub-chat-row';
+      attachRowColorTag(row, item.colorTag);
       const top = domEl('div', 'project-hub-chat-top');
+      const leadIco = item.pinned
+        ? globalPinIcon({ size: 15, filled: true, className: 'row-pin-global' })
+        : item.projectPinned
+          ? projectPinIcon({ size: 15, filled: true, className: 'row-pin-project' })
+          : icon('new-chat-outline', { size: 15 });
       top.append(
-        icon('new-chat-outline', { size: 15 }),
+        leadIco,
         domEl('span', 'project-hub-chat-title', item.title || '新对话'),
+        ...(item.pinned ? [domEl('span', 'project-hub-chat-badge', '全局置顶')] : item.projectPinned ? [domEl('span', 'project-hub-chat-badge', '项目置顶')] : []),
         domEl('span', 'project-hub-chat-time', formatShortTime(item.updatedAt))
       );
       row.append(top);
@@ -5018,6 +5237,11 @@ function renderProjectHubResultsSection(folder) {
         const full = chats.find(c => c.id === item.id);
         if (full) void openChatItem(full);
         else void openLinkedChat(item.id);
+      };
+      row.oncontextmenu = (e) => {
+        const full = chats.find(c => c.id === item.id) || item;
+        e.preventDefault();
+        showSessionMenu(e, full);
       };
       list.append(row);
     }
@@ -5228,6 +5452,19 @@ function renderSidebar() {
 
   $('#workspace-section-label').textContent = prefs.groupBy === 'flat' ? '全部会话' : '项目与对话';
 
+  const viewOptionsBtn = $('#view-options-btn');
+  if (viewOptionsBtn) {
+    if (activeColorFilter && CHAT_COLOR_LABEL_MAP.has(activeColorFilter)) {
+      viewOptionsBtn.dataset.colorTag = activeColorFilter;
+      viewOptionsBtn.classList.add('is-color-filtered');
+      viewOptionsBtn.title = `视图选项（正在筛选：${CHAT_COLOR_LABEL_MAP.get(activeColorFilter)}）`;
+    } else {
+      delete viewOptionsBtn.dataset.colorTag;
+      viewOptionsBtn.classList.remove('is-color-filtered');
+      viewOptionsBtn.title = '视图选项';
+    }
+  }
+
   // If searching with server content results
   if (searchResults !== null) {
     if (!searchResults.length && !searchFolders.length) {
@@ -5291,6 +5528,44 @@ function renderSidebar() {
     return;
   }
 
+  // Active Color Tag Filter (Apple Finder Tag style: show all matching non-archived chats across all projects)
+  if (activeColorFilter && CHAT_COLOR_LABEL_MAP.has(activeColorFilter)) {
+    const colorLabel = CHAT_COLOR_LABEL_MAP.get(activeColorFilter);
+    const filtered = chats.filter(c => !c.archived && c.colorTag === activeColorFilter);
+    filtered.sort((a, b) => {
+      if (!!a.pinned !== !!b.pinned) return a.pinned ? -1 : 1;
+      if (!!a.projectPinned !== !!b.projectPinned) return a.projectPinned ? -1 : 1;
+      if (prefs.orderBy === 'updated') return (b.updatedAt || 0) - (a.updatedAt || 0);
+      return 0;
+    });
+
+    const filterBar = domEl('div', 'sidebar-color-filter-bar');
+    filterBar.dataset.colorTag = activeColorFilter;
+    const dot = domEl('span', 'sidebar-color-filter-dot' + (activeColorFilter === CHAT_COLOR_AURORA.id ? ' is-aurora' : ''));
+    dot.setAttribute('aria-hidden', 'true');
+    const lbl = domEl('span', 'sidebar-color-filter-label', `${colorLabel}标签`);
+    const cnt = domEl('span', 'sidebar-color-filter-count', String(filtered.length));
+    const clearBtn = document.createElement('button');
+    clearBtn.type = 'button';
+    clearBtn.className = 'sidebar-color-filter-clear';
+    clearBtn.title = '退出颜色筛选';
+    clearBtn.setAttribute('aria-label', '退出颜色筛选');
+    clearBtn.append(icon('close-outline', { size: 12 }));
+    clearBtn.onclick = () => {
+      activeColorFilter = '';
+      renderSidebar();
+    };
+    filterBar.append(dot, lbl, cnt, clearBtn);
+    nav.append(filterBar);
+
+    if (!filtered.length) {
+      nav.append(domEl('div', 'sidebar-empty', `暂无「${colorLabel}」标签的活跃对话（已排除归档）`));
+      return;
+    }
+    appendSessionTree(nav, filtered, 0);
+    return;
+  }
+
   // Filter by archive preference
   let list = chats.filter((c) => {
     if (prefs.archiveFilter === 'only') return !!c.archived;
@@ -5298,9 +5573,10 @@ function renderSidebar() {
     return !c.archived;
   });
 
-  // Order: pinned first, then updatedAt or manual
+  // Order: global pinned first, then project-scoped pinned, then updatedAt or manual
   list.sort((a, b) => {
     if (!!a.pinned !== !!b.pinned) return a.pinned ? -1 : 1;
+    if (!!a.projectPinned !== !!b.projectPinned) return a.projectPinned ? -1 : 1;
     if (prefs.orderBy === 'updated') return (b.updatedAt || 0) - (a.updatedAt || 0);
     return 0;
   });
@@ -5336,7 +5612,7 @@ function renderSidebar() {
     wsBtn.tabIndex = 0;
     const lead = domEl('span', 'row-slot');
     lead.append(
-      icon('pin-fill', { size: 14, className: 'ws-folder' }),
+      globalPinIcon({ size: 14, filled: true, className: 'ws-folder row-pin-global' }),
       icon('chevron-right-outline', { size: 12, className: 'ws-chevron' })
     );
     wsBtn.append(lead, domEl('span', 'row-title', '已置顶'));
@@ -5797,6 +6073,129 @@ function appendSessionTree(container, items, baseDepth) {
   }
 }
 
+const CHAT_COLOR_TAGS = [
+  { id: 'red', label: '红色' },
+  { id: 'orange', label: '橙色' },
+  { id: 'yellow', label: '黄色' },
+  { id: 'green', label: '绿色' },
+  { id: 'blue', label: '蓝色' },
+  { id: 'purple', label: '紫色' },
+  { id: 'gray', label: '灰色' }
+];
+const CHAT_COLOR_AURORA = { id: 'aurora', label: '极光霓虹' };
+const ANIMATED_COLOR_TAGS = new Set([CHAT_COLOR_AURORA.id]);
+const COLOR_ANIM_CYCLE_MS = 7200; // Matches CSS --ag-color-anim-duration (7.2s)
+const CHAT_COLOR_LABEL_MAP = new Map([
+  ...CHAT_COLOR_TAGS.map(c => [c.id, c.label]),
+  [CHAT_COLOR_AURORA.id, CHAT_COLOR_AURORA.label]
+]);
+let justTaggedColorChatId = null;
+let justTaggedColorTimer = 0;
+let colorEasterSeqIndex = 0;
+
+// Shared global clock phase so all animated color bars stay seamlessly synced across re-renders & multiple rows
+function getSyncedColorAnimDelay() {
+  const now = typeof document.timeline?.currentTime === 'number'
+    ? document.timeline.currentTime
+    : performance.now();
+  return `-${(now % COLOR_ANIM_CYCLE_MS).toFixed(1)}ms`;
+}
+
+// Single shared color-bar builder for sidebar rows, Project Hub rows, and future animated tags
+function attachRowColorTag(row, colorTag, { justTagged = false } = {}) {
+  const tag = CHAT_COLOR_LABEL_MAP.has(colorTag) ? colorTag : '';
+  if (!tag) return '';
+  row.classList.add('has-color-tag');
+  row.dataset.colorTag = tag;
+  const bar = document.createElement('span');
+  bar.className = 'row-color-bar' + (justTagged ? ' is-just-tagged' : '');
+  bar.setAttribute('aria-hidden', 'true');
+  bar.title = `颜色标记：${CHAT_COLOR_LABEL_MAP.get(tag)}`;
+  if (ANIMATED_COLOR_TAGS.has(tag)) {
+    bar.style.setProperty('--ag-color-anim-delay', getSyncedColorAnimDelay());
+  }
+  row.append(bar);
+  return tag;
+}
+
+// Single shared color-swatch strip builder reused by both Session Context Menu (tagging) and View Options Menu (filtering)
+function buildColorSwatchSection({
+  title = '颜色标记',
+  defaultName = '无',
+  selectedId = '',
+  includeAurora = false,
+  countsByTag = null,
+  getTitle,
+  getHoverText,
+  onPick,
+  onClear,
+  clearTitle = '清除颜色标记',
+  clearHoverText = '清除'
+}) {
+  const sec = domEl('div', 'menu-color-section');
+  const head = domEl('div', 'menu-color-head');
+  head.append(domEl('span', 'menu-color-title', title));
+  const nameEl = domEl('span', 'menu-color-name', defaultName);
+  head.append(nameEl);
+
+  const visibleTags = includeAurora
+    ? [...CHAT_COLOR_TAGS, CHAT_COLOR_AURORA]
+    : CHAT_COLOR_TAGS;
+
+  const swatchRow = domEl('div', 'menu-color-swatches');
+  for (const tag of visibleTags) {
+    const count = countsByTag ? (countsByTag.get(tag.id) || 0) : null;
+    const isSelected = selectedId === tag.id;
+    const sw = document.createElement('button');
+    sw.type = 'button';
+    sw.className = 'menu-color-swatch'
+      + (isSelected ? ' is-selected' : '')
+      + (tag.id === CHAT_COLOR_AURORA.id ? ' is-aurora' : '')
+      + (count === 0 && !isSelected ? ' is-empty' : '');
+    sw.dataset.colorTag = tag.id;
+    sw.title = getTitle ? getTitle(tag, isSelected, count) : tag.label;
+    sw.setAttribute('aria-label', sw.title);
+    sw.setAttribute('aria-pressed', String(isSelected));
+    sw.onmouseenter = () => { nameEl.textContent = getHoverText ? getHoverText(tag, isSelected, count) : tag.label; };
+    sw.onmouseleave = () => { nameEl.textContent = defaultName; };
+    sw.onclick = (ev) => {
+      ev.stopPropagation();
+      onPick(tag, isSelected);
+    };
+    swatchRow.append(sw);
+  }
+  if (selectedId && onClear) {
+    const clearSw = document.createElement('button');
+    clearSw.type = 'button';
+    clearSw.className = 'menu-color-clear';
+    clearSw.title = clearTitle;
+    clearSw.setAttribute('aria-label', clearTitle);
+    clearSw.append(icon('close-outline', { size: 11 }));
+    clearSw.onmouseenter = () => { nameEl.textContent = clearHoverText; };
+    clearSw.onmouseleave = () => { nameEl.textContent = defaultName; };
+    clearSw.onclick = (ev) => {
+      ev.stopPropagation();
+      onClear();
+    };
+    swatchRow.append(clearSw);
+  }
+  sec.append(head, swatchRow);
+  return sec;
+}
+
+function advanceColorEasterEgg(pickedColorId) {
+  if (pickedColorId === CHAT_COLOR_TAGS[colorEasterSeqIndex]?.id) {
+    colorEasterSeqIndex++;
+    if (colorEasterSeqIndex >= CHAT_COLOR_TAGS.length) {
+      colorEasterSeqIndex = 0;
+      return true;
+    }
+    return false;
+  }
+  colorEasterSeqIndex = pickedColorId === CHAT_COLOR_TAGS[0].id ? 1 : 0;
+  return false;
+}
+
 function createSessionRow(item, indentLevel, { aiSubDepth = 0 } = {}) {
   const depth = typeof indentLevel === 'number' ? indentLevel : (indentLevel ? 1 : 0);
   const isAiCreated = item.createdBy === 'ai';
@@ -5864,7 +6263,15 @@ function createSessionRow(item, indentLevel, { aiSubDepth = 0 } = {}) {
     dot.title = '对话已完成';
     slot.append(dot);
   } else if (item.pinned) {
-    slot.append(icon('pin-fill', { size: 12 }));
+    const pinIco = globalPinIcon({ size: 13, filled: true, className: 'row-pin-global' });
+    pinIco.setAttribute('title', '全局置顶');
+    slot.title = '全局置顶';
+    slot.append(pinIco);
+  } else if (item.projectPinned) {
+    const pinIco = projectPinIcon({ size: 13, filled: true, className: 'row-pin-project' });
+    pinIco.setAttribute('title', '当前项目内置顶');
+    slot.title = '当前项目内置顶';
+    slot.append(pinIco);
   }
 
   const title = document.createElement('span');
@@ -5874,18 +6281,21 @@ function createSessionRow(item, indentLevel, { aiSubDepth = 0 } = {}) {
 
   let swarmBadge = null;
   if (item.swarm?.active) {
-    swarmBadge = document.createElement('span');
-    swarmBadge.className = 'row-swarm-badge' + ((item.swarm.workingCount > 0) ? ' is-live' : '');
-    swarmBadge.textContent = item.swarm.workingCount > 0 ? `蜂群·${item.swarm.workingCount}` : '蜂群';
-    swarmBadge.title = `${item.swarm.title || '蜂群会话'}（${item.swarm.memberCount || 0} 成员 · ${item.swarm.postCount || 0} 条看板消息）`;
+    const isLive = item.swarm.workingCount > 0;
+    swarmBadge = uiBadge(isLive ? `蜂群·${item.swarm.workingCount}` : '蜂群', {
+      tone: isLive ? 'success' : 'warn',
+      className: 'row-swarm-badge' + (isLive ? ' is-live' : ''),
+      title: `${item.swarm.title || '蜂群会话'}（${item.swarm.memberCount || 0} 成员 · ${item.swarm.postCount || 0} 条看板消息）`
+    });
   }
 
   let draftBadge = null;
   if (item.hasDraft) {
-    draftBadge = document.createElement('span');
-    draftBadge.className = 'row-draft-badge';
-    draftBadge.textContent = '草稿';
-    draftBadge.title = '此对话有未发送的草稿内容';
+    draftBadge = uiBadge('草稿', {
+      tone: 'neutral',
+      className: 'row-draft-badge',
+      title: '此对话有未发送的草稿内容'
+    });
   }
 
   const actions = document.createElement('span');
@@ -5913,8 +6323,6 @@ function createSessionRow(item, indentLevel, { aiSubDepth = 0 } = {}) {
 
   let aiBadge = null;
   if (isAiCreated) {
-    aiBadge = document.createElement('span');
-    aiBadge.className = 'row-ai-tag';
     const aiSvg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
     aiSvg.setAttribute('viewBox', '0 0 12 12');
     aiSvg.setAttribute('width', '10');
@@ -5928,12 +6336,17 @@ function createSessionRow(item, indentLevel, { aiSubDepth = 0 } = {}) {
     const aiPath = document.createElementNS('http://www.w3.org/2000/svg', 'path');
     aiPath.setAttribute('d', 'M6 1.2l1.1 2.9 2.9 1.1-2.9 1.1L6 9.2 4.9 6.3 2 5.2l2.9-1.1z');
     aiSvg.append(aiPath);
-    aiBadge.append(aiSvg, domEl('span', '', 'AI'));
-    aiBadge.title = item.parentChatTitle
-      ? `由 AI 从对话「${item.parentChatTitle}」创建`
-      : '由 AI 自动创建的对话';
+    aiBadge = uiBadge('AI', {
+      tone: 'info',
+      className: 'row-ai-tag',
+      leadNode: aiSvg,
+      title: item.parentChatTitle
+        ? `由 AI 从对话「${item.parentChatTitle}」创建`
+        : '由 AI 自动创建的对话'
+    });
   }
 
+  attachRowColorTag(row, item.colorTag, { justTagged: justTaggedColorChatId === item.id });
   row.append(slot);
   if (aiBadge) row.append(aiBadge);
   if (swarmBadge) row.append(swarmBadge);
@@ -5956,11 +6369,11 @@ function createSessionRow(item, indentLevel, { aiSubDepth = 0 } = {}) {
 // --- Session Context Menu ---
 function showSessionMenu(e, item, anchorBtn) {
   const menu = $('#session-menu');
+  const inProjectFolder = Boolean(item.cwd && item.cwd !== localWorkspace);
   const actions = [
     { label: '重命名', ico: 'edit-outline', run: () => showRename(item) },
     { label: item.customTitle ? '智能重拟中文标题（解除锁定）' : '智能重拟中文标题', ico: 'sparkle', run: () => regenerateAutoTitle(item) },
     { label: '移动到项目 / 文件夹…', ico: 'folder-open-outline', run: () => openMoveChatDialog(item) },
-    { label: item.pinned ? '取消置顶' : '置顶会话', ico: item.pinned ? 'pin-fill' : 'pin-outline', run: () => updateFlags(item, { pinned: !item.pinned }) },
     { label: '创建分支会话', ico: 'branch-outline', run: () => branchChat(item) },
     { label: '复制深度链接', ico: 'link-outline', run: () => copyText(chatLink(item.id)) },
     { label: '复制会话引用', ico: 'copy-outline', run: () => copyText('@会话{' + item.id + '}') },
@@ -5968,6 +6381,154 @@ function showSessionMenu(e, item, anchorBtn) {
     { label: '删除会话', ico: 'trash-outline', danger: true, title: '彻底删除会话及对应本地记录文件', run: () => deleteChatItem(item) }
   ];
   populateMenuItems(menu, actions);
+
+  // Top Compact Pin Icon Strip (placed right at top above Rename, matching bottom color strip rhythm)
+  const pinBar = domEl('div', 'menu-pin-bar');
+  const pinIconsWrap = domEl('div', 'menu-pin-icons');
+  const defaultPinHint = item.pinned ? '已全局置顶' : item.projectPinned ? '已项目置顶' : '置顶';
+  const pinHintEl = domEl('span', 'menu-pin-hint', defaultPinHint);
+
+  let pinExpanded = false;
+  const collapsePinStrip = () => {
+    if (!pinExpanded) return;
+    pinExpanded = false;
+    renderPinStrip(true);
+  };
+  const renderPinStrip = (animate = false) => {
+    pinIconsWrap.replaceChildren();
+    pinBar.classList.toggle('is-expanded', pinExpanded);
+    if (!inProjectFolder) {
+      const singleBtn = document.createElement('button');
+      singleBtn.type = 'button';
+      singleBtn.className = 'menu-pin-icon-btn' + (item.pinned ? ' is-active' : '');
+      singleBtn.title = item.pinned ? '取消全局置顶' : '全局置顶';
+      singleBtn.setAttribute('aria-label', singleBtn.title);
+      singleBtn.setAttribute('aria-pressed', String(Boolean(item.pinned)));
+      singleBtn.append(globalPinIcon({ size: 15, filled: Boolean(item.pinned) }));
+      singleBtn.onmouseenter = () => { pinHintEl.textContent = item.pinned ? '取消全局置顶' : '全局置顶'; };
+      singleBtn.onmouseleave = () => { pinHintEl.textContent = defaultPinHint; };
+      singleBtn.onclick = async (ev) => {
+        ev.stopPropagation();
+        closePopovers();
+        try { await updateFlags(item, { pinned: !item.pinned }); } catch (err) { showToast(err.message, 'error'); }
+      };
+      pinIconsWrap.append(singleBtn);
+      return;
+    }
+
+    if (!pinExpanded) {
+      pinHintEl.textContent = defaultPinHint;
+      const triggerBtn = document.createElement('button');
+      triggerBtn.type = 'button';
+      triggerBtn.className = 'menu-pin-icon-btn'
+        + (animate ? ' is-reveal' : '')
+        + ((item.pinned || item.projectPinned) ? ' is-active' : '');
+      triggerBtn.title = '选择置顶方式（全局 / 当前项目）';
+      triggerBtn.setAttribute('aria-label', triggerBtn.title);
+      triggerBtn.setAttribute('aria-expanded', 'false');
+      const trigIcon = item.pinned
+        ? globalPinIcon({ size: 15, filled: true })
+        : item.projectPinned
+          ? projectPinIcon({ size: 15, filled: true })
+          : icon('pin-outline', { size: 15 });
+      triggerBtn.append(trigIcon);
+      triggerBtn.onmouseenter = () => { pinHintEl.textContent = '选择置顶方式'; };
+      triggerBtn.onmouseleave = () => { pinHintEl.textContent = defaultPinHint; };
+      triggerBtn.onclick = (ev) => {
+        ev.stopPropagation();
+        pinExpanded = true;
+        renderPinStrip(true);
+      };
+      pinIconsWrap.append(triggerBtn);
+      return;
+    }
+
+    pinHintEl.textContent = '选择置顶方式';
+    const globalBtn = document.createElement('button');
+    globalBtn.type = 'button';
+    globalBtn.className = 'menu-pin-icon-btn is-reveal' + (item.pinned ? ' is-active' : '');
+    globalBtn.title = item.pinned ? '取消全局置顶' : '全局置顶';
+    globalBtn.setAttribute('aria-label', globalBtn.title);
+    globalBtn.setAttribute('aria-pressed', String(Boolean(item.pinned)));
+    globalBtn.append(globalPinIcon({ size: 15, filled: Boolean(item.pinned) }));
+    globalBtn.onmouseenter = () => { pinHintEl.textContent = item.pinned ? '取消全局置顶' : '全局置顶'; };
+    globalBtn.onmouseleave = () => { pinHintEl.textContent = '选择置顶方式'; };
+    globalBtn.onclick = async (ev) => {
+      ev.stopPropagation();
+      closePopovers();
+      try { await updateFlags(item, { pinned: !item.pinned }); } catch (err) { showToast(err.message, 'error'); }
+    };
+
+    const projBtn = document.createElement('button');
+    projBtn.type = 'button';
+    projBtn.className = 'menu-pin-icon-btn is-reveal' + (item.projectPinned ? ' is-active' : '');
+    projBtn.style.animationDelay = '30ms';
+    projBtn.title = item.projectPinned ? '取消项目内置顶' : '在当前项目中置顶';
+    projBtn.setAttribute('aria-label', projBtn.title);
+    projBtn.setAttribute('aria-pressed', String(Boolean(item.projectPinned)));
+    projBtn.append(projectPinIcon({ size: 15, filled: Boolean(item.projectPinned) }));
+    projBtn.onmouseenter = () => { pinHintEl.textContent = item.projectPinned ? '取消项目置顶' : '项目内置顶'; };
+    projBtn.onmouseleave = () => { pinHintEl.textContent = '选择置顶方式'; };
+    projBtn.onclick = async (ev) => {
+      ev.stopPropagation();
+      closePopovers();
+      try { await updateFlags(item, { projectPinned: !item.projectPinned }); } catch (err) { showToast(err.message, 'error'); }
+    };
+
+    pinIconsWrap.append(globalBtn, projBtn);
+  };
+  renderPinStrip(false);
+  pinBar.append(pinIconsWrap, pinHintEl);
+  menu.prepend(pinBar);
+
+  // Clicking any blank area inside the pin strip or menu while pin options are expanded returns to level 1
+  menu.onclick = (ev) => {
+    if (!pinExpanded) return;
+    if (ev.target && ev.target.closest('button')) return;
+    ev.stopPropagation();
+    collapsePinStrip();
+  };
+  menu._onEscape = () => {
+    if (!pinExpanded) return false;
+    collapsePinStrip();
+    return true;
+  };
+
+  // Restrained macOS-style 7-color tag strip (+ secret Aurora Prism Easter Egg once unlocked)
+  const curColor = CHAT_COLOR_LABEL_MAP.has(item.colorTag) ? item.colorTag : '';
+  const colorSec = buildColorSwatchSection({
+    title: '颜色标记',
+    defaultName: curColor ? CHAT_COLOR_LABEL_MAP.get(curColor) : '无',
+    selectedId: curColor,
+    includeAurora: Boolean(prefs.auroraEasterUnlocked || curColor === CHAT_COLOR_AURORA.id),
+    getTitle: (tag, isSelected) => isSelected ? `${tag.label}（点击取消标记）` : `标记为${tag.label}`,
+    getHoverText: (tag) => tag.label,
+    onPick: async (tag, isSelected) => {
+      closePopovers();
+      try {
+        if (tag.id !== CHAT_COLOR_AURORA.id && advanceColorEasterEgg(tag.id)) {
+          if (!prefs.auroraEasterUnlocked) {
+            void savePreferences({ auroraEasterUnlocked: true });
+          }
+          await updateFlags(item, { colorTag: CHAT_COLOR_AURORA.id, _easterEgg: true });
+          return;
+        }
+        await updateFlags(item, { colorTag: isSelected ? '' : tag.id });
+      } catch (err) {
+        showToast(err.message, 'error');
+      }
+    },
+    onClear: async () => {
+      closePopovers();
+      try {
+        await updateFlags(item, { colorTag: '' });
+      } catch (err) {
+        showToast(err.message, 'error');
+      }
+    }
+  });
+  menu.append(colorSec);
+
   if (anchorBtn) {
     openPopover(menu, anchorBtn, { align: 'left', prefer: 'down' });
   } else {
@@ -5976,10 +6537,31 @@ function showSessionMenu(e, item, anchorBtn) {
 }
 
 async function updateFlags(item, flags) {
-  const updated = await (await api('chats/' + item.id + '/flags', flags)).json();
+  const { _easterEgg, ...payload } = flags || {};
+  const updated = await (await api('chats/' + item.id + '/flags', payload)).json();
   mergeChatData(item, updated);
+  if (payload.colorTag) {
+    justTaggedColorChatId = item.id;
+    clearTimeout(justTaggedColorTimer);
+    justTaggedColorTimer = setTimeout(() => { justTaggedColorChatId = null; }, 320);
+  }
   renderSidebar();
-  showToast(flags.archived === true ? '已归档会话' : flags.archived === false ? '已恢复会话' : flags.pinned ? '已置顶' : '已取消置顶', 'success');
+  if (activeProjectHubPath) {
+    void openProjectHub(activeProjectHubPath);
+  }
+  let toastText = '已更新会话状态';
+  if (_easterEgg) toastText = '✨ 彩蛋解锁：极光霓虹';
+  else if (payload.archived === true) toastText = '已归档会话';
+  else if (payload.archived === false) toastText = '已恢复会话';
+  else if (payload.pinned === true) toastText = '已全局置顶';
+  else if (payload.pinned === false) toastText = '已取消全局置顶';
+  else if (payload.projectPinned === true) toastText = '已在当前项目中置顶';
+  else if (payload.projectPinned === false) toastText = '已取消项目内置顶';
+  else if (payload.colorTag !== undefined) {
+    const label = CHAT_COLOR_LABEL_MAP.get(payload.colorTag);
+    toastText = label ? `已标记为${label}` : '已清除颜色标记';
+  }
+  showToast(toastText, 'success');
 }
 
 async function deleteChatItem(item) {
@@ -6058,6 +6640,9 @@ async function openChatAndJumpToMessage(chatId, msgIndex = -1) {
   else await openLinkedChat(chatId);
 
   if (typeof msgIndex !== 'number' || msgIndex < 0) return;
+  if (chat && msgIndex < (chat.messagesStart || 0)) {
+    await loadOlderMessagesPage(chat, { fromIdx: Math.max(0, msgIndex - 4) });
+  }
   // Wait a frame for renderMessages to finish DOM layout
   await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
   const targetEl = $('#messages')?.querySelector(`article[data-idx="${msgIndex}"]`);
@@ -6458,11 +7043,49 @@ $('#view-options-btn').onclick = () => {
       }
       b.onclick = () => {
         closePopovers();
+        if (sec.key === 'archiveFilter' && item.val === 'only' && activeColorFilter) {
+          activeColorFilter = '';
+        }
         void savePreferences({ [sec.key]: item.val });
       };
       pop.append(b);
     }
   });
+
+  // Apple-style Color Tag Filter (excludes archived chats)
+  const countsByTag = new Map();
+  for (const c of chats) {
+    if (c.archived || !c.colorTag || !CHAT_COLOR_LABEL_MAP.has(c.colorTag)) continue;
+    countsByTag.set(c.colorTag, (countsByTag.get(c.colorTag) || 0) + 1);
+  }
+  const hasAuroraActive = (countsByTag.get(CHAT_COLOR_AURORA.id) || 0) > 0;
+  const activeColorLabel = activeColorFilter ? CHAT_COLOR_LABEL_MAP.get(activeColorFilter) : '';
+  const activeColorCount = activeColorFilter ? (countsByTag.get(activeColorFilter) || 0) : 0;
+  const filterColorSec = buildColorSwatchSection({
+    title: '按颜色筛选',
+    defaultName: activeColorLabel ? `${activeColorLabel} · ${activeColorCount}` : '全部',
+    selectedId: activeColorFilter,
+    includeAurora: Boolean(prefs.auroraEasterUnlocked || activeColorFilter === CHAT_COLOR_AURORA.id || hasAuroraActive),
+    countsByTag,
+    getTitle: (tag, isSelected, count) => isSelected
+      ? `${tag.label}（点击退出颜色筛选）`
+      : `筛选${tag.label}标签（${count} 个活跃对话，不含已归档）`,
+    getHoverText: (tag, _isSelected, count) => `${tag.label} · ${count}`,
+    onPick: (tag, isSelected) => {
+      closePopovers();
+      activeColorFilter = isSelected ? '' : tag.id;
+      renderSidebar();
+    },
+    onClear: () => {
+      closePopovers();
+      activeColorFilter = '';
+      renderSidebar();
+    },
+    clearTitle: '退出颜色筛选',
+    clearHoverText: '显示全部'
+  });
+  pop.append(filterColorSec);
+
   openPopover(pop, $('#view-options-btn'), { align: 'left', prefer: 'down' });
 };
 
@@ -7409,13 +8032,34 @@ function mergeChatData(target, incoming) {
   if (!target || !incoming) return target;
   const hadLoadedMessages = Boolean(target.messagesLoaded && Array.isArray(target.messages));
   const prevMessages = target.messages;
+  const prevStart = Number(target.messagesStart) || 0;
+  const prevOutline = target.turnOutline;
   const prevUpdatedAt = target.updatedAt;
   const prevMsgCount = Array.isArray(prevMessages) ? prevMessages.length : (target.messageCount || 0);
   const incomingHasMessages = incoming.messagesLoaded !== false && Array.isArray(incoming.messages);
   Object.assign(target, incoming);
   if (incomingHasMessages) {
+    const startOffset = Math.max(0, Number(incoming.messagesStart) || 0);
+    const totalCount = Math.max(startOffset + incoming.messages.length, Number(incoming.totalMessages) || 0);
+    if (startOffset > 0 && totalCount > incoming.messages.length) {
+      const fullArr = new Array(totalCount).fill(null);
+      if (hadLoadedMessages && Array.isArray(prevMessages) && prevMessages.length === totalCount) {
+        for (let k = 0; k < startOffset; k++) fullArr[k] = prevMessages[k] || null;
+      }
+      for (let k = 0; k < incoming.messages.length; k++) {
+        fullArr[startOffset + k] = incoming.messages[k];
+      }
+      target.messages = fullArr;
+      target.messagesStart = hadLoadedMessages && prevStart < startOffset ? prevStart : startOffset;
+      target.messageCount = totalCount;
+    } else {
+      target.messagesStart = 0;
+      target.messageCount = target.messages.length;
+    }
+    if (!Array.isArray(incoming.turnOutline) && Array.isArray(prevOutline)) {
+      target.turnOutline = prevOutline;
+    }
     target.messagesLoaded = true;
-    target.messageCount = target.messages.length;
   } else if (hadLoadedMessages) {
     const isCurrent = chat?.id === target.id;
     const changedRemotely = !isCurrent && (
@@ -7424,9 +8068,12 @@ function mergeChatData(target, incoming) {
     );
     if (changedRemotely) {
       delete target.messages;
+      target.messagesStart = 0;
       target.messagesLoaded = false;
     } else {
       target.messages = prevMessages;
+      target.messagesStart = prevStart;
+      target.turnOutline = prevOutline;
       target.messagesLoaded = true;
     }
   } else {
@@ -7441,7 +8088,7 @@ async function syncChatSnapshot(chatId, { scrollToBottom = false } = {}) {
   if (snapshotSyncInFlight.has(chatId)) return snapshotSyncInFlight.get(chatId);
   const p = (async () => {
     try {
-      const snap = await (await api('chats/' + chatId + '/snapshot', undefined, 'GET', { silentError: true, skipBreadcrumb: true })).json();
+      const snap = await (await api('chats/' + chatId + '/snapshot?tail=40', undefined, 'GET', { silentError: true, skipBreadcrumb: true })).json();
       const target = chats.find(c => c.id === chatId);
       if (target && snap?.chat) {
         mergeChatData(target, snap.chat);
@@ -7514,9 +8161,32 @@ function buildOptimisticAttachmentsMeta(items) {
   });
 }
 
+let streamRenderRaf = 0;
+function scheduleStreamRender() {
+  if (streamRenderRaf) return;
+  streamRenderRaf = requestAnimationFrame(() => {
+    streamRenderRaf = 0;
+    if (chat && Array.isArray(chat.messages)) {
+      renderMessages(false);
+    }
+  });
+}
+function flushStreamRenderCancel() {
+  if (streamRenderRaf) {
+    cancelAnimationFrame(streamRenderRaf);
+    streamRenderRaf = 0;
+  }
+}
 // --- Opening, Creating & Following Chats ---
+let activeOpenChatAbort = null;
+
 async function openChatItem(item) {
   const sequence = ++chatOpenSequence;
+  if (activeOpenChatAbort) {
+    try { activeOpenChatAbort.abort(); } catch {}
+  }
+  const openCtrl = new AbortController();
+  activeOpenChatAbort = openCtrl;
   activeProjectHubPath = null;
   activeProjectHubData = null;
   let badgeChanged = false;
@@ -7548,9 +8218,6 @@ async function openChatItem(item) {
   $('#input').value = draftTextByChat.get(item.id) || '';
   autoResizeInput();
   voice.onViewChanged?.();
-  if (!draftHydrated.has(item.id)) {
-    void hydrateDraft(item.id);
-  }
   options = [];
   loadingChatOptions = true;
   renderSidebar();
@@ -7563,26 +8230,34 @@ async function openChatItem(item) {
     status('正在加载会话记录…');
   } else {
     renderMessages(true, { scrollToBottom: true });
-    status('正在连接 Antigravity…');
+    status('');
   }
   displayModel();
   updateControls();
 
-  const optionsPromise = api(chatPath('options')).then(r => r.json());
-  optionsPromise.catch(() => {});
-
   try {
+    // 1. View Channel First: uncontested tail-window snapshot so UI paints immediately
     if (needsMessages) {
-      const snap = await (await api('chats/' + item.id + '/snapshot')).json();
-      if (sequence !== chatOpenSequence) return;
+      const snap = await (await api('chats/' + item.id + '/snapshot?tail=40', undefined, 'GET', { signal: openCtrl.signal })).json();
+      if (sequence !== chatOpenSequence || openCtrl.signal.aborted) return;
       if (snap?.chat) mergeChatData(item, snap.chat);
       running = jobs.has(item.id) || Boolean(snap?.working);
       renderMessages(true, { scrollToBottom: true });
       renderSwarmHeaderBtn();
-      status('正在连接 Antigravity…');
+      status('');
     }
-    const state = await optionsPromise;
-    if (sequence !== chatOpenSequence) return;
+
+    // Yield one frame so browser paints the conversation before waking background executor / draft
+    await new Promise((resolve) => requestAnimationFrame(resolve));
+    if (sequence !== chatOpenSequence || openCtrl.signal.aborted) return;
+
+    if (!draftHydrated.has(item.id)) {
+      void hydrateDraft(item.id);
+    }
+
+    // 2. Executor Channel Second: wake/load ACP session options silently in background
+    const state = await (await api(chatPath('options'), undefined, 'GET', { signal: openCtrl.signal, silentError: true })).json();
+    if (sequence !== chatOpenSequence || openCtrl.signal.aborted) return;
     options = state.options || [];
     displayModel();
     running = jobs.has(item.id) || Boolean(state.working);
@@ -7606,7 +8281,7 @@ async function openChatItem(item) {
           : (item.lastError || '')
     );
   } catch (err) {
-    if (sequence !== chatOpenSequence) return;
+    if (err?.name === 'AbortError' || openCtrl.signal.aborted || sequence !== chatOpenSequence) return;
     item.lastError = err.message;
     failedChats.add(item.id);
     completedChats.delete(item.id);
@@ -7940,12 +8615,21 @@ async function submitCurrent(summary = false, mode) {
   if (!text) return;
   if (activeProjectHubPath && !summary) {
     const hubPath = activeProjectHubPath;
+    const prevOwnerId = chat?.id || '';
+    const carriedFiles = refs.pending().map(x => x?.file).filter(Boolean);
     try {
       const created = await (await api('chats', { cwd: hubPath })).json();
       draftHydrated.add(created.id);
       draftTextByChat.set(created.id, '');
       if (!chats.some(c => c.id === created.id)) chats.unshift(created);
       await openChatItem(created);
+      if (carriedFiles.length) {
+        if (prevOwnerId && prevOwnerId !== created.id) {
+          refs.reset(prevOwnerId);
+          api(`chats/${prevOwnerId}/draft`, undefined, 'DELETE', { silentError: true, skipBreadcrumb: true }).catch(() => {});
+        }
+        await refs.attach(carriedFiles);
+      }
       $('#input').value = text;
       autoResizeInput();
     } catch (err) {
@@ -8169,9 +8853,45 @@ function handleServerEvent(ev) {
     if (Array.isArray(targetChat.messages)) {
       let last = targetChat.messages.at(-1);
       if (!last || last.role !== 'assistant' || Boolean(last.meta?.endedAt)) {
-        last = { role: 'assistant', text: ev.text || '', blocks: ev.blocks || [], time: Date.now() };
+        last = { role: 'assistant', text: '', blocks: [], time: Date.now() };
         targetChat.messages.push(last);
+      }
+      if (!Array.isArray(last.blocks)) last.blocks = [];
+
+      if (ev.mode === 'text_delta') {
+        const delta = String(ev.delta || '');
+        last.text = (last.text || '') + delta;
+        const tail = last.blocks.at(-1);
+        if (tail?.type === 'text') {
+          tail.text = (tail.text || '') + delta;
+          tail._rev = (Number(tail._rev) || 0) + 1;
+        } else {
+          last.blocks.push({ type: 'text', text: delta, _rev: 1 });
+        }
+      } else if (ev.mode === 'thinking_delta') {
+        const delta = String(ev.delta || '');
+        const tail = last.blocks.at(-1);
+        if (tail?.type === 'thinking') {
+          tail.text = (tail.text || '') + delta;
+          tail._rev = (Number(tail._rev) || 0) + 1;
+        } else {
+          last.blocks.push({ type: 'thinking', text: delta, startedAt: Date.now(), _rev: 1 });
+        }
+      } else if (ev.mode === 'block_set' && ev.block) {
+        const idx = Number.isInteger(ev.blockIndex) && ev.blockIndex >= 0 ? ev.blockIndex : last.blocks.length;
+        if (idx > last.blocks.length) {
+          // Client joined mid-stream and missed earlier blocks; pull tail snapshot once
+          void syncChatSnapshot(targetChat.id);
+        } else if (idx === last.blocks.length) {
+          last.blocks.push(ev.block);
+        } else {
+          last.blocks[idx] = ev.block;
+        }
+        if (ev.block.type === 'text' && typeof ev.block.text === 'string') {
+          last.text = last.blocks.filter(b => b?.type === 'text').map(b => b.text || '').join('');
+        }
       } else {
+        // Legacy full-frame fallback
         last.text = ev.text ?? last.text;
         if (Array.isArray(ev.blocks)) last.blocks = ev.blocks;
       }
@@ -8181,7 +8901,7 @@ function handleServerEvent(ev) {
 
     if (chat?.id === targetChat.id) {
       if (ev.activity) status(ev.activity);
-      if (Array.isArray(targetChat.messages)) renderMessages(false);
+      if (Array.isArray(targetChat.messages)) scheduleStreamRender();
     }
     return;
   }
@@ -8282,6 +9002,7 @@ function handleServerEvent(ev) {
       failedChats.delete(targetChat.id);
     }
     if (chat?.id === targetChat.id) {
+      flushStreamRenderCancel();
       running = false;
       submitting = false;
       status(targetChat.lastError || '', Boolean(targetChat.lastError));
@@ -8319,7 +9040,7 @@ function scheduleSafetyPoll() {
   livePollingTimer = setTimeout(async () => {
     for (const cid of [...jobs.keys()]) {
       try {
-        const snap = await (await api(`chats/${cid}/snapshot`)).json();
+        const snap = await (await api(`chats/${cid}/snapshot?tail=40`)).json();
         const target = chats.find(c => c.id === cid);
         if (target && snap.chat) {
           mergeChatData(target, snap.chat);
@@ -9079,6 +9800,35 @@ async function renderSettingsTab(tab) {
     };
     exportRow.append(exportInfo, exportBtn);
     body.append(exportRow);
+
+    // 3. Database Compaction & Space Reclamation
+    const compactRow = domEl('div', 'setting-row');
+    const compactInfo = domEl('div', 'setting-info');
+    compactInfo.append(
+      domEl('strong', '', '历史数据库瘦身与空间回收'),
+      domEl('small', '', '将旧对话中的冗余整文件快照转为差异补丁 + zstd 定稿快照，并执行 WAL 整理与 VACUUM 释放磁盘体积')
+    );
+    const compactBtn = document.createElement('button');
+    compactBtn.type = 'button';
+    compactBtn.className = 'pill-btn';
+    compactBtn.textContent = '一键瘦身回收';
+    compactBtn.onclick = async () => {
+      compactBtn.disabled = true;
+      compactBtn.textContent = '正在压缩整理…';
+      try {
+        const res = await (await api('data/compact', {})).json();
+        const savedMB = ((res.reclaimedBytes || 0) / (1024 * 1024)).toFixed(1);
+        const afterMB = ((res.afterBytes || 0) / (1024 * 1024)).toFixed(1);
+        showToast(`空间回收完成：释放 ${savedMB} MB（当前库体积 ${afterMB} MB）`, 'success');
+      } catch (err) {
+        showToast(err.message || '数据库瘦身失败', 'error');
+      } finally {
+        compactBtn.disabled = false;
+        compactBtn.textContent = '一键瘦身回收';
+      }
+    };
+    compactRow.append(compactInfo, compactBtn);
+    body.append(compactRow);
 
     // 4. Local Storage Folders
     const dirRow = domEl('div', 'setting-row');
@@ -10221,36 +10971,7 @@ function syncAllSegmentedThumbs(animate = false) {
 }
 
 function createInfoHint(detailText) {
-  const txt = String(detailText || '').trim();
-  if (!txt) return null;
-  const wrap = document.createElement('span');
-  wrap.className = 'ag-info-hint';
-  wrap.tabIndex = 0;
-  wrap.setAttribute('role', 'note');
-  wrap.setAttribute('aria-label', txt);
-  const svgNS = 'http://www.w3.org/2000/svg';
-  const svg = document.createElementNS(svgNS, 'svg');
-  svg.setAttribute('viewBox', '0 0 16 16');
-  svg.setAttribute('width', '13');
-  svg.setAttribute('height', '13');
-  svg.setAttribute('fill', 'none');
-  svg.setAttribute('stroke', 'currentColor');
-  svg.setAttribute('stroke-width', '1.4');
-  svg.setAttribute('stroke-linecap', 'round');
-  svg.setAttribute('stroke-linejoin', 'round');
-  svg.setAttribute('aria-hidden', 'true');
-  const circle = document.createElementNS(svgNS, 'circle');
-  circle.setAttribute('cx', '8');
-  circle.setAttribute('cy', '8');
-  circle.setAttribute('r', '6');
-  const path = document.createElementNS(svgNS, 'path');
-  path.setAttribute('d', 'M8 7.2v3.6M8 5.2h.01');
-  svg.append(circle, path);
-  const pop = document.createElement('span');
-  pop.className = 'ag-info-popover';
-  pop.textContent = txt;
-  wrap.append(svg, pop);
-  return wrap;
+  return uiInfoHint(detailText);
 }
 
 function createSettingLabel(title, detailText) {
@@ -10307,7 +11028,16 @@ document.addEventListener('keydown', (e) => {
   }
   if (e.key === 'Escape') {
     if (voice.isActive()) { e.preventDefault(); void voice.cancel(); return; }
-    if (openPopovers.size) { closePopovers(); return; }
+    if (openPopovers.size) {
+      for (const pop of openPopovers) {
+        if (typeof pop._onEscape === 'function' && pop._onEscape()) {
+          e.preventDefault();
+          return;
+        }
+      }
+      closePopovers();
+      return;
+    }
     if (editingQueueId) { editingQueueId = null; renderQueueDock(); return; }
     const qDock = $('#question-dock');
     const activeQ = chat ? jobs.get(chat.id)?.question : null;

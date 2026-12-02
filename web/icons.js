@@ -236,3 +236,77 @@ export function spinnerIcon(size = 16, className = '') {
   svg.append(c, p);
   return svg;
 }
+
+// Distinct Apple-style Global Pin icon: top ceiling bar + upright pushpin
+export function globalPinIcon({ size = 15, filled = false, className = '' } = {}) {
+  const svg = document.createElementNS(SVG_NS, 'svg');
+  svg.setAttribute('viewBox', '0 0 16 16');
+  svg.setAttribute('width', String(size));
+  svg.setAttribute('height', String(size));
+  svg.setAttribute('fill', 'none');
+  svg.setAttribute('aria-hidden', 'true');
+  if (className) svg.setAttribute('class', className);
+
+  const bar = document.createElementNS(SVG_NS, 'path');
+  bar.setAttribute('d', 'M2.75 2.5H13.25');
+  bar.setAttribute('stroke', 'currentColor');
+  bar.setAttribute('stroke-width', '1.35');
+  bar.setAttribute('stroke-linecap', 'round');
+
+  const body = document.createElementNS(SVG_NS, 'path');
+  body.setAttribute('d', 'M5.75 4.8H10.25L9.65 7.95L11.2 9.5V10.4H4.8V9.5L6.35 7.95L5.75 4.8Z');
+  body.setAttribute('stroke', 'currentColor');
+  body.setAttribute('stroke-width', '1.2');
+  body.setAttribute('stroke-linejoin', 'round');
+  body.setAttribute('fill', filled ? 'currentColor' : 'none');
+
+  const needle = document.createElementNS(SVG_NS, 'path');
+  needle.setAttribute('d', 'M8 10.4V13.8');
+  needle.setAttribute('stroke', 'currentColor');
+  needle.setAttribute('stroke-width', '1.3');
+  needle.setAttribute('stroke-linecap', 'round');
+
+  svg.append(bar, body, needle);
+  return svg;
+}
+
+// Distinct Apple-style Project-Scoped Pin icon: open folder outline + corner pushpin
+export function projectPinIcon({ size = 15, filled = false, className = '' } = {}) {
+  const svg = document.createElementNS(SVG_NS, 'svg');
+  svg.setAttribute('viewBox', '0 0 16 16');
+  svg.setAttribute('width', String(size));
+  svg.setAttribute('height', String(size));
+  svg.setAttribute('fill', 'none');
+  svg.setAttribute('aria-hidden', 'true');
+  if (className) svg.setAttribute('class', className);
+
+  const folderTop = document.createElementNS(SVG_NS, 'path');
+  folderTop.setAttribute('d', 'M2 4.2C2 3.54 2.54 3 3.2 3H6.1L7.3 4.25H12.8C13.46 4.25 14 4.79 14 5.45V7.1');
+  folderTop.setAttribute('stroke', 'currentColor');
+  folderTop.setAttribute('stroke-width', '1.2');
+  folderTop.setAttribute('stroke-linecap', 'round');
+  folderTop.setAttribute('stroke-linejoin', 'round');
+
+  const folderSide = document.createElementNS(SVG_NS, 'path');
+  folderSide.setAttribute('d', 'M2 4.2V11.8C2 12.46 2.54 13 3.2 13H7.4');
+  folderSide.setAttribute('stroke', 'currentColor');
+  folderSide.setAttribute('stroke-width', '1.2');
+  folderSide.setAttribute('stroke-linecap', 'round');
+  folderSide.setAttribute('stroke-linejoin', 'round');
+
+  const pinBody = document.createElementNS(SVG_NS, 'path');
+  pinBody.setAttribute('d', 'M10 8.1H13L12.6 10.15L13.65 11.2V11.85H9.35V11.2L10.4 10.15L10 8.1Z');
+  pinBody.setAttribute('stroke', 'currentColor');
+  pinBody.setAttribute('stroke-width', '1.15');
+  pinBody.setAttribute('stroke-linejoin', 'round');
+  pinBody.setAttribute('fill', filled ? 'currentColor' : 'none');
+
+  const needle = document.createElementNS(SVG_NS, 'path');
+  needle.setAttribute('d', 'M11.5 11.85V14.15');
+  needle.setAttribute('stroke', 'currentColor');
+  needle.setAttribute('stroke-width', '1.25');
+  needle.setAttribute('stroke-linecap', 'round');
+
+  svg.append(folderTop, folderSide, pinBody, needle);
+  return svg;
+}

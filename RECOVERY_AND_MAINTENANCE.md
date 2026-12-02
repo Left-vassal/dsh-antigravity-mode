@@ -45,19 +45,20 @@ NODE="$HOME/.dsh/dsh-runtimes/dsh-primary-runtime/dependencies/node/bin/node"
 
 ## 1. 全量文件地图与版本基线
 
-- **记录基线版本**：DeepSeek Harness `0.2.2-rc.5`、`agy` CLI `1.5.20`
+- **记录基线版本**：DeepSeek Harness `0.2.2-rc.5`、`agy` CLI `1.5.22`、工作台统一版本源 `web/version.js` (`WORKBENCH_VERSION`)
 - **工作台主目录**：`<install-dir>`
-  - 统一路径配置：`<install-dir>/config.mjs`
+  - 统一路径与版本转发：`<install-dir>/config.mjs`（转发 `web/version.js` 的 `WORKBENCH_VERSION`）
   - 宿主插件服务端：`<install-dir>/harness-plugin/host.mjs`（注入 `dsh-antigravity-mode-local`，注册 `/api/antigravity.panel`）
   - 宿主插件客户端：`<install-dir>/harness-plugin/lib/client.js`（注入 `shell.bottom` 切换栏 + 全屏 `iframe` + Electron 拖拽与剪贴板/主框架麦克风桥接 + `--dsw-*` 主题同步）
   - 插件声明与挂载模板：`<install-dir>/harness-plugin/package.json`、`mode.patch.yml`
   - 工作台后端服务：`<install-dir>/server.mjs`（HTTP + SSE + SQLite 历史/FTS5 + `/api/clipboard` + `/api/chats/:id/copy-file` + `elicitation/create` 提问处理 + `/api/speech/*` 本地识别接口 + `/api/chats/:id/swarm*` 原生蜂群看板接口与后台唤醒承接 + `/api/titles/*` 智能中文动态标题与历史英文标题静默汉化）
+  - 工具载荷瘦身与 zstd 定稿快照引擎：`<install-dir>/payload-store.mjs`（将编辑工具整文件快照转为精简 `unified patch`、`>1KB` 工具输出 zstd 外置到 `chat_tool_payloads`、每会话每文件保留最后一份 zstd 定稿于 `chat_file_snapshots`，配套离线回收脚本 `scripts/compact-db.mjs`）
   - 智能中文动态标题引擎：`<install-dir>/title-runtime.mjs`（首轮即时中文兜底 + 后台低思考档 AI 提炼 + 跨任务 A→B→C 兼顾演进 + `titleHistory` 历史检索保留 + 历史纯英文自动标题双优先级汉化队列）
   - 原生蜂群只读引擎：`<install-dir>/swarm/runtime.mjs`（解析 `members.json`、`board.jsonl`、`plan.json`、`view.json` 与各成员 `transcript.jsonl`）
   - 本地离线语音引擎：`<install-dir>/speech/`（`assets.mjs`、`wave.mjs`、`runtime.mjs`、`worker.py` 与独立 `.venv`）
   - 工作台上下文与文件：`<install-dir>/context.mjs`
   - ACP 协议客户端：`<install-dir>/acp.mjs`（调用 `agy acp --stdio`，声明 `clientCapabilities: { elicitation: { form: {} } }`）
-  - 前端静态资源：`<install-dir>/web/`（`index.html`、`tokens.css`、`ui.css`、`ui.js`、`voice.js`、`rightbar.js`、`swarm-view.js`、`markdown.js`、`references.js`、`icons.js`、`chat-links.mjs`）
+  - 前端静态资源与三层统一设计系统：`<install-dir>/web/`（`index.html`、`tokens.css` 三层设计令牌中心、`ui-kit.js` 共享组件原语库、`version.js` 唯一版本源、`ui.css`、`ui.js`、`error-center.js`、`voice.js`、`rightbar.js`、`swarm-view.js`、`markdown.js`、`references.js`、`liquid-glass.js`、`icons.js`、`chat-links.mjs`）
 - **DSH 桌面端插件挂载文件**：`$HOME/.dsh/profiles/desktop/cordis.patch.yml`
 - **底层 CLI 与配置**：
   - 可执行文件：`agy`

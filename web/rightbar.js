@@ -1,6 +1,7 @@
 import { icon } from './icons.js';
-import { highlightCode, renderMarkdown } from './markdown.js?v=ag3';
+import { highlightCode, renderMarkdown } from './markdown.js';
 import { createSwarmView } from './swarm-view.js';
+import { domEl, uiBadge } from './ui-kit.js';
 
 function formatBytes(bytes) {
   if (!Number.isFinite(bytes) || bytes < 1024) return (bytes || 0) + ' B';
@@ -1081,6 +1082,11 @@ export function createRightbar({ root, api, getKey, status, onInsertReference, o
       outBadge.className = 'rb-outside-badge is-artifact';
       outBadge.textContent = 'Artifact';
       outBadge.title = 'Antigravity 会话交付产物';
+    } else if (data.restoredFromSnapshot) {
+      outBadge = document.createElement('span');
+      outBadge.className = 'rb-outside-badge is-artifact';
+      outBadge.textContent = '定稿快照';
+      outBadge.title = '磁盘原文件已移动或删除，当前展示本会话保存的 zstd 最终定稿';
     } else if (data.outsideWorkspace) {
       outBadge = document.createElement('span');
       outBadge.className = 'rb-outside-badge';

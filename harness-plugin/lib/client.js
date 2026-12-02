@@ -143,12 +143,12 @@ window.__ModuleLoader__.load({id:'dsh-antigravity-mode-local',factory:(require)=
       '- 维护手册: '+(d.recoveryDocPath||'工作台安装目录下的 RECOVERY_AND_MAINTENANCE.md'),
       Array.isArray(d.stderrTail)&&d.stderrTail.length?'\n```text\n'+d.stderrTail.join('\n')+'\n```':''
     ].filter(Boolean).join('\n');
-    const badge=(t,bg,fg)=>h('span',{style:{padding:'2px 7px',borderRadius:6,fontSize:11,fontWeight:600,fontFamily:'ui-monospace,Menlo,monospace',background:bg,color:fg}},t);
-    const btn=(t,onClick,primary)=>h('button',{type:'button',onClick,style:{padding:'6px 14px',borderRadius:8,fontSize:12.5,cursor:'pointer',border:'0.5px solid var(--dsw-alias-border-l2)',background:primary?'var(--dsw-alias-button-primary-fill,#4176e6)':'transparent',color:primary?'var(--dsw-alias-label-on-color,#fff)':'var(--dsw-alias-label-primary)'}},t);
-    return h('div',{role:'alert',style:{margin:'60px auto 0',maxWidth:560,padding:20,borderRadius:14,border:'0.5px solid var(--dsw-alias-border-l2)',background:'var(--dsw-alias-bg-layer-1)',display:'flex',flexDirection:'column',gap:12}},
+    const badge=(t,bg,fg)=>h('span',{style:{padding:'1px 6px',borderRadius:999,fontSize:10.5,fontWeight:600,lineHeight:1.3,fontFamily:'ui-monospace,SFMono-Regular,Menlo,monospace',background:bg,color:fg}},t);
+    const btn=(t,onClick,primary)=>h('button',{type:'button',onClick,style:{padding:'6px 14px',borderRadius:999,fontSize:12.5,fontWeight:500,cursor:'pointer',border:'0.5px solid var(--dsw-alias-border-l2)',background:primary?'var(--dsw-alias-button-primary-fill,#1d1d1f)':'transparent',color:primary?'var(--dsw-alias-label-on-color,#fff)':'var(--dsw-alias-label-primary)'}},t);
+    return h('div',{role:'alert',style:{margin:'60px auto 0',maxWidth:560,padding:20,borderRadius:20,border:'0.5px solid var(--dsw-alias-border-l2)',background:'var(--dsw-alias-bg-layer-1)',boxShadow:'var(--dsw-shadow-lv2)',display:'flex',flexDirection:'column',gap:12}},
       h('strong',{style:{fontSize:15}},d.title||'Antigravity 服务启动失败'),
       h('div',{style:{display:'flex',gap:6,flexWrap:'wrap'}},
-        badge('HTTP '+(d.httpStatusText||d.httpStatus||'?'),'rgba(65,118,230,0.14)','#4176e6'),
+        badge('HTTP '+(d.httpStatusText||d.httpStatus||'?'),'color-mix(in srgb, var(--dsw-alias-state-business-primary, #3b82f6) 15%, transparent)','var(--dsw-alias-state-business-primary, #3b82f6)'),
         badge(d.code||'AG_HOST_SPAWN_FAILED','var(--dsw-alias-bg-layer-2)','var(--dsw-alias-label-secondary)'),
         d.upstreamCode?badge('底层 '+d.upstreamCode,'var(--dsw-alias-bg-layer-2)','var(--dsw-alias-label-secondary)'):null),
       h('div',{style:{fontSize:13.5,lineHeight:1.55}},state.error),

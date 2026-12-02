@@ -11,6 +11,7 @@
  *   - update_thread
  */
 import { createInterface } from 'node:readline';
+import { WORKBENCH_VERSION } from './config.mjs';
 
 const API_URL = String(process.env.WORKBENCH_API_URL || '').replace(/\/+$/, '');
 const API_KEY = String(process.env.WORKBENCH_API_KEY || '');
@@ -502,7 +503,7 @@ async function handleRequest(msg) {
     return sendResult(id, {
       protocolVersion: clientVersion,
       capabilities: { tools: {} },
-      serverInfo: { name: 'workbench-chats', version: '1.0.0' }
+      serverInfo: { name: 'workbench-chats', version: WORKBENCH_VERSION }
     });
   }
   if (method === 'notifications/initialized' || method.startsWith('notifications/')) {

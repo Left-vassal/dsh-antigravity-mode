@@ -2,6 +2,9 @@ import { existsSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { WORKBENCH_VERSION, WORKBENCH_RELEASE } from './web/version.js';
+
+export { WORKBENCH_VERSION, WORKBENCH_RELEASE };
 
 export const ROOT_DIR = fileURLToPath(new URL('.', import.meta.url));
 export const HOME_DIR = homedir();

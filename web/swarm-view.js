@@ -1,22 +1,6 @@
 import { icon } from './icons.js';
 import { renderMarkdown } from './markdown.js';
-
-const SVG_NS = 'http://www.w3.org/2000/svg';
-
-function el(tag, className = '', text = '') {
-  const node = document.createElement(tag);
-  if (className) node.className = className;
-  if (text !== '' && text !== null && text !== undefined) node.textContent = String(text);
-  return node;
-}
-
-function svgEl(tag, attrs = {}) {
-  const node = document.createElementNS(SVG_NS, tag);
-  for (const [k, v] of Object.entries(attrs)) {
-    if (v !== undefined && v !== null) node.setAttribute(k, String(v));
-  }
-  return node;
-}
+import { SVG_NS, domEl as el, svgEl } from './ui-kit.js';
 
 // ---------------------------------------------------------------------------
 // Pixel Bee Sprite Engine (ported from Antigravity native swarm_board/hive.js,

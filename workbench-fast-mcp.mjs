@@ -10,6 +10,7 @@
  *   - batch_edit_and_check: atomic multi-file exact replacements (full rollback on failure) + optional verification command
  */
 import { createInterface } from 'node:readline';
+import { WORKBENCH_VERSION } from './config.mjs';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { readFileSync, readdirSync, realpathSync, statSync, writeFileSync } from 'node:fs';
@@ -410,7 +411,7 @@ async function handleRequest(msg) {
     return sendResult(id, {
       protocolVersion: clientVersion,
       capabilities: { tools: {} },
-      serverInfo: { name: 'workbench-fast', version: '1.0.0' }
+      serverInfo: { name: 'workbench-fast', version: WORKBENCH_VERSION }
     });
   }
   if (method === 'notifications/initialized' || method.startsWith('notifications/')) return;

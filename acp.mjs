@@ -1,6 +1,6 @@
 import { spawn } from 'node:child_process';
 import { createInterface } from 'node:readline';
-import { USER_PATH } from './config.mjs';
+import { USER_PATH, WORKBENCH_VERSION } from './config.mjs';
 import { extractUpstreamHttpStatus, sanitizeText } from './errors.mjs';
 
 function makeAcpError(message, extras = {}) {
@@ -84,7 +84,7 @@ export class Antigravity {
     child.once('exit', (code, sig) => ended(code, sig));
     this.initialized = this.call('initialize', {
       protocolVersion: 1, clientCapabilities: { elicitation: { form: {} } },
-      clientInfo: { name: 'local-ai-workbench', version: '1.0.0' }
+      clientInfo: { name: 'local-ai-workbench', version: WORKBENCH_VERSION }
     }).catch(error => { if (this.child === child) child.kill(); throw error; });
     return this.initialized;
   }

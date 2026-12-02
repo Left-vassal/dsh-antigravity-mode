@@ -1,5 +1,6 @@
 // Centralized Error, Crash & Diagnostics Center for Antigravity Workbench.
-// Strict rule: zero innerHTML usage; pure DOM API only.
+// Strict rule: zero HTML string injection; pure DOM API only via ui-kit.js.
+import { domEl as el } from './ui-kit.js';
 
 export const HTTP_STATUS_MAP = Object.freeze({
   0: { text: 'Network Error', zh: '网络连接失败或本地服务未响应' },
@@ -23,13 +24,6 @@ export const HTTP_STATUS_MAP = Object.freeze({
   503: { text: 'Service Unavailable', zh: '服务暂时不可用' },
   504: { text: 'Gateway Timeout', zh: '服务响应超时' }
 });
-
-function el(tag, cls, text) {
-  const node = document.createElement(tag);
-  if (cls) node.className = cls;
-  if (text !== undefined && text !== null) node.textContent = String(text);
-  return node;
-}
 
 export function httpStatusLabel(status) {
   if (status === null || status === undefined || status === '') return '';
@@ -287,7 +281,8 @@ export function createErrorCenter({
     }
     lines.push(
       '## 6. 维护入口',
-      '- 维护手册：工作台安装目录下的 `RECOVERY_AND_MAINTENANCE.md`',
+      '- 源码目录：`~/Tools/antigravity-workbench`',
+      '- 维护手册：`~/Tools/antigravity-workbench/RECOVERY_AND_MAINTENANCE.md`',
       '- 最新交接文件：`~/Library/Application Support/AI Workbench/logs/LATEST_AI_HANDOFF.md`'
     );
     return lines.join('\n');

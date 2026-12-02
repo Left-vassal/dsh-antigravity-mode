@@ -1,4 +1,5 @@
-const SVG_NS = 'http://www.w3.org/2000/svg';
+import { SVG_NS } from './ui-kit.js';
+
 const MAX_DURATION_SECONDS = 120;
 const WAVEFORM_BARS = 80;
 

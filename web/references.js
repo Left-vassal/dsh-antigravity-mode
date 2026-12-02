@@ -635,6 +635,7 @@ export function references({
   return {
     pending,
     pendingFor,
+    attach,
     hydrate(owner, serverAttachments = []) {
       if (!owner || !Array.isArray(serverAttachments) || !serverAttachments.length) return;
       const list = byChat.get(owner) || [];

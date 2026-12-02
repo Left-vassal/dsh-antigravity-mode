@@ -3,8 +3,9 @@ import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath } from 'node:url';
-import { AGY_BIN, CLI_STATE_DIR, DATA_DIR, HISTORY_DB, HOME_DIR, ROOT_DIR } from '../config.mjs';
+import { AGY_BIN, CLI_STATE_DIR, DATA_DIR, HISTORY_DB, HOME_DIR, ROOT_DIR, WORKBENCH_VERSION } from '../config.mjs';
 
 const HOME = HOME_DIR;
 const DSH_APP = '/Applications/DeepSeek Harness.app';
@@ -17,7 +18,7 @@ const RECOVERY_DOC = path.join(ROOT_DIR, 'RECOVERY_AND_MAINTENANCE.md');
 
 const BASELINE = {
   dshVersion: '0.2.2-rc.5',
-  agyVersion: '1.5.20'
+  agyVersion: '1.5.22'
 };
 
 const args = new Set(process.argv.slice(2));
@@ -233,38 +234,54 @@ if (!fs.existsSync(AGY_BIN)) {
   }
 }
 
-// 6. Syntax check core JS/MJS & Speech worker files
-const filesToCheck = [
+// 6. Full-repo recursive discovery & syntax check for ALL JS/MJS + Speech worker files
+const IGNORED_DIRS = new Set(['.git', 'node_modules', '.venv', '__pycache__']);
+const HISTORICAL_SNAPSHOT_ALLOWLIST = new Map([
+  ['harness-plugin/desktop-before-mode.yml', '安装前 DSH 历史配置备份快照（非运行时代码，勿纳入开源发布）']
+]);
+const DOC_EXTENSIONS = new Set(['.md', '.txt']);
+const BINARY_EXTENSIONS = new Set(['.png', '.jpg', '.jpeg', '.gif', '.webp', '.ico', '.woff', '.woff2', '.ttf', '.otf', '.sqlite', '.db', '.onnx']);
+
+function walkRepoFiles(dirAbs, prefix = '') {
+  const out = [];
+  for (const ent of fs.readdirSync(dirAbs, { withFileTypes: true })) {
+    if (ent.name === '.DS_Store') continue;
+    const rel = prefix ? `${prefix}/${ent.name}` : ent.name;
+    const abs = path.join(dirAbs, ent.name);
+    if (ent.isDirectory()) {
+      if (IGNORED_DIRS.has(ent.name)) continue;
+      out.push(...walkRepoFiles(abs, rel));
+    } else if (ent.isFile()) {
+      out.push(rel);
+    }
+  }
+  return out.sort();
+}
+
+const allRepoFiles = walkRepoFiles(ROOT_DIR);
+const requiredRuntimeFiles = [
   'config.mjs',
-  'harness-plugin/host.mjs',
-  'harness-plugin/lib/client.js',
+  'server.mjs',
   'acp.mjs',
   'errors.mjs',
-  'server.mjs',
-  'context.mjs',
-  'artifacts-runtime.mjs',
-  'automations-runtime.mjs',
-  'policy-runtime.mjs',
-  'workbench-fast-mcp.mjs',
-  'speech/assets.mjs',
-  'speech/wave.mjs',
-  'speech/runtime.mjs',
-  'web/ui.js',
-  'web/error-center.js',
-  'web/voice.js',
-  'web/rightbar.js',
-  'web/swarm-view.js',
-  'web/markdown.js',
-  'swarm/runtime.mjs',
-  'title-runtime.mjs'
+  'harness-plugin/host.mjs',
+  'harness-plugin/lib/client.js',
+  'web/index.html',
+  'web/tokens.css',
+  'web/ui.css',
+  'web/version.js',
+  'web/ui-kit.js',
+  'web/ui.js'
 ];
+const jsFilesToCheck = allRepoFiles.filter((rel) => rel.endsWith('.js') || rel.endsWith('.mjs'));
 const syntaxErrors = [];
-for (const rel of filesToCheck) {
-  const abs = path.join(ROOT_DIR, rel);
-  if (!fs.existsSync(abs)) {
-    syntaxErrors.push(`${rel} (缺失)`);
-    continue;
+for (const reqRel of requiredRuntimeFiles) {
+  if (!fs.existsSync(path.join(ROOT_DIR, reqRel))) {
+    syntaxErrors.push(`${reqRel} (核心文件缺失)`);
   }
+}
+for (const rel of jsFilesToCheck) {
+  const abs = path.join(ROOT_DIR, rel);
   try {
     execFileSync(process.execPath, ['--check', abs], { encoding: 'utf8', timeout: 5000 });
   } catch (err) {
@@ -285,11 +302,11 @@ if (!fs.existsSync(workerPy)) {
 }
 
 if (syntaxErrors.length === 0) {
-  record('syntax', '工作台核心脚本语法检查', 'PASS', `全部 ${filesToCheck.length} 个 JS/MJS 脚本${fs.existsSync(venvPy) ? '与 speech/worker.py ' : ''}通过语法校验`);
+  record('syntax', '全仓脚本自动遍历与语法检查', 'PASS', `全仓遍历 ${allRepoFiles.length} 个文件，全部 ${jsFilesToCheck.length} 个 JS/MJS 脚本${fs.existsSync(venvPy) ? '与 speech/worker.py ' : ''}通过语法校验`);
 } else {
   record(
     'syntax',
-    '工作台核心脚本语法检查',
+    '全仓脚本自动遍历与语法检查',
     'FAIL',
     `存在语法或缺失问题: ${syntaxErrors.join('; ')}`,
     '修复对应脚本语法错误后重启 DeepSeek Harness'
@@ -300,12 +317,46 @@ if (syntaxErrors.length === 0) {
 const dbStat = fs.statSync(HISTORY_DB, { throwIfNoEntry: false });
 const cliStat = fs.statSync(CLI_STATE_DIR, { throwIfNoEntry: false });
 if (dbStat?.isFile()) {
+  const walStat = fs.statSync(`${HISTORY_DB}-wal`, { throwIfNoEntry: false });
+  const walNote = walStat?.size ? ` + WAL ${formatBytes(walStat.size)}` : '';
   record(
     'user-data',
     '本地对话数据库与 CLI 状态',
     'PASS',
-    `history.sqlite 正常（${formatBytes(dbStat.size)}）；CLI 目录${cliStat?.isDirectory() ? '存在' : '待初始化'}`
+    `history.sqlite 正常（${formatBytes(dbStat.size)}${walNote}）；CLI 目录${cliStat?.isDirectory() ? '存在' : '待初始化'}`
   );
+
+  // 7b. Single-chat main record size budget gate (<= 2 MB)
+  try {
+    const roDb = new DatabaseSync(HISTORY_DB, { open: true, readOnly: true });
+    const rows = roDb.prepare('SELECT id, octet_length(record) AS bytes FROM chats ORDER BY bytes DESC').all();
+    roDb.close();
+    const MAX_RECORD_BYTES = 2 * 1024 * 1024;
+    const oversized = rows.filter((r) => Number(r.bytes) > MAX_RECORD_BYTES);
+    const maxBytes = rows.length ? Number(rows[0].bytes) : 0;
+    if (oversized.length === 0) {
+      record(
+        'chat-record-budget',
+        '单会话主记录体积门禁 (<= 2MB)',
+        'PASS',
+        `全部 ${rows.length} 条会话均在 2 MB 预算内（最大单条 ${formatBytes(maxBytes)}）`
+      );
+    } else {
+      const topSample = oversized
+        .slice(0, 3)
+        .map((r) => `${String(r.id).slice(0, 8)}=${formatBytes(Number(r.bytes))}`)
+        .join(', ');
+      record(
+        'chat-record-budget',
+        '单会话主记录体积门禁 (<= 2MB)',
+        'WARN',
+        `检测到 ${oversized.length}/${rows.length} 条未瘦身大记录（${topSample}）`,
+        `重启 DeepSeek Harness 后在「设置 -> 数据」点击「一键瘦身回收」，或运行 node ${path.join(ROOT_DIR, 'scripts/compact-db.mjs')}`
+      );
+    }
+  } catch (err) {
+    record('chat-record-budget', '单会话主记录体积门禁 (<= 2MB)', 'WARN', `只读统计会话体积失败: ${err.message}`);
+  }
 } else {
   record(
     'user-data',
@@ -381,6 +432,160 @@ if (speechMissing.length === 0) {
     : '24h 内无异常记录';
   record('incidents', '近期异常与崩溃记录', fatal ? 'WARN' : 'PASS', detail,
     latest ? `查看 ${path.join(WORKBENCH_DATA_DIR, 'logs/LATEST_AI_HANDOFF.md')}` : '');
+}
+
+// 10. Unified DADS 3-Tier Design System & Architecture Consistency Gate
+{
+  const issues = [];
+  const stripJsComments = (s) => s.replace(/\/\*[\s\S]*?\*\//g, '').replace(/(^|[^:\\])\/\/.*$/gm, '$1');
+  const stripCssComments = (s) => s.replace(/\/\*[\s\S]*?\*\//g, '');
+
+  // 10a. Single version source check
+  try {
+    const pkg = JSON.parse(fs.readFileSync(path.join(ROOT_DIR, 'harness-plugin/package.json'), 'utf8'));
+    if (pkg.version !== WORKBENCH_VERSION) {
+      issues.push(`harness-plugin/package.json 版本 (${pkg.version}) 与 WORKBENCH_VERSION (${WORKBENCH_VERSION}) 不一致`);
+    }
+    for (const rel of ['acp.mjs', 'workbench-chats-mcp.mjs', 'workbench-fast-mcp.mjs']) {
+      const src = fs.readFileSync(path.join(ROOT_DIR, rel), 'utf8');
+      if (!src.includes('WORKBENCH_VERSION')) {
+        issues.push(`${rel} 未接入统一版本常量 WORKBENCH_VERSION`);
+      }
+    }
+  } catch (err) {
+    issues.push(`版本一致性读取失败: ${err.message}`);
+  }
+
+  // 10b. Zero innerHTML/outerHTML/insertAdjacentHTML + canonical ES module graph + server asset registration
+  const serverSrc = fs.readFileSync(path.join(ROOT_DIR, 'server.mjs'), 'utf8');
+  const webDir = path.join(ROOT_DIR, 'web');
+  const webFiles = fs.readdirSync(webDir).filter((f) => f.endsWith('.js') || f.endsWith('.mjs'));
+  const unsafeHtmlRe = /\.\s*(?:innerHTML|outerHTML|insertAdjacentHTML)\b/;
+  const importRe = /\bfrom\s+['"](\.\/[^'"]+)['"]/g;
+
+  for (const fname of webFiles) {
+    const raw = fs.readFileSync(path.join(webDir, fname), 'utf8');
+    const clean = stripJsComments(raw);
+    if (unsafeHtmlRe.test(clean)) {
+      issues.push(`web/${fname} 检测到禁止的 HTML 字符串注入属性`);
+    }
+    for (const m of clean.matchAll(importRe)) {
+      const spec = m[1];
+      if (spec.includes('?')) {
+        issues.push(`web/${fname} 存在分裂模块实例的查询参数导入 (${spec})`);
+      }
+      const targetName = spec.replace(/^\.\//, '').split('?')[0];
+      if (!fs.existsSync(path.join(webDir, targetName))) {
+        issues.push(`web/${fname} 导入了不存在的文件 (${spec})`);
+      } else if (!serverSrc.includes(`'/${targetName}'`)) {
+        issues.push(`server.mjs 静态资源表未注册 /${targetName}`);
+      }
+    }
+  }
+
+  const indexHtml = fs.readFileSync(path.join(webDir, 'index.html'), 'utf8');
+  for (const m of indexHtml.matchAll(/\b(?:href|src)=["']\/([^"']+)["']/g)) {
+    const ref = m[1];
+    if (ref.includes('?')) {
+      issues.push(`web/index.html 静态资源引用存在冗余 ?v= 查询串 (/${ref})`);
+    }
+    const cleanRef = ref.split('?')[0];
+    if (!serverSrc.includes(`'/${cleanRef}'`)) {
+      issues.push(`web/index.html 引用的 /${cleanRef} 未在 server.mjs 注册`);
+    }
+  }
+
+  // 10c. Full-repo stale legacy path traversal + explicit historical allowlist (distinguishing runtime vs docs vs snapshots)
+  const staleToken = ['Documents', 'Tools'].join('/');
+  const selfRel = path.relative(ROOT_DIR, fileURLToPath(import.meta.url)).split(path.sep).join('/');
+  const allowlistedHits = [];
+  let scannedRuntimeCount = 0;
+  let scannedDocCount = 0;
+  for (const rel of allRepoFiles) {
+    if (rel === selfRel) continue;
+    const ext = path.extname(rel).toLowerCase();
+    if (BINARY_EXTENSIONS.has(ext)) continue;
+    const abs = path.join(ROOT_DIR, rel);
+    let txt = '';
+    try {
+      txt = fs.readFileSync(abs, 'utf8');
+    } catch {
+      continue;
+    }
+    const isDoc = DOC_EXTENSIONS.has(ext);
+    const isSnapshot = HISTORICAL_SNAPSHOT_ALLOWLIST.has(rel);
+    if (isSnapshot) {
+      if (txt.includes(staleToken)) {
+        allowlistedHits.push(`${rel} (${HISTORICAL_SNAPSHOT_ALLOWLIST.get(rel)})`);
+      }
+      continue;
+    }
+    if (isDoc) scannedDocCount++;
+    else scannedRuntimeCount++;
+    if (txt.includes(staleToken)) {
+      issues.push(`${isDoc ? '文档' : '运行时文件'} ${rel} 残留已废弃旧路径 (${staleToken})`);
+    }
+  }
+
+  // 10d. CSS token integrity, brace balance, canonical dark-theme selector, live DOM selector parity, and !important ceiling
+  const tokensCss = stripCssComments(fs.readFileSync(path.join(webDir, 'tokens.css'), 'utf8'));
+  const uiCss = stripCssComments(fs.readFileSync(path.join(webDir, 'ui.css'), 'utf8'));
+  for (const [name, css] of [['web/tokens.css', tokensCss], ['web/ui.css', uiCss]]) {
+    const opens = (css.match(/\{/g) || []).length;
+    const closes = (css.match(/\}/g) || []).length;
+    if (opens !== closes) {
+      issues.push(`${name} 花括号不闭合 ({=${opens}, }=${closes})`);
+    }
+    if (css.includes('data-theme=')) {
+      issues.push(`${name} 使用了错误的暗色属性选择器 data-theme=（应统一为 body[data-ds-dark-theme]）`);
+    }
+  }
+
+  const domCorpus = indexHtml + '\n' + webFiles.map((f) => fs.readFileSync(path.join(webDir, f), 'utf8')).join('\n');
+  const requiredLiveAnchors = ['compose', 'timeline', 'messages', 'primary-action', 'conv-header', 'compose-area', 'ui-badge', 'pill-btn', 'session-row', 'ws-row'];
+  for (const anchor of requiredLiveAnchors) {
+    if (!uiCss.includes(anchor) || !domCorpus.includes(anchor)) {
+      issues.push(`核心选择器契约缺失或脱节: ${anchor}`);
+    }
+  }
+
+  const definedVars = new Set();
+  for (const m of (tokensCss + '\n' + uiCss).matchAll(/(--[a-zA-Z0-9_-]+)\s*:/g)) {
+    definedVars.add(m[1]);
+  }
+  const missingVars = new Set();
+  for (const m of uiCss.matchAll(/var\(\s*(--[a-zA-Z0-9_-]+)\s*\)/g)) {
+    if (!definedVars.has(m[1])) missingVars.add(m[1]);
+  }
+  if (missingVars.size > 0) {
+    issues.push(`web/ui.css 存在未定义且无回退的幽灵变量: ${[...missingVars].join(', ')}`);
+  }
+
+  const importantCount = (uiCss.match(/!important/g) || []).length;
+  if (importantCount > 20) {
+    issues.push(`web/ui.css !important 数量超标 (${importantCount} > 20)，禁止追加暴力样式覆写块`);
+  }
+
+  const allowlistNote = allowlistedHits.length > 0
+    ? `；显式豁免历史备份 ${allowlistedHits.length} 项 [${allowlistedHits.map((s) => s.split(' ')[0]).join(', ')}]`
+    : '';
+
+  if (issues.length === 0) {
+    record(
+      'design-system',
+      '统一设计系统与全仓一致性门禁 (DADS)',
+      'PASS',
+      `全仓扫描（运行时 ${scannedRuntimeCount} + 文档 ${scannedDocCount}）、版本同源 (${WORKBENCH_VERSION})、零幽灵变量 (${definedVars.size} tokens)、!important=${importantCount}/20 合规${allowlistNote}`
+    );
+  } else {
+    record(
+      'design-system',
+      '统一设计系统与全仓一致性门禁 (DADS)',
+      'FAIL',
+      issues.join('；'),
+      '参照 AGENTS.md 与 web/tokens.css / web/ui-kit.js 的三层统一设计契约修复'
+    );
+  }
 }
 
 const failCount = checks.filter(c => c.status === 'FAIL').length;

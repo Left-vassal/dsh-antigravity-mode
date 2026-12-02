@@ -159,7 +159,7 @@ export const ERROR_CATALOG = Object.freeze({
   AG_ACP_SPAWN_FAILED: {
     severity: 'fatal',
     title: '无法启动 agy CLI 进程',
-    suggestion: '请确认已安装 Antigravity CLI（agy）并在 PATH 中可执行，或通过环境变量 WORKBENCH_AGY_BIN 指定路径。'
+    suggestion: '请确认 ~/Tools/antigravity-cli/bin/agy 存在且可执行。'
   },
   AG_ACP_AUTH_EXPIRED: {
     severity: 'error',

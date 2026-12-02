@@ -1,6 +1,6 @@
 {
   "name": "dsh-antigravity-mode-local",
-  "version": "1.0.0",
+  "version": "2.2.0",
   "type": "module",
   "exports": {
     ".": "./host.mjs",

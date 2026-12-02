@@ -3,12 +3,64 @@ import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { join, dirname, relative, isAbsolute, basename, extname } from 'node:path';
 import { homedir } from 'node:os';
-import { CLI_INSTALL_DIR, SKILLS_DIR } from './config.mjs';
+import { CLI_APP_DIR, CLI_INSTALL_DIR, SKILLS_DIR } from './config.mjs';
 
 const runExec = promisify(execFile);
 const skills = SKILLS_DIR;
+const antigravityBuiltinSkillsDir = join(CLI_APP_DIR, 'builtin/skills');
 const defaultInstallDir = CLI_INSTALL_DIR;
 const ignored = new Set(['node_modules', 'venv', '.venv', 'build', 'dist', '__pycache__', '.git']);
+
+const SOURCE_LABELS = {
+  personal: '个人',
+  antigravity: '反重力官方',
+  gpt: 'GPT官方'
+};
+
+export function classifySkillSource(resolvedPath = '', isAntigravityBuiltin = false) {
+  const p = String(resolvedPath || '');
+  if (
+    isAntigravityBuiltin ||
+    p.includes('/antigravity-cli/builtin/') ||
+    p.includes('/AI Workbench/CLI/antigravity-cli/builtin/')
+  ) {
+    return { source: 'antigravity', sourceLabel: SOURCE_LABELS.antigravity };
+  }
+  if (
+    p.includes('/.codex/skills/.system/') ||
+    p.includes('/.codex/plugins/cache/openai-primary-runtime/') ||
+    p.includes('/.codex/plugins/cache/openai-bundled/') ||
+    p.includes('/.codex/plugins/cache/openai-official/')
+  ) {
+    return { source: 'gpt', sourceLabel: SOURCE_LABELS.gpt };
+  }
+  return { source: 'personal', sourceLabel: SOURCE_LABELS.personal };
+}
+
+export function classifyMcpSource(id = '', cfg = {}) {
+  const name = String(id || '').trim();
+  const cmd = String(cfg?.command || '');
+  const args = Array.isArray(cfg?.args) ? cfg.args.map(a => String(a || '')) : [];
+  const url = String(cfg?.url || cfg?.serverUrl || '');
+  const joined = [cmd, ...args, url].join(' ');
+  if (
+    name === 'workbench_fast' ||
+    name === 'workbench_chats' ||
+    joined.includes('/antigravity-cli/builtin/') ||
+    joined.includes('/antigravity-workbench/')
+  ) {
+    return { source: 'antigravity', sourceLabel: SOURCE_LABELS.antigravity };
+  }
+  if (
+    joined.includes('/.codex/plugins/cache/openai-primary-runtime/') ||
+    joined.includes('/.codex/plugins/cache/openai-bundled/') ||
+    joined.includes('/.codex/plugins/cache/openai-official/') ||
+    joined.includes('/.codex/skills/.system/')
+  ) {
+    return { source: 'gpt', sourceLabel: SOURCE_LABELS.gpt };
+  }
+  return { source: 'personal', sourceLabel: SOURCE_LABELS.personal };
+}
 
 const MCP_FALLBACK_META = {
   'chrome-devtools': {
@@ -85,16 +137,33 @@ function parseSkillDescription(head) {
   return '';
 }
 
+async function antigravityBuiltinSkillNames() {
+  try {
+    return (await readdir(antigravityBuiltinSkillsDir, { withFileTypes: true }))
+      .filter(e => !e.name.startsWith('.') && (e.isDirectory() || e.isSymbolicLink()))
+      .map(e => e.name)
+      .sort();
+  } catch {
+    return [];
+  }
+}
+
 export async function skillCatalog() {
   const now = Date.now();
   if (cachedCatalog && now - cachedCatalogAt < 30000) return cachedCatalog;
   const names = await skillNames();
-  const items = await Promise.all(names.map(async (name) => {
+  const seen = new Set(names);
+  const userItems = await Promise.all(names.map(async (name) => {
     let description = '';
+    let resolvedPath = '';
     try {
       let folder = join(skills, name);
-      try { folder = await realpath(join(folder, 'origin')); } catch {}
+      try { folder = await realpath(join(folder, 'origin')); } catch {
+        try { folder = await realpath(folder); } catch {}
+      }
+      resolvedPath = folder;
       const skillFile = await realpath(join(folder, 'SKILL.md'));
+      resolvedPath = skillFile;
       // Avoid opening iCloud Mobile Documents targets during catalog scan so FileProvider never stalls Node's fs threadpool.
       if (!skillFile.includes('/Library/Mobile Documents/')) {
         const st = await stat(skillFile);
@@ -104,8 +173,32 @@ export async function skillCatalog() {
         }
       }
     } catch {}
-    return { name, description };
+    const { source, sourceLabel } = classifySkillSource(resolvedPath, false);
+    return { name, description, source, sourceLabel };
   }));
+
+  const agyNames = (await antigravityBuiltinSkillNames()).filter(n => !seen.has(n));
+  const agyItems = (await Promise.all(agyNames.map(async (name) => {
+    let description = '';
+    try {
+      const skillFile = await realpath(join(antigravityBuiltinSkillsDir, name, 'SKILL.md'));
+      const st = await stat(skillFile);
+      if (!st.isFile()) return null;
+      const head = await readHead(skillFile, 4096);
+      description = parseSkillDescription(head);
+    } catch {
+      return null;
+    }
+    return {
+      name,
+      description,
+      source: 'antigravity',
+      sourceLabel: SOURCE_LABELS.antigravity,
+      builtinSkill: true
+    };
+  }))).filter(Boolean);
+
+  const items = [...userItems, ...agyItems].sort((a, b) => a.name.localeCompare(b.name));
   cachedCatalog = items;
   cachedCatalogAt = now;
   return items;
@@ -122,12 +215,21 @@ export async function readSkillDetail(name) {
     throw Error('无效的技能名称。');
   }
   const names = await skillNames();
-  if (!names.includes(safeName)) throw Error(`找不到技能：${safeName}`);
-  let folder = join(skills, safeName);
-  try { folder = await realpath(join(folder, 'origin')); } catch {}
+  let folder = '';
+  let isAgyBuiltin = false;
+  if (names.includes(safeName)) {
+    folder = join(skills, safeName);
+    try { folder = await realpath(join(folder, 'origin')); } catch {}
+  } else {
+    const agyNames = await antigravityBuiltinSkillNames();
+    if (!agyNames.includes(safeName)) throw Error(`找不到技能：${safeName}`);
+    folder = join(antigravityBuiltinSkillsDir, safeName);
+    isAgyBuiltin = true;
+  }
   const skillFile = await realpath(join(folder, 'SKILL.md'));
   const content = await readFile(skillFile, 'utf8');
-  return { name: safeName, path: skillFile, content: content.slice(0, 60000), truncated: content.length > 60000 };
+  const { source, sourceLabel } = classifySkillSource(skillFile, isAgyBuiltin);
+  return { name: safeName, path: skillFile, source, sourceLabel, content: content.slice(0, 60000), truncated: content.length > 60000 };
 }
 
 export async function mcpCatalog(installDir = defaultInstallDir) {
@@ -157,10 +259,13 @@ export async function mcpCatalog(installDir = defaultInstallDir) {
       }
     } catch {}
     const url = typeof cfg?.url === 'string' ? cfg.url : (typeof cfg?.serverUrl === 'string' ? cfg.serverUrl : '');
+    const { source, sourceLabel } = classifyMcpSource(id, cfg);
     return {
       id,
       displayName,
       description,
+      source,
+      sourceLabel,
       enabled: cfg?.disabled !== true,
       transport: url ? 'http' : 'stdio',
       command: typeof cfg?.command === 'string' ? cfg.command : '',
