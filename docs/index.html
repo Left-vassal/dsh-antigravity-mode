@@ -1,0 +1,366 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>DSH Antigravity Mode v2.2.0 · 互动展示馆</title>
+  <style>
+    :root {
+      --bg: #0b0d12;
+      --surface: #131722;
+      --surface-2: #1a2030;
+      --border: rgba(255, 255, 255, 0.1);
+      --text: #eef2ff;
+      --muted: #9aa4bf;
+      --accent: #4f8cff;
+      --accent-soft: rgba(79, 140, 255, 0.14);
+      --green: #10b981;
+      --amber: #f59e0b;
+      --radius: 16px;
+      --shadow: 0 20px 50px rgba(0, 0, 0, 0.45);
+    }
+    [data-theme="light"] {
+      --bg: #f5f7fb;
+      --surface: #ffffff;
+      --surface-2: #eef2f9;
+      --border: rgba(15, 23, 42, 0.1);
+      --text: #0f172a;
+      --muted: #475569;
+      --accent: #2563eb;
+      --accent-soft: rgba(37, 99, 235, 0.1);
+      --shadow: 0 18px 40px rgba(15, 23, 42, 0.08);
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Helvetica Neue", sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.6;
+      transition: background 0.25s ease, color 0.25s ease;
+    }
+    .nav {
+      position: sticky; top: 0; z-index: 20;
+      backdrop-filter: blur(18px);
+      -webkit-backdrop-filter: blur(18px);
+      background: color-mix(in srgb, var(--bg) 82%, transparent);
+      border-bottom: 1px solid var(--border);
+    }
+    .nav-inner, .wrap { max-width: 1120px; margin: 0 auto; padding: 0 20px; }
+    .nav-inner { display: flex; align-items: center; justify-content: space-between; height: 60px; gap: 12px; }
+    .brand { display: flex; align-items: center; gap: 10px; font-weight: 700; font-size: 15px; letter-spacing: -0.01em; }
+    .pill {
+      font-size: 12px; font-weight: 600; padding: 3px 10px; border-radius: 999px;
+      background: var(--accent-soft); color: var(--accent); border: 1px solid color-mix(in srgb, var(--accent) 30%, transparent);
+    }
+    .nav-actions { display: flex; align-items: center; gap: 10px; }
+    .btn {
+      cursor: pointer; border: 1px solid var(--border); background: var(--surface);
+      color: var(--text); padding: 7px 14px; border-radius: 999px; font-size: 13px; font-weight: 500;
+      text-decoration: none; display: inline-flex; align-items: center; gap: 6px; transition: all 0.18s ease;
+    }
+    .btn:hover { border-color: var(--accent); transform: translateY(-1px); }
+    .btn-primary { background: var(--accent); color: #fff; border-color: transparent; }
+    .btn-primary:hover { filter: brightness(1.08); color: #fff; }
+
+    .hero { padding: 56px 0 36px; text-align: center; }
+    .hero h1 { font-size: clamp(30px, 5vw, 48px); line-height: 1.15; margin: 14px 0 12px; letter-spacing: -0.03em; }
+    .hero p { color: var(--muted); max-width: 720px; margin: 0 auto 24px; font-size: 16px; }
+
+    .kpi-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 14px; margin: 28px 0 42px; }
+    .kpi {
+      background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius);
+      padding: 20px; text-align: left; box-shadow: var(--shadow);
+    }
+    .kpi .num { font-size: 32px; font-weight: 800; letter-spacing: -0.03em; color: var(--accent); }
+    .kpi .label { font-weight: 600; margin-top: 4px; font-size: 14px; }
+    .kpi .sub { color: var(--muted); font-size: 12.5px; margin-top: 4px; }
+
+    section { margin: 52px 0; }
+    .sec-head { display: flex; flex-wrap: wrap; align-items: flex-end; justify-content: space-between; gap: 12px; margin-bottom: 18px; }
+    .sec-head h2 { margin: 0; font-size: 24px; letter-spacing: -0.02em; }
+    .sec-head p { margin: 4px 0 0; color: var(--muted); font-size: 14px; }
+
+    .tabs { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 16px; }
+    .tab {
+      cursor: pointer; border: 1px solid var(--border); background: var(--surface); color: var(--muted);
+      padding: 7px 14px; border-radius: 999px; font-size: 13px; font-weight: 500; transition: all 0.16s ease;
+    }
+    .tab.active, .tab:hover { color: var(--text); border-color: var(--accent); background: var(--accent-soft); }
+
+    .stage {
+      background: var(--surface); border: 1px solid var(--border); border-radius: 20px;
+      overflow: hidden; box-shadow: var(--shadow);
+    }
+    .stage-bar {
+      display: flex; align-items: center; justify-content: space-between; padding: 12px 16px;
+      border-bottom: 1px solid var(--border); background: var(--surface-2); font-size: 13px; color: var(--muted);
+    }
+    .dots { display: flex; gap: 6px; }
+    .dot { width: 10px; height: 10px; border-radius: 50%; }
+    .stage-body { padding: 16px; text-align: center; }
+    .stage-body img { max-width: 100%; border-radius: 12px; border: 1px solid var(--border); display: block; margin: 0 auto; }
+    .stage-caption { margin-top: 12px; font-size: 14px; color: var(--muted); }
+
+    .bench-card {
+      background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius);
+      padding: 22px; box-shadow: var(--shadow);
+    }
+    .bar-row { margin: 14px 0; }
+    .bar-meta { display: flex; justify-content: space-between; font-size: 13.5px; margin-bottom: 6px; }
+    .bar-track { height: 10px; border-radius: 999px; background: var(--surface-2); overflow: hidden; }
+    .bar-fill { height: 100%; border-radius: 999px; background: linear-gradient(90deg, var(--accent), var(--green)); transition: width 0.5s ease; }
+    .bar-fill.warn { background: linear-gradient(90deg, #f59e0b, #ef4444); }
+
+    .search-box {
+      width: 100%; max-width: 340px; padding: 8px 14px; border-radius: 999px;
+      border: 1px solid var(--border); background: var(--surface); color: var(--text); font-size: 13.5px; outline: none;
+    }
+    .search-box:focus { border-color: var(--accent); }
+    .craft-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(290px, 1fr)); gap: 12px; }
+    .craft-card {
+      background: var(--surface); border: 1px solid var(--border); border-radius: 14px; padding: 16px;
+      transition: transform 0.16s ease, border-color 0.16s ease;
+    }
+    .craft-card:hover { transform: translateY(-2px); border-color: var(--accent); }
+    .craft-top { display: flex; align-items: center; justify-content: space-between; margin-bottom: 6px; }
+    .craft-id { font-size: 11px; font-weight: 700; color: var(--accent); background: var(--accent-soft); padding: 2px 8px; border-radius: 999px; }
+    .craft-cat { font-size: 11.5px; color: var(--muted); }
+    .craft-title { font-weight: 650; font-size: 14.5px; margin-bottom: 6px; }
+    .craft-desc { font-size: 13px; color: var(--muted); margin: 0; }
+
+    .code-box {
+      background: #0d1117; color: #e6edf3; border: 1px solid var(--border); border-radius: 14px;
+      padding: 18px 20px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 13.5px;
+      display: flex; align-items: center; justify-content: space-between; gap: 14px; flex-wrap: wrap;
+    }
+    .code-box pre { margin: 0; white-space: pre-wrap; }
+    footer { border-top: 1px solid var(--border); padding: 28px 0 44px; text-align: center; color: var(--muted); font-size: 13px; }
+  </style>
+</head>
+<body>
+  <header class="nav">
+    <div class="nav-inner">
+      <div class="brand">
+        <span>✦ DSH Antigravity Mode</span>
+        <span class="pill">v2.2.0</span>
+      </div>
+      <div class="nav-actions">
+        <button class="btn" id="themeToggle" type="button">🌗 切换明/暗主题</button>
+        <a class="btn btn-primary" href="https://github.com/Left-vassal/dsh-antigravity-mode" target="_blank" rel="noopener">GitHub 仓库 ↗</a>
+      </div>
+    </div>
+  </header>
+
+  <main class="wrap">
+    <section class="hero">
+      <span class="pill">macOS · DeepSeek Harness 无损新模式 · GPL-3.0 开源</span>
+      <h1>0.01 秒秒开 · 92.1% 缓存命中<br />把 36 个顺手巧思装进你的 AI 工作台</h1>
+      <p>不用对着满屏代码框发怵，也不用忍受聊长了转圈卡顿。底层直连官方满血模型，零 npm 依赖，不改 DSH 本体，所有数据 100% 留在你自己的 Mac。</p>
+      <div style="display:flex;justify-content:center;gap:10px;flex-wrap:wrap;">
+        <a class="btn btn-primary" href="#gallery">🎬 看实机动图演示</a>
+        <a class="btn" href="#museum">🧩 逛 36 个巧思博物馆</a>
+        <a class="btn" href="#install">🚀 3 行命令装上用</a>
+      </div>
+
+      <div class="kpi-grid">
+        <div class="kpi"><div class="num">92.1%</div><div class="label">全库真实缓存命中率</div><div class="sub">6.20 亿输入中 5.71 亿命中；同轮调工具高达 97.1%</div></div>
+        <div class="kpi"><div class="num">&lt; 1%</div><div class="label">跨对话全局记忆开销</div><div class="sub">37.8% 提问自动带同项目参考（均值 ~700 Tokens）</div></div>
+        <div class="kpi"><div class="num">-96%</div><div class="label">聊天库体积极致瘦身</div><div class="sub">650MB 压至 24MB，原文件误删也能从对话救回定稿</div></div>
+        <div class="kpi"><div class="num">0.01s</div><div class="label">百兆长对话重启秒开</div><div class="sub">实测 ~14ms 冷启动，聊上百轮依然顺滑不转圈</div></div>
+      </div>
+    </section>
+
+    <section id="gallery">
+      <div class="sec-head">
+        <div>
+          <h2>🎬 实机演示切换台</h2>
+          <p>点击下方标签，直接切换查看 7 个实录交互动图与 3 张核心原理动态图</p>
+        </div>
+      </div>
+      <div class="tabs" id="demoTabs"></div>
+      <div class="stage">
+        <div class="stage-bar">
+          <div class="dots">
+            <span class="dot" style="background:#ff5f56"></span>
+            <span class="dot" style="background:#ffbd2e"></span>
+            <span class="dot" style="background:#27c93f"></span>
+          </div>
+          <span id="stageTitle">实机演示</span>
+          <span>DSH Antigravity Mode v2.2.0</span>
+        </div>
+        <div class="stage-body">
+          <img id="stageImg" src="./screenshots/demo-liquid-glass.gif" alt="工作台演示" />
+          <div class="stage-caption" id="stageCaption"></div>
+        </div>
+      </div>
+    </section>
+
+    <section id="benchmark">
+      <div class="sec-head">
+        <div>
+          <h2>📊 6.20 亿 Token 真实账本：缓存命中与失效边界</h2>
+          <p>首轮底座 14.1k~16k（与官方 13,879 基本持平），第 2 步起近 100% 走缓存；把真实失效边界透明公开给你</p>
+        </div>
+      </div>
+      <div class="bench-card">
+        <div class="bar-row"><div class="bar-meta"><b>同轮连续调用工具</b><span>97.1% 命中缓存</span></div><div class="bar-track"><div class="bar-fill" style="width:97.1%"></div></div></div>
+        <div class="bar-row"><div class="bar-meta"><b>5 分钟内连续追问</b><span>92.2% 命中缓存</span></div><div class="bar-track"><div class="bar-fill" style="width:92.2%"></div></div></div>
+        <div class="bar-row"><div class="bar-meta"><b>全库 6.20 亿输入总命中率</b><span>92.1% 命中缓存</span></div><div class="bar-track"><div class="bar-fill" style="width:92.1%"></div></div></div>
+        <div class="bar-row"><div class="bar-meta"><b>停顿超过 5 分钟再发（失效边界）</b><span>43.9%</span></div><div class="bar-track"><div class="bar-fill warn" style="width:43.9%"></div></div></div>
+        <div class="bar-row"><div class="bar-meta"><b>中途切换模型档位（失效边界）</b><span>34.9%</span></div><div class="bar-track"><div class="bar-fill warn" style="width:34.9%"></div></div></div>
+      </div>
+    </section>
+
+    <section id="museum">
+      <div class="sec-head">
+        <div>
+          <h2>🧩 36 个产品小巧思博物馆</h2>
+          <p>按分类筛选或直接输入关键词，探索藏在工作台里的每一个顺手细节</p>
+        </div>
+        <input class="search-box" id="craftSearch" type="search" placeholder="搜索巧思，如：刻度尺、语音、缓存、误删..." />
+      </div>
+      <div class="tabs" id="catTabs"></div>
+      <div class="craft-grid" id="craftGrid"></div>
+    </section>
+
+    <section id="install">
+      <div class="sec-head">
+        <div>
+          <h2>🚀 3 行命令零依赖安装</h2>
+          <p>需先安装 DeepSeek Harness 与 Antigravity CLI (<code>agy</code>)，安装前自动备份，随时可无损卸载</p>
+        </div>
+      </div>
+      <div class="code-box">
+        <pre id="installCmd">git clone https://github.com/Left-vassal/dsh-antigravity-mode.git ~/Tools/dsh-antigravity-mode
+cd ~/Tools/dsh-antigravity-mode
+./install.sh</pre>
+        <button class="btn btn-primary" id="copyBtn" type="button">📋 一键复制命令</button>
+      </div>
+    </section>
+  </main>
+
+  <footer>
+    DSH Antigravity Mode v2.2.0 · GNU GPL v3.0 · Local-First macOS AI Workbench
+  </footer>
+
+  <script>
+    const DEMOS = [
+      { id: 'theme', label: '明/暗双主题', img: './screenshots/demo-liquid-glass.gif', cap: '曜石黑 ↔ 冰霜白双套独立光学阶梯、双层置顶、颜色标签与毛玻璃顶栏' },
+      { id: 'search', label: '⌘K 2ms 秒搜', img: './screenshots/demo-global-search.gif', cap: '2 毫秒全局全文检索：正文、旧标题、活跃/归档状态与时间范围一键筛选' },
+      { id: 'edit', label: '原地无跳动编辑', img: './screenshots/demo-inline-edit.gif', cap: '锁定原气泡宽度，右下锚定舒展，圆形极简图标，重发自动重灌上下文不失忆' },
+      { id: 'ruler', label: '左侧进度刻度尺', img: './screenshots/demo-turn-ruler.gif', cap: '防误触慢启缓动，几百轮超长对话滑一下预览每轮摘要并秒跳任意一轮' },
+      { id: 'swarm', label: '原生蜂群看板', img: './screenshots/demo-swarm.gif', cap: '一人带一支 AI 团队并行分工，总控计划、成员状态与共享留言板实时透明' },
+      { id: 'artifacts', label: '产物与流程图', img: './screenshots/demo-artifacts.gif', cap: '右侧自动归集 Markdown 报告、表格、Mermaid 流程图与项目文件树' },
+      { id: 'settings', label: '新版设置与体检', img: './screenshots/demo-diagnostics.gif', cap: '悬停 v2.2.0 胶囊看更新要点、数据管理一键瘦身 96% 与 12 项运行诊断' },
+      { id: 'storage', label: '原理：瘦身 96%', img: './assets/demo-storage-speed.svg', cap: '差异补丁 + Node 24 原生 zstd 压缩：650MB 压至 24MB，误删文件也能救回定稿' },
+      { id: 'title', label: '原理：动态标题', img: './assets/demo-title-and-mcp.svg', cap: 'A→B→C 跨任务中文标题自动演进，旧标题永久可搜，AI 可跨对话派活协作' },
+      { id: 'voice', label: '原理：离线语音', img: './assets/demo-voice.svg', cap: '100% 本地 SenseVoice INT8 离线识别，自动去口语纠错，闲置 5 分钟零内存' }
+    ];
+
+    const CRAFTS = [
+      ['速度与成本','6.20 亿实测 92.1% 缓存命中','同轮调工具命中 97.1%，5 分钟内追问 92.2%，长任务极省额度'],
+      ['速度与成本','跨对话全局记忆（<1% 开销）','37.8% 提问自动附同项目相关参考（均值 ~700 Tokens），打破窗口孤岛'],
+      ['速度与成本','差异补丁 + zstd 瘦身 96%','650MB 重度数据库直压 24MB，用半年依然轻快'],
+      ['速度与成本','尾部窗口分页 0.01s 秒开','百兆超长对话重启 ~14ms 瞬开，上滑无感补载更早历史'],
+      ['速度与成本','误删原文件定稿一键救回','每会话每文件自动保留最后一份压缩定稿快照，手滑删除也能救回'],
+      ['速度与成本','5GB 磁盘安全余量保护','压缩前自动检查空间并备份校验，杜绝数据库损坏'],
+      ['多项目管理','A → B → C 动态中文标题','同一窗口换做新任务标题自动演进，不死守第一句话'],
+      ['多项目管理','旧标题记忆永久可搜','历史用过的旧标题保留在检索索引中，⌘K 照样秒中'],
+      ['多项目管理','历史英文标题静默汉化','后台低优先级队列自动润色旧英文标题，不打扰前台'],
+      ['多项目管理','多层嵌套文件夹 + 拖拽迁移','拖走文件夹时归档记录与跨对话记忆自动跟着搬家'],
+      ['多项目管理','全局 + 项目内双层置顶','最核心对话钉在最顶，每个项目里也有独立置顶区'],
+      ['多项目管理','颜色标签与一键筛选','给对话打颜色标记，上百条记录一眼扫清优先级'],
+      ['多项目管理','⌘K 2 毫秒全文秒搜','正文、旧标题、活跃/归档与时间范围全维度秒出'],
+      ['交互细节','防误触左侧进度刻度尺','带慢启缓动延迟，滑一下预览几百轮摘要并秒跳'],
+      ['交互细节','原地无跳动编辑重发','锁宽右下锚定舒展，全圆形图标，重发不失忆'],
+      ['交互细节','思考中途随时插话 / 排队','AI 跑偏直接插话纠偏，也可提前排队自动接棒'],
+      ['交互细节','多会话并发 + 四色状态灯','侧边栏呼吸灯一眼分辨运行中 / 排队 / 已完成 / 异常'],
+      ['交互细节','底层纯文本、前端富渲染','表格/流程图精致预览，底层干净纯文本方便跨 AI 读取'],
+      ['交互细节','曜石黑 ↔ 冰霜白双套调光','两套独立光学阶梯与滚动毛玻璃顶栏，昼夜都舒服'],
+      ['交互细节','395 令牌全站统一设计系统','三层 Design Tokens + 共享组件库，改一处全站同步'],
+      ['交互细节','设置顶栏版本号悬停卡片','悬停 v2.2.0 胶囊立刻浮出更新要点，不用翻文档'],
+      ['离线语音','100% 本地离线语音识别','断网可用、零云端上传、零 API 费用，中英混说准确'],
+      ['离线语音','AI 自动去口语纠错','自动去掉「呃、那个」等口语停顿并修正同音错字'],
+      ['离线语音','发送即切窗绝不串台','语音发出立刻切去其他窗口，内容精准留在原会话'],
+      ['离线语音','闲置 5 分钟零内存常驻','平时不占一点内存，按住说话才按需拉起'],
+      ['多体协作','原生蜂群可视化看板','一人带队多角色并行，分工计划与共享留言板实时透明'],
+      ['多体协作','跨对话协作 MCP','AI 可自主查历史对话、读进展、发消息派活与归档置顶'],
+      ['多体协作','并发加速 MCP（省轮次）','一次并发读 12 文件、并发搜 8 关键词、原子改多文件'],
+      ['多体协作','右侧产物归集分屏对照','报告、流程图、代码变更与文件树自动归集在右侧'],
+      ['多体协作','定时任务与自动化','支持配置周期性自动执行任务，到点自动汇报'],
+      ['架构自检','绝不修改 DSH 应用程序本体','仅增量 patch 挂载配置，DSH 升级不丢数据'],
+      ['架构自检','零 npm install 零第三方依赖','直接复用 DSH 内置 Node 24 运行时，克隆即装'],
+      ['架构自检','12 项全仓自动体检门禁','语法、宿主契约、设计令牌、单会话体积预算一键体检'],
+      ['架构自检','一键脱敏排障交接包','自动屏蔽个人路径与敏感字段，直接发给 AI 秒定位'],
+      ['架构自检','支持脱离 DSH 独立运行','./manage.sh standalone 可在浏览器直接打开完整工作台'],
+      ['架构自检','100% 源码透明可自我进化','框架和规范全部打好，让里面的 AI 按你的习惯继续改']
+    ];
+
+    const demoTabs = document.getElementById('demoTabs');
+    const stageImg = document.getElementById('stageImg');
+    const stageTitle = document.getElementById('stageTitle');
+    const stageCaption = document.getElementById('stageCaption');
+
+    function selectDemo(d) {
+      stageImg.src = d.img;
+      stageTitle.textContent = d.label;
+      stageCaption.textContent = d.cap;
+      [...demoTabs.children].forEach(el => el.classList.toggle('active', el.dataset.id === d.id));
+    }
+    DEMOS.forEach(d => {
+      const b = document.createElement('button');
+      b.type = 'button'; b.className = 'tab'; b.dataset.id = d.id; b.textContent = d.label;
+      b.onclick = () => selectDemo(d);
+      demoTabs.appendChild(b);
+    });
+    selectDemo(DEMOS[0]);
+
+    const cats = ['全部 (36)', ...new Set(CRAFTS.map(c => c[0]))];
+    let activeCat = cats[0];
+    const catTabs = document.getElementById('catTabs');
+    const craftGrid = document.getElementById('craftGrid');
+    const craftSearch = document.getElementById('craftSearch');
+
+    function renderCrafts() {
+      const q = craftSearch.value.trim().toLowerCase();
+      craftGrid.innerHTML = '';
+      CRAFTS.forEach((c, idx) => {
+        if (activeCat !== cats[0] && c[0] !== activeCat) return;
+        if (q && !(c[0] + c[1] + c[2]).toLowerCase().includes(q)) return;
+        const card = document.createElement('div');
+        card.className = 'craft-card';
+        card.innerHTML = `<div class="craft-top"><span class="craft-id">#${String(idx + 1).padStart(2, '0')}</span><span class="craft-cat">${c[0]}</span></div><div class="craft-title">${c[1]}</div><p class="craft-desc">${c[2]}</p>`;
+        craftGrid.appendChild(card);
+      });
+    }
+    cats.forEach(cat => {
+      const b = document.createElement('button');
+      b.type = 'button'; b.className = 'tab' + (cat === activeCat ? ' active' : '');
+      b.textContent = cat;
+      b.onclick = () => {
+        activeCat = cat;
+        [...catTabs.children].forEach(el => el.classList.toggle('active', el.textContent === cat));
+        renderCrafts();
+      };
+      catTabs.appendChild(b);
+    });
+    craftSearch.addEventListener('input', renderCrafts);
+    renderCrafts();
+
+    document.getElementById('themeToggle').onclick = () => {
+      const html = document.documentElement;
+      html.dataset.theme = html.dataset.theme === 'dark' ? 'light' : 'dark';
+    };
+    document.getElementById('copyBtn').onclick = async () => {
+      const text = document.getElementById('installCmd').textContent;
+      try {
+        await navigator.clipboard.writeText(text);
+        const btn = document.getElementById('copyBtn');
+        btn.textContent = '✅ 已复制到剪贴板';
+        setTimeout(() => btn.textContent = '📋 一键复制命令', 1800);
+      } catch {}
+    };
+  </script>
+</body>
+</html>

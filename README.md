@@ -6,68 +6,177 @@
 
 # DSH Antigravity Mode
 
-**在 DeepSeek Harness (macOS) 中无侵入式运行 Antigravity 桌面工作台**
+**把官方满血 Antigravity 装进 DeepSeek Harness 左下角，做成一个真正顺手的桌面 AI 工作台**
 
-*满血模型零门槛界面 · 百兆对话 0.01 秒打开 · 省下 96% 存储空间 · 零依赖安装 · 随时无损卸载*
+*百兆对话 0.01 秒打开 · 省下 96% 硬盘空间 · 6.2 亿 Token 实测 92.1% 缓存命中 · 36 个打磨到骨子里的顺手巧思*
 
 <p>
   <img src="https://img.shields.io/badge/Version-v2.2.0-2563eb?style=flat-square" alt="Version v2.2.0" />
   <img src="https://img.shields.io/badge/Platform-macOS%20(Apple%20Silicon%20%2F%20Intel)-000000?style=flat-square&logo=apple&logoColor=white" alt="macOS" />
-  <img src="https://img.shields.io/badge/Setup-Zero%20npm%20Install-10b981?style=flat-square" alt="Zero npm deps" />
-  <img src="https://img.shields.io/badge/Host-DeepSeek%20Harness-4f8cff?style=flat-square" alt="DeepSeek Harness" />
+  <img src="https://img.shields.io/badge/Cache%20Hit-92.1%25%20(6.2亿实测)-10b981?style=flat-square" alt="92.1% Cache Hit" />
+  <img src="https://img.shields.io/badge/Storage--96%25%20(650MB→24MB)-0ea5e9?style=flat-square" alt="-96% Storage" />
+  <img src="https://img.shields.io/badge/Setup-Zero%20npm%20Install-f59e0b?style=flat-square" alt="Zero npm deps" />
   <img src="https://img.shields.io/badge/License-GPL--3.0-8b5cf6?style=flat-square" alt="GPL-3.0" />
 </p>
 
 <p>
-  <a href="#横向对比为什么值得装">横向对比</a> •
-  <a href="#核心优势">核心优势</a> •
-  <a href="#v220-本次重大更新">v2.2.0 更新</a> •
-  <a href="#安装指南">安装指南</a> •
-  <a href="#日常管理">日常管理</a> •
-  <a href="#常见问题">常见问题</a>
+  <a href="https://left-vassal.github.io/dsh-antigravity-mode/">
+    <img src="https://img.shields.io/badge/✨%20打开在线互动展示馆（动图切换%20%2B%2036%20巧思检索）-2563eb?style=for-the-badge" alt="打开在线互动展示馆" />
+  </a>
 </p>
+
+<br />
+
+### 🧭 你最在意哪件事？点一下直达对应实测与动图
+
+<table>
+  <tr>
+    <td align="center" width="20%">
+      <a href="#一硬核实测62-亿-token-账本与官方正面对比">
+        <b>📊 烧不烧额度？</b><br />
+        <sub>6.2 亿实测 · 92.1% 缓存</sub>
+      </a>
+    </td>
+    <td align="center" width="20%">
+      <a href="#二越用越快百兆秒开与误删救回">
+        <b>⚡ 聊久了卡不卡？</b><br />
+        <sub>0.01s 秒开 · 省 96% 空间</sub>
+      </a>
+    </td>
+    <td align="center" width="20%">
+      <a href="#三顺手到上瘾的交互实机演示">
+        <b>🎬 长什么样？</b><br />
+        <sub>7 个真实动图 · 眼见为实</sub>
+      </a>
+    </td>
+    <td align="center" width="20%">
+      <a href="#四巧思博物馆36-个藏在细节里的好设计">
+        <b>🧩 还有什么巧思？</b><br />
+        <sub>6 大抽屉 · 36 个细节探索</sub>
+      </a>
+    </td>
+    <td align="center" width="20%">
+      <a href="#六3-行命令零依赖安装">
+        <b>🚀 怎么装上用？</b><br />
+        <sub>3 行命令 · 无损可卸载</sub>
+      </a>
+    </td>
+  </tr>
+</table>
 
 </div>
 
 ---
 
 > [!IMPORTANT]
-> 当前仅支持 **macOS（Apple Silicon / Intel）**，需预先安装 **DeepSeek Harness** 与 **Antigravity CLI (`agy`)**。
+> 当前仅支持 **macOS（Apple Silicon / Intel）**，需预先安装 **DeepSeek Harness** 与 **Antigravity CLI (`agy`)**。绝不修改 DSH 本体，所有聊天记录 100% 留在你的 Mac 本机。
 
 ---
 
-## 横向对比：为什么值得装
+## 一、硬核实测：6.2 亿 Token 账本与官方正面对比
 
-很多人用 AI 时会卡在两头难：官方 Antigravity 桌面端满屏代码框、体量笨重，聊久了卡顿转圈；普通网页或桌面聊天软件看着清爽，却既用不上满血多智能体与本地文件能力，也没法把几十个项目管得井井有条。
+很多人看到我们加了「跨对话记忆」「加速工具」「项目规则」，第一反应会担心：**功能这么多，会不会白白多烧很多额度？**
 
-**DSH Antigravity Mode** 直接把官方满血模型引擎装进 DeepSeek Harness 左下角，用一个像苹果原生应用一样清爽顺手的界面，把日常高频痛点全部抹平：
+我们直接从真实重度使用的全库日志（累计 **6.20 亿** 输入 Token）里拉了账单，和官方 Antigravity 桌面端正面对比：
+
+<table>
+  <tr>
+    <td align="center" width="25%">
+      <h3>92.1%</h3>
+      <sub><b>全库真实缓存命中率</b><br />6.20 亿输入中 5.71 亿走缓存</sub>
+    </td>
+    <td align="center" width="25%">
+      <h3>97.1%</h3>
+      <sub><b>同轮调工具命中率</b><br />5 分钟内连续追问 92.2%</sub>
+    </td>
+    <td align="center" width="25%">
+      <h3>&lt; 1%</h3>
+      <sub><b>跨对话记忆平均开销</b><br />均值仅 ~700 Tokens 懂全局</sub>
+    </td>
+    <td align="center" width="25%">
+      <h3>0.01s</h3>
+      <sub><b>百兆长对话冷启动</b><br />650MB 瘦身至 24MB（-96%）</sub>
+    </td>
+  </tr>
+</table>
+
+<details open>
+<summary><b>🔍 点开看硬核实测明细：官方 Antigravity 桌面端 vs 本工作台（含缓存边界与实操技巧）</b></summary>
+
+<br />
+
+| 实测维度 | 官方 Antigravity 桌面端 | **DSH Antigravity Mode（本工作台）** | 实际体感差异 |
+| :--- | :--- | :--- | :--- |
+| **首轮固定底座开销** | `13,879 Tokens` | **`14,100 ~ 16,000 Tokens`**<br /><sub>底座 ~10,300 + 自研加速/会话 MCP ~3,300 + 项目规则 ~600</sub> | **几乎完全持平**；从第 2 步起几乎 **100% 命中缓存**，换来并发读 12 文件、跨对话调度与项目级规范 |
+| **每轮跨对话全局记忆** | **无**<br /><sub>每个窗口是独立孤岛，换个窗口就失忆</sub> | **自动跨对话记忆检索**<br /><sub>首轮附项目目录；后续 <b>37.8%</b> 提问自动带同项目相关参考（均值 <b>~700 Tokens</b>）</sub> | **懂全局却几乎不花钱**：额外开销不到总量的 **1%**，免去来回复制背景资料 |
+| **真实缓存命中率** | 未透明公开 | **全库 6.20 亿输入实测 `92.1%`**<br /><sub>同轮连续调工具 **`97.1%`** · 5 分钟内追问 **`92.2%`**</sub> | 长任务与多轮深挖极其省额度，越聊越顺手 |
+| **缓存失效边界透明化** | 黑盒不可见 | **实测摸清两条真实边界**：<br />• 停顿超 5 分钟缓存降至 **`43.9%`**<br />• 中途切模型档位降至 **`34.9%`** | 知道边界就能用得更省：连续专注对话、少中途切档位，缓存稳在 90%+ |
+| **原地编辑重发体验** | 易丢失旧分支或页面跳动 | **锁宽原位编辑重发**：自动重灌最多 3.8 万字历史上下文 | 改完重发 **AI 依然精准不失忆**，且界面纹丝不动 |
+
+```mermaid
+flowchart LR
+    U["用户发消息"] --> M{"同项目有相关历史对话?"}
+    M -- "37.8% 命中" --> R["自动附 ~700 Tokens 精准参考<br/>(开销 < 1%)"]
+    M -- "常规追问" --> C
+    R --> C{"5分钟内 & 同模型档位?"}
+    C -- "是 (绝大多数)" --> HIT["命中前缀缓存 92.2% ~ 97.1%<br/>几乎零重复计费"]
+    C -- "超5分钟 / 切档位" --> MISS["缓存重建 (43.9% / 34.9%)<br/>随后再次进入高命中区"]
+    HIT --> OUT["懂全局 · 极省额度 · 秒级响应"]
+```
+
+</details>
+
+<details>
+<summary><b>⚖️ 点开看三方全景对比：本工作台 vs 官方 IDE vs 普通 AI 聊天软件</b></summary>
+
+<br />
 
 | 对比维度 | **DSH Antigravity Mode（本工作台）** | 官方 Antigravity 桌面端 IDE | 普通网页 / 桌面 AI 聊天软件 |
 | :--- | :--- | :--- | :--- |
-| **模型与能力** | **满血官方通道**：Gemini 满血含最高思考档、Claude 系列、原生多智能体全齐 | 满血，但被锁在满屏代码框的笨重 IDE 里 | 多数仅限纯聊天，缺少本地文件读写与多智能体协作 |
-| **打开速度与体积** | **聊上百轮 0.01 秒（~14ms）秒开**；自动瘦身 **96%**（650MB 压至 24MB），不卡不转圈 | 对话一长就内存飙升、渲染掉帧、切换转圈 | 网页加载慢，长对话滚动卡顿，本地不可控 |
-| **文件兜底保护** | 电脑原文件哪怕误删了，也能直接从对话记录里把**最终定稿救回来** | 依赖本地磁盘原文件，误删后难从对话还原 | 基本只存文字，无法与本地项目文件联动 |
-| **多任务与项目管理** | **树状项目文件夹 + 颜色标记 + 双层置顶**；A→B→C 跨任务动态中文标题，旧标题 `⌘K` 依然搜得到；AI 可跨对话查记录、发消息派活 | 以代码仓库为中心，缺少面向普通办公/多项目的树状对话管理 | 只有一条扁平对话列表，聊多了一团乱麻 |
-| **长对话导航** | **左侧悬浮进度刻度尺**（防误触慢启缓动），几百轮对话滑一下预览并秒跳任意一轮 | 只能手动滚轮翻找 | 只能手动滚轮翻找 |
-| **多智能体协作** | **原生蜂群可视化看板**：一人带一支 AI 团队，分工与进度实时透明 | 偏开发者终端视图，普通人难看懂 | 不支持 |
-| **语音与流控** | **断网秒识别的本地离线语音**（零上传、空闲零内存）+ **回复一半随时插话纠正** | 无本地离线语音 | 多为在线付费或需上传云端，中途难纠偏 |
-| **设计与自由度** | **全站三层统一设计系统**，零依赖、不改 DSH 本体、数据 100% 留在本机，源码透明可自进化 | 封闭黑盒，难以按个人习惯定制 | 封闭网页，样式和流程无法自主掌控 |
+| **模型与能力** | **满血官方通道**：Gemini 满血含最高思考档、Claude 系列、原生多智能体全齐 | 满血，但锁在满屏代码框的笨重 IDE 里 | 多数仅限纯聊天，缺本地文件读写与多智能体 |
+| **速度与硬盘占用** | **百兆长对话 ~14ms 秒开**；数据库自动瘦身 **96%**（650MB → 24MB） | 聊久了内存飙升、渲染掉帧、切换转圈 | 网页加载慢，长对话滚动卡顿 |
+| **文件误删兜底** | 电脑原文件手滑删了，也能从历史对话把**最终定稿救回来** | 依赖磁盘原文件，误删难从对话还原 | 仅存纯文字，无法与本地项目联动 |
+| **多项目管理** | **嵌套文件夹 + 颜色标签 + 双层置顶**；A→B→C 动态中文标题；旧标题 `⌘K` 依然搜得到 | 以代码仓库为中心，缺日常多项目树状管理 | 扁平一条列表，聊多了一团乱麻 |
+| **长对话定位** | **左侧悬浮进度刻度尺**（防误触缓动），几百轮滑一下预览并秒跳 | 只能手动滚轮翻找 | 只能手动滚轮翻找 |
+| **多智能体协作** | **原生蜂群可视化看板**：一人带队多角色并行，分工进度透明 | 偏终端视图，普通人难看懂 | 不支持 |
+| **语音与流控** | **断网可用本地离线语音**（零上传、空闲 0 内存）+ **思考中途随时插话/排队** | 无本地离线语音 | 多为在线付费或需上传云端，中途难纠偏 |
+| **掌控与自由度** | **395 令牌全站统一设计**，零依赖、不改 DSH 本体、源码透明可自进化 | 封闭黑盒，难按个人习惯改 | 封闭网页，样式和流程无法掌控 |
+
+</details>
 
 ---
 
-## 核心优势
+## 二、越用越快：百兆秒开与误删救回
 
-### 1. 满血模型，零门槛界面
-
-底层直连官方满血模型通道，不需要你对着满屏代码框和复杂 IDE 菜单发怵。在 DeepSeek Harness 左下角点一下就能切进切出，黑、白双主题独立调光，打开就像苹果原生软件一样干净顺手。
+很多 AI 工具用上两个月就开始卡顿、重启后点开旧对话要转半天圈、硬盘被悄悄吃掉几个 G。我们从存储底层重构了引擎：
 
 <p align="center">
-  <img src="./docs/screenshots/demo-liquid-glass.gif" alt="主工作台黑/白双主题实机演示" width="92%" />
-  <br /><sub><b>实机录屏：曜石黑 ↔ 冰霜白双主题切换、柔和光标高光与滚动毛玻璃顶栏</b></sub>
+  <img src="./docs/assets/demo-storage-speed.svg" alt="存储瘦身96%与0.01秒秒开动态逻辑图" width="92%" />
 </p>
 
 <details>
-<summary><b>查看黑 / 白双主题高清静态原图对比</b></summary>
+<summary><b>🔧 开发者展开：为什么能压掉 96% 空间还不丢历史定稿？</b></summary>
+
+- `payload-store.mjs` 将编辑工具原本整文件重复落库的快照转为精简 `unified patch`，把 `>1KB` 工具输出通过 Node 24 原生 `zlib.zstdCompressSync` 外置到 `chat_tool_payloads` 旁表，并为每会话每文件在 `chat_file_snapshots` 保留最后一份 zstd 压缩定稿（原文件误删也能一键救回）。
+- `server.mjs` 提供 `/snapshot?tail=40` 尾部窗口分页、`turnOutline` 轻量目录与流式块级增量 `turn_update`，配合前端 O(1) `rAF` 修订号签名渲染，长对话不再全量重绘。
+- 配套离线空间回收脚本 `scripts/compact-db.mjs`（带 5GB 磁盘余量保护与自动备份校验）及前端「设置 → 数据管理」一键压缩入口。
+
+</details>
+
+---
+
+## 三、顺手到上瘾的交互：实机演示画廊
+
+> 不用看枯燥介绍，下面 **7 组全部为 `v2.2.0` 真机录制动图**，想看高清原图或底层原理，直接点开下方折叠栏。
+
+### 1. 曜石黑 ↔ 冰霜白双主题 · 双层置顶 · 颜色标签
+<p align="center">
+  <img src="./docs/screenshots/demo-liquid-glass.gif" alt="主工作台黑/白双主题实机演示" width="92%" />
+  <br /><sub><b>黑/白双色独立光学阶梯 · 滚动毛玻璃顶栏 · 像苹果原生软件一样干净克制</b></sub>
+</p>
+
+<details>
+<summary><b>🖼️ 点开对比黑 / 白双主题高清原图</b></summary>
 
 <table>
   <tr>
@@ -84,51 +193,16 @@
 
 </details>
 
----
-
-### 2. 越用越快、绝不臃肿，误删文件也能救回来
-
-很多 AI 工具用上两三个月就开始卡顿、点开旧对话要转半天圈、硬盘被悄悄吃掉几个 G。`v2.2.0` 彻底解决了这个问题：
-- **百兆历史秒开**：聊上百轮的大对话，重启后点开只要约 **0.01 秒（~14ms）**，不转圈、不卡顿；
-- **自动瘦身 96%**：实测 **650MB** 的重度聊天数据库直接压到 **24MB**，省下 96% 磁盘空间；
-- **文件定稿兜底**：即使电脑里某个改好的文件不小心误删了，也能直接从历史对话里把那次生成的最终定稿一键救回来。
-
-<p align="center">
-  <img src="./docs/assets/demo-storage-speed.svg" alt="存储瘦身96%与0.01秒秒开动态逻辑图" width="92%" />
-</p>
-
-<details>
-<summary><b>技术细节：存储瘦身与冷启动加速原理（开发者向）</b></summary>
-
-- `payload-store.mjs` 将编辑工具原本整文件重复落库的快照转为精简 `unified patch`，把 `>1KB` 工具输出通过 Node 24 原生 `zlib.zstdCompressSync` 外置到 `chat_tool_payloads` 旁表，并为每会话每文件在 `chat_file_snapshots` 保留最后一份 zstd 压缩定稿。
-- `server.mjs` 提供 `/snapshot?tail=40` 尾部窗口分页、`turnOutline` 轻量目录与流式块级增量 `turn_update`，配合前端 O(1) `rAF` 修订号签名渲染，长对话不再全量重绘。
-- 配套离线空间回收脚本 `scripts/compact-db.mjs`（带 5GB 磁盘余量保护与自动备份校验）及前端「设置 → 数据管理」一键压缩入口（`/api/data/compact`）。
-
-</details>
-
----
-
-### 3. 真正懂多任务管理的对话系统
-
-当同时推进十几个项目、上百条对话时，平铺列表根本没法用。这套管理体系把日常高频动作全部做顺：
-- **会自己演进的中文标题**：新对话自动起好中文标题；同一窗口先做 A 任务、后来转去做 B 和 C 任务，标题会自动跟着更新，而且**以前用过的旧标题依然能被 `⌘K` 全文搜索命中**；
-- **像本地文件夹一样好管**：支持多层嵌套项目文件夹、颜色标签筛选、双层置顶（全局置顶 + 项目内置顶），对话与整个文件夹都能自由拖拽迁移，归档与背景记忆自动跟着走；
-- **AI 帮你管对话**：AI 可以直接跨对话查历史记录、给另一个对话发消息派活、帮你整理归档和置顶；
-- **左侧悬浮进度刻度尺 + 原地无跳动编辑**：几百轮长对话滑一下左侧刻度尺即可预览并秒跳；点历史消息编辑原地舒展，不跳动、可随时分支重发。
-
-<p align="center">
-  <img src="./docs/assets/demo-title-and-mcp.svg" alt="动态中文标题演进与跨对话AI协作思维图" width="92%" />
-</p>
-
+### 2. `⌘K` 2 毫秒全局搜 · 原地无跳动编辑 · 左侧进度刻度尺
 <table>
   <tr>
     <td width="50%" align="center">
       <a href="./docs/screenshots/global-search.png"><img src="./docs/screenshots/demo-global-search.gif" alt="⌘K 全局毫秒级检索动图" width="100%" /></a>
-      <br /><sub><b>⌘K 全局毫秒级检索</b>（支持正文、旧标题、活跃/归档与时间筛选）</sub>
+      <br /><sub><b>⌘K 全局 2ms 检索</b>（正文、旧标题、活跃/归档全搜得到）</sub>
     </td>
     <td width="50%" align="center">
       <a href="./docs/screenshots/inline-edit.png"><img src="./docs/screenshots/demo-inline-edit.gif" alt="原地无跳动编辑与极简图标动图" width="100%" /></a>
-      <br /><sub><b>原地无跳动编辑重发</b>（锁定原气泡宽度，右下锚定舒展）</sub>
+      <br /><sub><b>原地无跳动编辑</b>（锁宽右下锚定舒展 · 极简圆形图标）</sub>
     </td>
   </tr>
 </table>
@@ -137,124 +211,198 @@
   <a href="./docs/screenshots/turn-ruler.png">
     <img src="./docs/screenshots/demo-turn-ruler.gif" alt="左侧悬浮进度刻度尺实机动图" width="92%" />
   </a>
-  <br /><sub><b>左侧悬浮进度刻度尺</b>（防误触缓动，几百轮长对话滑一下秒跳任意一轮）</sub>
+  <br /><sub><b>左侧悬浮进度刻度尺</b>（防误触慢启缓动，几百轮对话滑一下预览摘要并秒跳）</sub>
 </p>
 
-<p align="center">
-  <img src="./docs/assets/demo-multitask.svg" alt="多任务流控与四色状态灯动态演示" width="92%" />
-</p>
+### 3. 一个人带一支 AI 团队：原生蜂群看板 & 产物流程图
+<table>
+  <tr>
+    <td width="50%" align="center">
+      <a href="./docs/screenshots/swarm-board.png"><img src="./docs/screenshots/demo-swarm.gif" alt="原生蜂群看板实机动图" width="100%" /></a>
+      <br /><sub><b>原生蜂群可视化看板</b>（多角色并行分工与共享留言板）</sub>
+    </td>
+    <td width="50%" align="center">
+      <a href="./docs/screenshots/artifacts-panel.png"><img src="./docs/screenshots/demo-artifacts.gif" alt="产物面板与 Mermaid 流程图实机动图" width="100%" /></a>
+      <br /><sub><b>产物面板与流程图</b>（报告、表格、Mermaid 流程图左右对照）</sub>
+    </td>
+  </tr>
+</table>
 
-<details>
-<summary><b>技术细节：动态标题引擎与跨对话 MCP（开发者向）</b></summary>
-
-- `title-runtime.mjs`：首轮即时中文兜底 + 后台低思考档 AI 提炼 + 跨任务 A→B→C 兼顾演进 + `titleHistory` 历史索引保留 + 历史纯英文标题静默汉化队列。
-- `workbench-chats-mcp.mjs`：内置会话管理 MCP Server，支持跨对话检索、读取、发送消息、新建、归档/恢复与置顶。
-- `workbench-fast-mcp.mjs`：内置并发批量读写、多关键词检索与目录符号大纲工具，减少往返轮次并节省额度。
-
-</details>
-
----
-
-### 4. 一个人带一支 AI 团队：原生蜂群看板
-
-遇到复杂任务（比如同时查资料、改界面、做审计），一键就能调度多个 AI 成员并行分工。右侧「蜂群看板」实时展示总控和每个成员的状态、分工计划与共享留言板，告别黑盒干等。
-
-<p align="center">
-  <a href="./docs/screenshots/swarm-board.png">
-    <img src="./docs/screenshots/demo-swarm.gif" alt="原生蜂群看板实机动图" width="92%" />
-  </a>
-</p>
-
-<details>
-<summary><b>技术细节：只读蜂群协议解析（开发者向）</b></summary>
-
-- `swarm/runtime.mjs` 零副作用只读监听 `<brainDir>/<sessionId>/.system_generated/swarm/` 下的 `members.json`、`board.jsonl`、`plan.json`、`view.json` 与各成员 `transcript.jsonl`，通过 SSE 增量推送至 `web/swarm-view.js`。
-
-</details>
-
----
-
-### 5. 断网秒识别的本地语音 + 思考中途随时插话
-
-- **纯本地离线语音**：按住说话就能转文字，**零上传、零接口费用**，中英混说精准识别；AI 自动帮你去掉口语停顿、修正错别字，说完立刻切去别的对话窗口干活也不会发错地方；闲置 5 分钟自动退出，**0 MB 常驻内存**。
-- **中途随时插话**：AI 写到一半突然想改方向，不用点停止重来，直接插一句话就能顺着新要求调整；后续任务也可以提前排队，干完这件自动接下一件。
-
-<p align="center">
-  <img src="./docs/assets/demo-voice.svg" alt="本地离线语音与自动纠错动态演示" width="92%" />
-</p>
-
-<details>
-<summary><b>技术细节：主框架麦克风桥接与 SenseVoice 推理（开发者向）</b></summary>
-
-- 由 DSH 主框架 `harness-plugin/lib/client.js` 采集并重采样为 16kHz PCM16 WAV 回传工作台，遵守 Electron 音频权限校验。
-- 按需创建独立 Python 虚拟环境运行 `sherpa-onnx`（SenseVoice INT8 + Silero VAD），避免触碰 DSH 内置 Node 的 macOS Hardened Runtime 签名校验。
-
-</details>
-
----
-
-### 6. 产物直接看、全站设计统一、无损外挂自带体检
-
-- **产物面板直接看**：AI 生成的 Markdown 报告、表格、Mermaid 流程图、图片与交互组件自动归集在右侧面板，顺手还能查看项目文件树和代码改动；
-- **全站统一设计系统**：采用三层统管的设计令牌与共享组件库，改一处全局同步，绝不出现新旧页面圆角、按钮、小标签各管各的割裂感；
-- **不改 DSH 本体 + 12 项自动体检**：安装前自动备份配置，DSH 升级不丢数据、卸载不删聊天记录；内置 12 项全仓自动体检门禁与一键 AI 排障交接包，出问题一秒定位。
-
-<p align="center">
-  <a href="./docs/screenshots/artifacts-panel.png">
-    <img src="./docs/screenshots/demo-artifacts.gif" alt="产物面板与 Mermaid 流程图实机动图" width="92%" />
-  </a>
-</p>
-
+### 4. 新版设置面板（悬停看更新 · 一键瘦身 · 运行诊断）
 <p align="center">
   <a href="./docs/screenshots/settings-version.png">
     <img src="./docs/screenshots/demo-diagnostics.gif" alt="新版设置面板：v2.2.0 悬停更新卡片、数据管理与运行诊断" width="92%" />
   </a>
-  <br /><sub><b>全新修复版设置面板：顶部 v2.2.0 悬停看更新 · 数据管理一键瘦身 · 运行诊断中心</b></sub>
+  <br /><sub><b>悬停顶部 v2.2.0 胶囊即显更新要点 · 一键压缩历史库 · 12 项运行诊断中心</b></sub>
 </p>
 
 <details>
-<summary><b>技术细节：无侵入架构与 12 项体检门禁（开发者向）</b></summary>
+<summary><b>🧠 点开看 3 张核心机制动态原理图（动态标题 / 多任务插话 / 离线语音）</b></summary>
 
-- **无侵入挂载**：不修改 `/Applications/DeepSeek Harness.app`，仅通过 `~/.dsh/profiles/desktop/cordis.patch.yml` 增量注册 `dsh-antigravity-mode-local`；后端纯 Node 22+ 内置模块，零 npm 依赖。
-- **三层统一设计系统**：`web/tokens.css`（三层设计令牌中心）+ `web/ui-kit.js`（零 `innerHTML` 共享组件原语库）+ `web/version.js`（唯一版本源）。
-- **12 项自动体检门禁**：`scripts/doctor.mjs` 递归扫描全仓，覆盖 DSH 版本基线、宿主契约、挂载校验、Node 运行时、`agy` 连通性、静态资源缓存头、单会话 `<=2MB` 体积预算与数据库健康度。
+<p align="center">
+  <img src="./docs/assets/demo-title-and-mcp.svg" alt="动态中文标题演进与跨对话AI协作思维图" width="92%" />
+  <br /><sub><b>A → B → C 跨任务动态中文标题 + 跨对话 AI 自主协作</b></sub>
+</p>
 
-<div align="center">
-  <br />
-  <img src="./docs/assets/architecture.svg" alt="系统架构图" width="100%" />
-</div>
+<p align="center">
+  <img src="./docs/assets/demo-multitask.svg" alt="多任务流控与四色状态灯动态演示" width="92%" />
+  <br /><sub><b>多会话后台并发 · 思考中途随时插话 / 排队 · 四色状态灯</b></sub>
+</p>
+
+<p align="center">
+  <img src="./docs/assets/demo-voice.svg" alt="本地离线语音与自动纠错动态演示" width="92%" />
+  <br /><sub><b>100% 本地离线语音（SenseVoice INT8）· 自动去口语纠错 · 闲置 0 内存</b></sub>
+</p>
 
 </details>
 
 ---
 
-## v2.2.0 本次重大更新
+## 四、巧思博物馆：36 个藏在细节里的好设计
 
-> [!NOTE]
-> **`v2.2.0`（2026-12-03）—— 超大对话秒开、数据库瘦身 96%、智能中文动态标题与全站统一设计系统**
->
-> - **百兆历史 0.01 秒打开、省下 96% 空间**：重度使用的 650MB 聊天库实测压至 24MB，几百轮长对话重启点开只要 ~14ms 不转圈；哪怕电脑原文件误删了，也能从对话里把最终定稿救回来。
-> - **懂上下文的中文动态标题**：新对话自动起中文标题，同一窗口连续换做 A→B→C 多任务时标题自动演进，以前用过的旧标题依然能被 `⌘K` 搜索命中；历史英文旧标题后台静默汉化。
-> - **全站三层统一设计系统**：清理全部历史样式叠层，建立统一设计令牌中心与共享组件原语库，改一处全局同步，圆角、按钮、胶囊徽章全站一致。
-> - **交互与体检全面升级**：优化左侧长对话进度刻度尺（防误触慢启缓动），新增颜色标签筛选与项目内/全局双层置顶，内置 12 项全仓自动体检门禁（含单会话体积预算）。
+> 好用的软件从来不是靠一两个大功能，而是靠**几十个「用的时候突然觉得好顺手」的小巧思**堆出来的。
+> 点击下方任意抽屉，像开盲盒一样按分类探索 👇
 
-在工作台「设置」顶部将鼠标悬停在版本号上，也可随时查看当前版本的更新摘要。完整历史记录见 [CHANGELOG.md](./CHANGELOG.md)。
+<details>
+<summary><b>⚡ 抽屉 1 / 6 · 速度、成本与数据安全（6 个硬核巧思）</b> — <i>92.1% 缓存、省 96% 空间、误删文件救回</i></summary>
+
+| # | 巧思名称 | 解决什么痛点 / 怎么用着爽 |
+| :-: | :--- | :--- |
+| 01 | **6.20 亿实测 92.1% 缓存命中** | 同轮调工具缓存命中高达 **97.1%**，5 分钟内连续追问 **92.2%**，长任务极其省额度 |
+| 02 | **跨对话全局记忆（< 1% 开销）** | 37.8% 提问自动带同项目相关历史片段（均仅 ~700 Tokens），打破窗口孤岛又几乎零成本 |
+| 03 | **差异补丁 + zstd 瘦身 96%** | 650MB 重度数据库直接压至 24MB，用半年依然轻快不占盘 |
+| 04 | **尾部窗口分页 0.01s 秒开** | 重启后点开上百轮超长对话 ~14ms 瞬开，往上翻再无感加载更早记录 |
+| 05 | **误删原文件定稿一键救回** | 每个会话修改过的每个文件都会保留最后一份压缩定稿，电脑原文件手滑删了也能救回来 |
+| 06 | **5GB 磁盘安全余量保护** | 压缩数据库前自动校验剩余空间与完整备份，绝不会因为磁盘满把聊天库写坏 |
+
+</details>
+
+<details>
+<summary><b>🗂️ 抽屉 2 / 6 · 多项目与对话管理（7 个顺手巧思）</b> — <i>A→B→C 动态标题、旧标题可搜、双层置顶、颜色标签</i></summary>
+
+| # | 巧思名称 | 解决什么痛点 / 怎么用着爽 |
+| :-: | :--- | :--- |
+| 07 | **A → B → C 动态中文标题** | 同一窗口从任务 A 聊到 B、C，标题会自动跟着演进，不再死守第一句话 |
+| 08 | **旧标题记忆永久可搜** | 标题更新后，以前用过的所有旧标题都保留在检索索引里，`⌘K` 搜旧名字照样秒中 |
+| 09 | **历史纯英文标题静默汉化** | 后台低优先级队列自动把老记录里的英文标题润色成顺口中文，不打扰前台使用 |
+| 10 | **多层嵌套项目文件夹 + 拖拽迁移** | 像 Finder 一样建多级目录，拖走整个文件夹时里面的归档记录和项目记忆自动跟着搬家 |
+| 11 | **全局 + 项目内双层置顶** | 最核心的对话钉在侧边栏最顶，每个项目文件夹里也有自己独立的置顶区 |
+| 12 | **颜色标签系统与一键筛选** | 给不同性质或紧急度的对话打颜色标记，上百条记录一眼扫清重点 |
+| 13 | **`⌘K` 2 毫秒全文秒搜** | 支持搜正文、搜旧标题、按活跃/归档过滤、按时间范围筛选，2ms 出结果 |
+
+</details>
+
+<details>
+<summary><b>✨ 抽屉 3 / 6 · 长对话与界面交互（8 个细节巧思）</b> — <i>防误触刻度尺、原地编辑不跳动、随时插话、悬停看日志</i></summary>
+
+| # | 巧思名称 | 解决什么痛点 / 怎么用着爽 |
+| :-: | :--- | :--- |
+| 14 | **防误触左侧进度刻度尺** | 几百轮长对话滑一下左侧边缘就能预览每轮摘要并秒跳；带慢启缓动延迟，正常移动鼠标绝不误弹出 |
+| 15 | **原地无跳动编辑重发** | 点修改气泡时锁定原宽、右下锚定舒展，配全圆形 `×`/`↑` 极简图标，重发自动重灌上下文不失忆 |
+| 16 | **思考中途随时插话 / 提前排队** | AI 写跑偏了不用点停止重来，直接插一句话纠偏；也可提前把下一条指令排进队列自动接棒 |
+| 17 | **多会话并发 + 四色状态灯** | 多个窗口同时在后台跑长任务，侧边栏四色呼吸灯一眼分辨「运行中 / 排队 / 已完成 / 异常」 |
+| 18 | **底层纯文本、前端富渲染** | 聊天里直接看精美 Markdown 表格、提示卡片与 Mermaid 流程图，底层仍是干净纯文本方便跨 AI 读取 |
+| 19 | **曜石黑 ↔ 冰霜白双套调光** | 两套独立光学阶梯与滚动毛玻璃顶栏，白天刺眼、夜晚发灰统统不存在 |
+| 20 | **395 令牌全站统一设计系统** | 三层 Design Tokens + 共享组件原语库，改一处全站同步，绝无新旧页面割裂感 |
+| 21 | **设置顶栏版本号悬停卡片** | 鼠标移到设置顶部 `v2.2.0` 胶囊立刻浮出当前版本更新要点，不用翻文档 |
+
+</details>
+
+<details>
+<summary><b>🎙️ 抽屉 4 / 6 · 本地离线语音与输入（4 个实用巧思）</b> — <i>断网可用、去口语纠错、切窗不串台、空闲 0 内存</i></summary>
+
+| # | 巧思名称 | 解决什么痛点 / 怎么用着爽 |
+| :-: | :--- | :--- |
+| 22 | **100% 本地离线语音（SenseVoice）** | 按住说话直接转文字，断网可用、零云端上传、零语音 API 费用，中英混说准确 |
+| 23 | **AI 自动去口语、修错别字** | 自动清理「呃、那个、就是」等口语停顿并修正同音错字，口述直接变书面指令 |
+| 24 | **发送即切窗绝不串台** | 语音刚点发送立刻切去别的对话窗口，文字精准留在原会话，绝不残留或误发到新窗口 |
+| 25 | **闲置 5 分钟自动退出（0 MB 常驻）** | 平时完全不占内存，按住说话才按需拉起，轻快无负担 |
+
+</details>
+
+<details>
+<summary><b>🐝 抽屉 5 / 6 · 多智能体与跨对话协作（5 个提效巧思）</b> — <i>原生蜂群看板、AI 跨对话派活、并发批量加速 MCP</i></summary>
+
+| # | 巧思名称 | 解决什么痛点 / 怎么用着爽 |
+| :-: | :--- | :--- |
+| 26 | **原生蜂群可视化看板** | 一人带一支 AI 团队并行查资料、改代码、做审计，右侧看板实时透明展示分工与共享留言板 |
+| 27 | **跨对话协作 MCP（AI 帮你管对话）** | AI 能自主检索同项目历史对话、读取另一对话进展、给其他对话发消息派活、批量归档与置顶 |
+| 28 | **并发加速 MCP（省轮次省额度）** | 一次工具调用并发读 12 个文件、并发搜 8 组关键词、一次提取目录符号大纲、多文件原子编辑+校验 |
+| 29 | **右侧产物归集与分屏对照** | 自动收集生成的报告、流程图、图片与文件变更树，左边聊、右边直接审阅成果 |
+| 30 | **定时任务与自动化** | 支持给工作台配置周期性自动执行任务，到点自动汇报结果 |
+
+</details>
+
+<details>
+<summary><b>🛡️ 抽屉 6 / 6 · 无损架构与工程自检（6 个安心巧思）</b> — <i>不改 DSH 本体、零 npm 依赖、12 项自动体检、脱敏排障包</i></summary>
+
+| # | 巧思名称 | 解决什么痛点 / 怎么用着爽 |
+| :-: | :--- | :--- |
+| 31 | **绝不修改 DSH 应用程序本体** | 仅增量挂载 `cordis.patch.yml`，安装前自动备份，DSH 升级不丢数据、卸载不删聊天库 |
+| 32 | **零 `npm install` 零第三方依赖** | 自动复用 DSH 内置 Node 24 运行时，没有脆弱的 `node_modules` 依赖地狱 |
+| 33 | **12 项全仓自动体检门禁** | `./manage.sh doctor --online` 一键核查语法、宿主契约、设计令牌、单会话体积预算与数据库健康 |
+| 34 | **一键脱敏排障交接包** | 遇到异常自动打包结构化诊断上下文（自动屏蔽个人路径与敏感字段），直接发给 AI 秒定位 |
+| 35 | **支持脱离 DSH 独立运行** | 执行 `./manage.sh standalone`，即使不开 DSH 也能直接在浏览器里秒开完整工作台 |
+| 36 | **100% 源码透明可自我进化** | 框架和规范全部打好，哪里不合你心意，直接让工作台里的 AI 按你的习惯继续改 |
+
+</details>
 
 ---
 
-## 安装指南
+## 五、系统架构与 v2.2.0 更新速览
+
+<details>
+<summary><b>📐 点开查看无侵入三层架构图与代码目录结构</b></summary>
+
+<div align="center">
+  <br />
+  <img src="./docs/assets/architecture.svg" alt="系统架构图" width="96%" />
+</div>
+
+```text
+dsh-antigravity-mode/
+├── install.sh                    # 安装入口（自动备份、零依赖）
+├── manage.sh                     # 统一管理（status / doctor / repair / update / standalone / uninstall）
+├── config.mjs                    # 跨机路径探测与唯一版本转发
+├── server.mjs                    # 本地 HTTP + SSE + SQLite(FTS5) 服务
+├── payload-store.mjs             # 差异补丁瘦身与 zstd 定稿快照存储
+├── title-runtime.mjs             # 智能中文动态标题与跨任务演进引擎
+├── acp.mjs                       # Antigravity ACP 协议客户端
+├── errors.mjs                    # 错误码与一键脱敏排障交接日志
+├── workbench-chats-mcp.mjs       # 跨对话管理与调度 MCP 服务
+├── workbench-fast-mcp.mjs        # 并发批量读写与搜索加速 MCP 服务
+├── harness-plugin/               # DSH 宿主服务端与前端注入插件
+├── scripts/                      # cordis.patch.yml 安全写入、12 项 doctor 体检、compact-db 瘦身
+├── speech/                       # 本地离线语音引擎（按需启用）
+├── swarm/                        # 原生蜂群只读解析引擎
+├── web/                          # 395 令牌三层统一设计系统与工作台前端界面
+├── docs/                         # 互动演示页、矢量动图、架构图与实机录屏动图
+├── CHANGELOG.md                  # 完整版本更新日志
+└── LICENSE                       # GNU GPL v3.0
+```
+
+</details>
+
+> [!NOTE]
+> **`v2.2.0` 核心升级速览**（完整记录见 [CHANGELOG.md](./CHANGELOG.md)）
+> - **百兆历史 0.01s 秒开、省下 96% 空间**：650MB 库压至 24MB，误删文件也能从历史对话救回最终定稿。
+> - **6.2 亿实测 92.1% 高缓存命中**：跨对话记忆开销 `< 1%`，公开透明的缓存失效边界。
+> - **A→B→C 智能中文动态标题**：同一窗口跨任务自动演进，旧标题 `⌘K` 照样秒搜，历史英文标题后台静默汉化。
+> - **全站三层统一设计系统 + 12 项自动体检**：395 个设计令牌统管全站，内置全仓体检门禁与一键瘦身。
+
+---
+
+## 六、3 行命令零依赖安装
 
 ### 前置条件
-
 1. 已安装 **DeepSeek Harness** 并至少启动过一次。
-2. 已安装 **Antigravity CLI (`agy`)** 并完成账号登录：
+2. 已安装 **Antigravity CLI (`agy`)** 并完成登录：
    ```bash
    agy --version
    agy acp --login
    ```
 
-### 3 行命令一键安装
-
+### 一键安装
 打开 macOS「终端」，依次执行：
 
 ```bash
@@ -266,20 +414,7 @@ cd ~/Tools/dsh-antigravity-mode
 完成后完全退出（`⌘Q`）并重新打开 DeepSeek Harness，左下角即可看到「Antigravity 模式」切换入口。
 
 <details>
-<summary><b>安装注意事项</b></summary>
-
-1. 请保留克隆后的 `~/Tools/dsh-antigravity-mode` 目录；如移动位置，在新目录执行一次 `./manage.sh repair` 即可更新路径。
-2. 无需单独安装 Node.js 或运行 `npm install`，脚本会自动复用 DeepSeek Harness 内置的 Node 运行时。
-3. 安装前会自动备份 `~/.dsh/profiles/desktop/cordis.patch.yml`，不会影响已安装的其他 DSH 插件。
-4. 本地离线语音默认关闭，仅在主动启用时按需下载模型（约 200 MB）。
-
-</details>
-
----
-
-## 日常管理
-
-在项目目录下使用 `./manage.sh` 进行管理：
+<summary><b>🛠️ 日常管理命令与常见问题（点开查看）</b></summary>
 
 | 操作 | 命令 |
 | :--- | :--- |
@@ -290,63 +425,10 @@ cd ~/Tools/dsh-antigravity-mode
 | 不依赖 DSH，在浏览器独立打开 | `./manage.sh standalone` |
 | 安全卸载（保留本地聊天记录） | `./manage.sh uninstall` |
 
-> [!TIP]
-> 所有聊天记录与工作区仅存储于本机 `~/Library/Application Support/AI Workbench/`（核心数据库为 `history.sqlite`），卸载插件不会删除这些数据。老版本升级后可在「设置 → 数据管理」一键整理压缩历史数据库。
-
----
-
-## 常见问题
-
-<details>
-<summary><b>DeepSeek Harness 更新后，左下角入口消失</b></summary>
-
-DSH 升级偶尔会重置插件挂载配置，执行以下命令并重启 DSH 即可恢复：
-```bash
-cd ~/Tools/dsh-antigravity-mode && ./manage.sh repair
-```
-
-</details>
-
-<details>
-<summary><b>提示找不到 <code>agy</code> 或账号认证失效</b></summary>
-
-- 程序会自动在 `~/.local/bin`、`/opt/homebrew/bin`、`/usr/local/bin` 及系统 `PATH` 中查找 `agy`；自定义路径可通过 `WORKBENCH_AGY_BIN` 指定。
-- 认证过期时，在终端执行 `agy acp --login` 重新登录即可。
-
-</details>
-
-<details>
-<summary><b>启用本地离线语音时提示 Python 异常</b></summary>
-
-离线语音需要 Python 3.10+（Apple Silicon 建议使用 `brew install python`）。程序会自动优先检测符合版本的 Python，下载依赖默认优先使用国内镜像源，失败时自动回退官方源。
-
-</details>
-
-<details>
-<summary><b>查看代码目录结构</b></summary>
-
-```text
-dsh-antigravity-mode/
-├── install.sh                    # 安装入口
-├── manage.sh                     # 统一管理脚本
-├── config.mjs                    # 跨机路径探测与唯一版本转发
-├── server.mjs                    # 本地 HTTP + SSE + SQLite(FTS5) 服务
-├── payload-store.mjs             # 差异补丁瘦身与 zstd 定稿快照存储
-├── title-runtime.mjs             # 智能中文动态标题与跨任务演进引擎
-├── acp.mjs                       # Antigravity ACP 协议客户端
-├── errors.mjs                    # 错误码与诊断交接日志
-├── workbench-chats-mcp.mjs       # 跨对话管理 MCP 服务
-├── workbench-fast-mcp.mjs        # 并发批量读写与搜索加速 MCP 服务
-├── harness-plugin/               # DSH 宿主服务端与前端注入插件
-├── scripts/                      # cordis.patch.yml 安全写入、12 项 doctor 体检、compact-db 瘦身
-├── speech/                       # 本地离线语音引擎（按需启用）
-├── swarm/                        # 原生蜂群只读解析引擎
-├── web/                          # 三层统一设计系统与工作台前端界面
-├── docs/                         # README 矢量动图、架构图与实机录屏动图
-├── CHANGELOG.md                  # 完整版本更新日志
-├── RECOVERY_AND_MAINTENANCE.md   # 维护与排障手册
-└── LICENSE                       # GNU GPL v3.0
-```
+- **DSH 更新后左下角入口消失？** 执行 `./manage.sh repair` 并重启 DSH 即可秒恢复。
+- **提示找不到 `agy` 或认证失效？** 自动探测常见路径（也可用 `WORKBENCH_AGY_BIN` 指定）；过期时运行 `agy acp --login`。
+- **离线语音默认关闭**：不占任何磁盘与内存，在「设置 → 语音」主动开启后才会按需下载约 200MB 离线模型（自动优先国内源）。
+- **本地数据位置**：所有记录仅存于 `~/Library/Application Support/AI Workbench/history.sqlite`，卸载插件不会删除任何历史记录。
 
 </details>
 
@@ -354,11 +436,11 @@ dsh-antigravity-mode/
 
 ## 开源协议
 
-本项目基于 **[GNU General Public License v3.0 (GPL-3.0)](./LICENSE)** 开源。欢迎通过 Issue、PR 或 Star 参与改进。
+本项目基于 **[GNU General Public License v3.0 (GPL-3.0)](./LICENSE)** 开源。如果这 36 个小巧思里有戳中你的地方，欢迎点个 **Star ⭐** 或提 Issue 一起打磨。
 
 ---
 
 <sub>
 <b>相关关键词：</b>
-#Antigravity #Antigravity桌面端替代 #Antigravity客户端 #AntigravityCLI #agy #DeepSeekHarness #DSH插件 #DSH扩展 #Gemini桌面端 #GeminiCLI #AI工作台 #AI桌面客户端 #macOS效率工具 #Mac开源工具 #本地离线语音 #SenseVoice #AI语音纠错 #多Agent协作 #AgentSwarm #蜂群看板 #MCP工具箱 #Mermaid流程图 #LocalFirst #VibeCoding
+#Antigravity #Antigravity桌面端替代 #Antigravity客户端 #AntigravityCLI #agy #DeepSeekHarness #DSH插件 #DSH扩展 #Gemini桌面端 #AI工作台 #AI桌面客户端 #macOS效率工具 #Mac开源工具 #本地离线语音 #SenseVoice #AI语音纠错 #多Agent协作 #AgentSwarm #蜂群看板 #MCP工具箱 #Mermaid流程图 #LocalFirst #VibeCoding
 </sub>
