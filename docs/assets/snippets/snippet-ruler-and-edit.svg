@@ -1,0 +1,47 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 560 210" width="560" height="210" role="img" aria-label="防误触左侧进度刻度尺与锁宽原位编辑局部特写">
+  <defs>
+    <style>
+      .bg { fill: #12151e; stroke: rgba(255,255,255,0.1); }
+      .panel { fill: #181c28; stroke: rgba(255,255,255,0.08); }
+      .glass { fill: rgba(30,37,54,0.94); stroke: rgba(79,140,255,0.4); }
+      .t-head { fill: #9aa4bf; font: 600 11px -apple-system, BlinkMacSystemFont, "PingFang SC", sans-serif; }
+      .t-main { fill: #eef2ff; font: 600 12.5px -apple-system, BlinkMacSystemFont, "PingFang SC", sans-serif; }
+      .t-body { fill: #c6d0e6; font: 400 12px -apple-system, BlinkMacSystemFont, "PingFang SC", sans-serif; }
+      .t-sub { fill: #8b95b0; font: 400 11px -apple-system, BlinkMacSystemFont, "PingFang SC", sans-serif; }
+      .t-blue { fill: #7cb0ff; font: 600 11px -apple-system, BlinkMacSystemFont, "PingFang SC", sans-serif; }
+    </style>
+  </defs>
+  <rect class="bg" x="1" y="1" width="558" height="208" rx="16"/>
+
+  <!-- Left: Turn Ruler -->
+  <text class="t-head" x="22" y="28">左侧防误触进度刻度尺 · 百轮秒跳</text>
+  <rect class="panel" x="18" y="38" width="236" height="152" rx="12"/>
+  <g transform="translate(34, 54)">
+    <rect x="0" y="0" width="12" height="2.5" rx="1.2" fill="#475569"/>
+    <rect x="0" y="14" width="12" height="2.5" rx="1.2" fill="#475569"/>
+    <rect x="0" y="28" width="16" height="2.5" rx="1.2" fill="#64748b"/>
+    <rect x="0" y="42" width="24" height="3.5" rx="1.7" fill="#4f8cff"/>
+    <rect x="0" y="58" width="16" height="2.5" rx="1.2" fill="#64748b"/>
+    <rect x="0" y="72" width="12" height="2.5" rx="1.2" fill="#475569"/>
+    <rect x="0" y="86" width="12" height="2.5" rx="1.2" fill="#475569"/>
+    <rect x="0" y="100" width="12" height="2.5" rx="1.2" fill="#475569"/>
+    <rect x="0" y="114" width="12" height="2.5" rx="1.2" fill="#475569"/>
+  </g>
+  <rect class="glass" x="72" y="76" width="168" height="66" rx="10"/>
+  <text class="t-blue" x="84" y="96">第 18 轮 · 点击直达</text>
+  <text class="t-body" x="84" y="116">把 6.20 亿 Token 实测</text>
+  <text class="t-body" x="84" y="132">对比数据写进官网…</text>
+
+  <!-- Right: In-place Edit -->
+  <text class="t-head" x="272" y="28">锁宽原位编辑重发 · 页面纹丝不动</text>
+  <rect class="panel" x="268" y="38" width="274" height="152" rx="12"/>
+  <rect class="glass" x="284" y="54" width="242" height="84" rx="14"/>
+  <text class="t-body" x="298" y="78">帮我给每个巧思都配一个小图，</text>
+  <text class="t-body" x="298" y="98">不要整窗截图，单独特写出来。</text>
+  <circle cx="480" cy="118" r="12" fill="rgba(255,255,255,0.08)" stroke="rgba(255,255,255,0.16)"/>
+  <text x="476" y="122" fill="#cbd5e1" font-size="11" font-family="-apple-system, sans-serif">✕</text>
+  <circle cx="510" cy="118" r="12" fill="#4f8cff"/>
+  <text x="505" y="122" fill="#fff" font-size="11" font-weight="700" font-family="-apple-system, sans-serif">↑</text>
+  <text class="t-sub" x="284" y="160">右下锚定轻量舒展 · 自动重灌历史上下文</text>
+  <text class="t-sub" x="284" y="178">全圆形统一图标 · 绝不跳版、绝不失忆</text>
+</svg>

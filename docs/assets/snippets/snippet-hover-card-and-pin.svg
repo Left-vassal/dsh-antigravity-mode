@@ -1,0 +1,58 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 560 220" width="560" height="220" role="img" aria-label="液态玻璃悬停定位卡与双层置顶局部特写">
+  <defs>
+    <style>
+      .bg { fill: #12151e; stroke: rgba(255,255,255,0.1); }
+      .panel { fill: #181c28; stroke: rgba(255,255,255,0.08); }
+      .glass { fill: rgba(28,34,49,0.92); stroke: rgba(255,255,255,0.16); }
+      .t-head { fill: #9aa4bf; font: 600 11px -apple-system, BlinkMacSystemFont, "PingFang SC", sans-serif; }
+      .t-main { fill: #eef2ff; font: 600 13px -apple-system, BlinkMacSystemFont, "PingFang SC", sans-serif; }
+      .t-body { fill: #c6d0e6; font: 400 12px -apple-system, BlinkMacSystemFont, "PingFang SC", sans-serif; }
+      .t-sub { fill: #8b95b0; font: 400 11px -apple-system, BlinkMacSystemFont, "PingFang SC", sans-serif; }
+      .badge-blue { fill: rgba(79,140,255,0.18); stroke: rgba(79,140,255,0.35); }
+      .badge-green { fill: rgba(16,185,129,0.18); stroke: rgba(16,185,129,0.35); }
+      .t-blue { fill: #7cb0ff; font: 600 10.5px -apple-system, BlinkMacSystemFont, "PingFang SC", sans-serif; }
+      .t-green { fill: #34d399; font: 600 10.5px -apple-system, BlinkMacSystemFont, "PingFang SC", sans-serif; }
+    </style>
+  </defs>
+  <rect class="bg" x="1" y="1" width="558" height="218" rx="16"/>
+
+  <!-- Left: Dual-layer pinning -->
+  <text class="t-head" x="22" y="28">全局置顶 + 项目内置顶 · 双层井然有序</text>
+  <rect class="panel" x="18" y="38" width="232" height="164" rx="12"/>
+
+  <text class="t-sub" x="30" y="58">全局置顶</text>
+  <rect x="28" y="65" width="212" height="32" rx="8" fill="rgba(79,140,255,0.12)" stroke="rgba(79,140,255,0.28)"/>
+  <text class="t-body" x="38" y="85">📌 主线重构总控台</text>
+  <rect class="badge-blue" x="174" y="72" width="58" height="18" rx="9"/>
+  <text class="t-blue" x="183" y="85">全局置顶</text>
+
+  <text class="t-sub" x="30" y="118">📁 00系统核心</text>
+  <rect x="28" y="125" width="212" height="32" rx="8" fill="rgba(255,255,255,0.04)"/>
+  <text class="t-body" x="38" y="145">📍 开源仓库整理与发版</text>
+  <rect class="badge-green" x="168" y="132" width="64" height="18" rx="9"/>
+  <text class="t-green" x="174" y="145">项目内置顶</text>
+
+  <rect x="28" y="162" width="212" height="28" rx="7" fill="rgba(255,255,255,0.02)"/>
+  <text class="t-sub" x="38" y="180">语音去语气词与上下文纠错</text>
+
+  <!-- Right: Hover Glass Locator Card -->
+  <text class="t-head" x="268" y="28">悬停液态玻璃定位卡 · 不用点开先看全貌</text>
+  <rect class="glass" x="264" y="38" width="278" height="164" rx="14"/>
+  <text class="t-main" x="280" y="64">开源仓库整理与发版</text>
+  <rect x="466" y="49" width="60" height="20" rx="10" fill="rgba(16,185,129,0.16)"/>
+  <text class="t-green" x="478" y="63">24 轮对话</text>
+
+  <text class="t-sub" x="280" y="88">本会话已做过的事（按时间演进）：</text>
+  <g transform="translate(280, 98)">
+    <rect x="0" y="0" width="74" height="22" rx="6" fill="rgba(255,255,255,0.06)"/>
+    <text class="t-body" x="8" y="15">1. 痛点调研</text>
+    <rect x="82" y="0" width="76" height="22" rx="6" fill="rgba(255,255,255,0.06)"/>
+    <text class="t-body" x="90" y="15">2. 动图重制</text>
+    <rect x="166" y="0" width="78" height="22" rx="6" fill="rgba(79,140,255,0.18)"/>
+    <text class="t-blue" x="174" y="15">3. 官网改版</text>
+  </g>
+
+  <line x1="280" y1="136" x2="526" y2="136" stroke="rgba(255,255,255,0.08)"/>
+  <text class="t-sub" x="280" y="156">曾用旧标题：功能演示图重制与开源迭代</text>
+  <text class="t-sub" x="280" y="176">🖱️ 点任意主题标签直接跳转对应轮次</text>
+</svg>

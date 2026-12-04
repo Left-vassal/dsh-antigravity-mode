@@ -1,0 +1,92 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 560 220" width="560" height="220" role="img" aria-label="7色会话颜色条与四色状态灯局部特写">
+  <defs>
+    <style>
+      .bg { fill: #12151e; stroke: rgba(255,255,255,0.1); }
+      .panel { fill: #181c28; stroke: rgba(255,255,255,0.08); }
+      .row { fill: rgba(255,255,255,0.03); }
+      .row-active { fill: rgba(79,140,255,0.12); stroke: rgba(79,140,255,0.3); }
+      .t-head { fill: #9aa4bf; font: 600 11px -apple-system, BlinkMacSystemFont, "PingFang SC", sans-serif; }
+      .t-main { fill: #eef2ff; font: 500 13px -apple-system, BlinkMacSystemFont, "PingFang SC", sans-serif; }
+      .t-sub { fill: #8b95b0; font: 400 11px -apple-system, BlinkMacSystemFont, "PingFang SC", sans-serif; }
+      .pill { fill: rgba(255,255,255,0.06); stroke: rgba(255,255,255,0.1); }
+      @keyframes breathe { 0%,100%{opacity:1; r:4} 50%{opacity:0.45; r:5.2} }
+      .pulse { animation: breathe 1.8s ease-in-out infinite; }
+    </style>
+  </defs>
+  <rect class="bg" x="1" y="1" width="558" height="218" rx="16"/>
+
+  <!-- Left: 7-Color Strip Sidebar Close-up -->
+  <text class="t-head" x="22" y="28">左侧 7 色会话颜色条 · 一眼区分任务类型</text>
+  <rect class="panel" x="18" y="38" width="268" height="164" rx="12"/>
+
+  <!-- Color Filter Dots -->
+  <g transform="translate(30, 54)">
+    <circle cx="0" cy="0" r="4.5" fill="#e05d5d"/>
+    <circle cx="15" cy="0" r="4.5" fill="#e08d4f"/>
+    <circle cx="30" cy="0" r="4.5" fill="#d9b24c"/>
+    <circle cx="45" cy="0" r="4.5" fill="#4aa879"/>
+    <circle cx="60" cy="0" r="4.5" fill="#4f8cff"/>
+    <circle cx="75" cy="0" r="4.5" fill="#866aad"/>
+    <circle cx="90" cy="0" r="4.5" fill="#777a82"/>
+    <text class="t-sub" x="106" y="4">一键按色筛选</text>
+  </g>
+
+  <!-- Row 1: Red + Running -->
+  <g transform="translate(26, 68)">
+    <rect class="row-active" x="0" y="0" width="252" height="36" rx="8"/>
+    <rect x="0" y="5" width="3.5" height="26" rx="2" fill="#e05d5d"/>
+    <text class="t-main" x="14" y="22">线上支付超时排查与修复</text>
+    <circle cx="222" cy="18" r="7" fill="rgba(79,140,255,0.2)"/>
+    <circle class="pulse" cx="222" cy="18" r="4" fill="#4f8cff"/>
+  </g>
+
+  <!-- Row 2: Yellow + Done -->
+  <g transform="translate(26, 110)">
+    <rect class="row" x="0" y="0" width="252" height="36" rx="8"/>
+    <rect x="0" y="5" width="3.5" height="26" rx="2" fill="#d9b24c"/>
+    <text class="t-main" x="14" y="22">开源仓库卖点与官网文案</text>
+    <circle cx="222" cy="18" r="6" fill="rgba(16,185,129,0.2)"/>
+    <circle cx="222" cy="18" r="3.5" fill="#10b981"/>
+  </g>
+
+  <!-- Row 3: Purple + Approval -->
+  <g transform="translate(26, 152)">
+    <rect class="row" x="0" y="0" width="252" height="36" rx="8"/>
+    <rect x="0" y="5" width="3.5" height="26" rx="2" fill="#866aad"/>
+    <text class="t-main" x="14" y="22">产品主视觉与局部特写设计</text>
+    <circle cx="222" cy="18" r="6" fill="rgba(245,158,11,0.2)"/>
+    <circle cx="222" cy="18" r="3.5" fill="#f59e0b"/>
+  </g>
+
+  <!-- Right: 4-Color Status Lamp Legend -->
+  <text class="t-head" x="304" y="28">四色微光状态灯 · 多开并发不盲猜</text>
+  <rect class="panel" x="300" y="38" width="242" height="164" rx="12"/>
+
+  <g transform="translate(316, 58)">
+    <circle cx="8" cy="10" r="7" fill="rgba(79,140,255,0.22)"/>
+    <circle class="pulse" cx="8" cy="10" r="4" fill="#4f8cff"/>
+    <text class="t-main" x="26" y="14">运行中</text>
+    <text class="t-sub" x="80" y="14">后台持续思考/调工具</text>
+  </g>
+
+  <g transform="translate(316, 94)">
+    <circle cx="8" cy="10" r="7" fill="rgba(16,185,129,0.22)"/>
+    <circle cx="8" cy="10" r="4" fill="#10b981"/>
+    <text class="t-main" x="26" y="14">已完成</text>
+    <text class="t-sub" x="80" y="14">有未读新结果等你验收</text>
+  </g>
+
+  <g transform="translate(316, 130)">
+    <circle cx="8" cy="10" r="7" fill="rgba(245,158,11,0.22)"/>
+    <circle cx="8" cy="10" r="4" fill="#f59e0b"/>
+    <text class="t-main" x="26" y="14">待审批</text>
+    <text class="t-sub" x="80" y="14">需要你点头确认关键操作</text>
+  </g>
+
+  <g transform="translate(316, 166)">
+    <circle cx="8" cy="10" r="7" fill="rgba(239,68,68,0.22)"/>
+    <circle cx="8" cy="10" r="4" fill="#ef4444"/>
+    <text class="t-main" x="26" y="14">异常中断</text>
+    <text class="t-sub" x="80" y="14">一眼定位，点进即可重试</text>
+  </g>
+</svg>

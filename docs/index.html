@@ -3,34 +3,56 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>DSH Antigravity Mode v2.2.0 · 互动展示馆</title>
+  <title>DSH Antigravity Mode v2.2.0 · 痛点实测与 42 项细节展示馆</title>
   <style>
     :root {
       --bg: #0b0d12;
       --surface: #131722;
-      --surface-2: #1a2030;
+      --surface-2: #191f2e;
+      --surface-3: #20283b;
       --border: rgba(255, 255, 255, 0.1);
+      --border-strong: rgba(255, 255, 255, 0.18);
       --text: #eef2ff;
       --muted: #9aa4bf;
       --accent: #4f8cff;
       --accent-soft: rgba(79, 140, 255, 0.14);
       --green: #10b981;
+      --green-soft: rgba(16, 185, 129, 0.15);
       --amber: #f59e0b;
+      --amber-soft: rgba(245, 158, 11, 0.15);
+      --red: #ef4444;
+      --red-soft: rgba(239, 68, 68, 0.15);
       --radius: 16px;
       --shadow: 0 20px 50px rgba(0, 0, 0, 0.45);
+      --tag-red: #e05d5d;
+      --tag-orange: #e08d4f;
+      --tag-yellow: #d9b24c;
+      --tag-green: #4aa879;
+      --tag-blue: #4f8cff;
+      --tag-purple: #866aad;
+      --tag-gray: #777a82;
     }
     [data-theme="light"] {
       --bg: #f5f7fb;
       --surface: #ffffff;
-      --surface-2: #eef2f9;
+      --surface-2: #f0f4fa;
+      --surface-3: #e6ecf5;
       --border: rgba(15, 23, 42, 0.1);
+      --border-strong: rgba(15, 23, 42, 0.18);
       --text: #0f172a;
       --muted: #475569;
       --accent: #2563eb;
       --accent-soft: rgba(37, 99, 235, 0.1);
+      --green: #059669;
+      --green-soft: rgba(5, 150, 105, 0.12);
+      --amber: #d97706;
+      --amber-soft: rgba(217, 119, 6, 0.12);
+      --red: #dc2626;
+      --red-soft: rgba(220, 38, 38, 0.12);
       --shadow: 0 18px 40px rgba(15, 23, 42, 0.08);
     }
     * { box-sizing: border-box; }
+    html { scroll-behavior: smooth; }
     body {
       margin: 0;
       font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Helvetica Neue", sans-serif;
@@ -40,19 +62,26 @@
       transition: background 0.25s ease, color 0.25s ease;
     }
     .nav {
-      position: sticky; top: 0; z-index: 20;
+      position: sticky; top: 0; z-index: 30;
       backdrop-filter: blur(18px);
       -webkit-backdrop-filter: blur(18px);
       background: color-mix(in srgb, var(--bg) 82%, transparent);
       border-bottom: 1px solid var(--border);
     }
-    .nav-inner, .wrap { max-width: 1120px; margin: 0 auto; padding: 0 20px; }
+    .nav-inner, .wrap { max-width: 1160px; margin: 0 auto; padding: 0 20px; }
     .nav-inner { display: flex; align-items: center; justify-content: space-between; height: 60px; gap: 12px; }
     .brand { display: flex; align-items: center; gap: 10px; font-weight: 700; font-size: 15px; letter-spacing: -0.01em; }
+    .nav-links { display: flex; align-items: center; gap: 18px; font-size: 13px; }
+    .nav-links a { color: var(--muted); text-decoration: none; font-weight: 500; transition: color 0.16s ease; }
+    .nav-links a:hover { color: var(--text); }
+    @media (max-width: 860px) { .nav-links { display: none; } }
+
     .pill {
       font-size: 12px; font-weight: 600; padding: 3px 10px; border-radius: 999px;
-      background: var(--accent-soft); color: var(--accent); border: 1px solid color-mix(in srgb, var(--accent) 30%, transparent);
+      background: var(--accent-soft); color: var(--accent); border: 1px solid color-mix(in srgb, var(--accent) 28%, transparent);
+      display: inline-flex; align-items: center; gap: 6px;
     }
+    .pill-green { background: var(--green-soft); color: var(--green); border-color: color-mix(in srgb, var(--green) 28%, transparent); }
     .nav-actions { display: flex; align-items: center; gap: 10px; }
     .btn {
       cursor: pointer; border: 1px solid var(--border); background: var(--surface);
@@ -63,24 +92,142 @@
     .btn-primary { background: var(--accent); color: #fff; border-color: transparent; }
     .btn-primary:hover { filter: brightness(1.08); color: #fff; }
 
-    .hero { padding: 56px 0 36px; text-align: center; }
-    .hero h1 { font-size: clamp(30px, 5vw, 48px); line-height: 1.15; margin: 14px 0 12px; letter-spacing: -0.03em; }
-    .hero p { color: var(--muted); max-width: 720px; margin: 0 auto 24px; font-size: 16px; }
+    .hero { padding: 54px 0 32px; text-align: center; }
+    .hero h1 { font-size: clamp(28px, 4.8vw, 46px); line-height: 1.18; margin: 14px 0 12px; letter-spacing: -0.03em; }
+    .hero p { color: var(--muted); max-width: 760px; margin: 0 auto 22px; font-size: 15.5px; }
 
-    .kpi-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 14px; margin: 28px 0 42px; }
+    .kpi-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 14px; margin: 28px 0 40px; }
     .kpi {
       background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius);
-      padding: 20px; text-align: left; box-shadow: var(--shadow);
+      padding: 18px 20px; text-align: left; box-shadow: var(--shadow);
     }
-    .kpi .num { font-size: 32px; font-weight: 800; letter-spacing: -0.03em; color: var(--accent); }
-    .kpi .label { font-weight: 600; margin-top: 4px; font-size: 14px; }
+    .kpi .num { font-size: 30px; font-weight: 800; letter-spacing: -0.03em; color: var(--accent); }
+    .kpi .label { font-weight: 650; margin-top: 4px; font-size: 14px; }
     .kpi .sub { color: var(--muted); font-size: 12.5px; margin-top: 4px; }
 
-    section { margin: 52px 0; }
-    .sec-head { display: flex; flex-wrap: wrap; align-items: flex-end; justify-content: space-between; gap: 12px; margin-bottom: 18px; }
+    section { margin: 58px 0; }
+    .sec-head { display: flex; flex-wrap: wrap; align-items: flex-end; justify-content: space-between; gap: 12px; margin-bottom: 20px; }
     .sec-head h2 { margin: 0; font-size: 24px; letter-spacing: -0.02em; }
     .sec-head p { margin: 4px 0 0; color: var(--muted); font-size: 14px; }
 
+    /* Pain-point vs Live Micro-Demo cards */
+    .pain-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(520px, 1fr)); gap: 16px; }
+    @media (max-width: 600px) { .pain-grid { grid-template-columns: 1fr; } }
+    .pain-card {
+      background: var(--surface); border: 1px solid var(--border); border-radius: 18px;
+      padding: 18px; box-shadow: var(--shadow); display: flex; flex-direction: column; gap: 14px;
+      transition: border-color 0.2s ease;
+    }
+    .pain-card:hover { border-color: color-mix(in srgb, var(--accent) 45%, var(--border)); }
+    .pain-header { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+    .pain-tag {
+      font-size: 11.5px; font-weight: 600; padding: 3px 9px; border-radius: 999px;
+      background: var(--red-soft); color: var(--red);
+    }
+    .solve-tag {
+      font-size: 11.5px; font-weight: 600; padding: 3px 9px; border-radius: 999px;
+      background: var(--green-soft); color: var(--green);
+    }
+    .pain-title { font-size: 16.5px; font-weight: 700; margin: 0; letter-spacing: -0.01em; }
+    .pain-cols { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; font-size: 12.8px; }
+    @media (max-width: 560px) { .pain-cols { grid-template-columns: 1fr; } }
+    .pain-box, .solve-box {
+      padding: 10px 12px; border-radius: 12px; border: 1px solid var(--border); background: var(--surface-2);
+    }
+    .pain-box b { color: var(--red); display: block; margin-bottom: 3px; font-size: 12px; }
+    .solve-box b { color: var(--green); display: block; margin-bottom: 3px; font-size: 12px; }
+    .pain-box p, .solve-box p { margin: 0; color: var(--muted); line-height: 1.5; }
+
+    /* Live Interactive Micro-Widgets */
+    .widget-box {
+      background: var(--bg); border: 1px solid var(--border); border-radius: 14px;
+      padding: 12px 14px; position: relative; overflow: hidden;
+    }
+    .widget-cap {
+      display: flex; align-items: center; justify-content: space-between;
+      font-size: 11px; color: var(--muted); margin-bottom: 10px;
+    }
+    .live-badge {
+      font-size: 10.5px; font-weight: 600; color: var(--accent);
+      background: var(--accent-soft); padding: 1px 7px; border-radius: 999px;
+    }
+
+    /* Widget 1: Color Bar + Status Lamp */
+    .w-filter-bar { display: flex; align-items: center; gap: 7px; margin-bottom: 9px; flex-wrap: wrap; }
+    .w-swatch {
+      width: 14px; height: 14px; border-radius: 50%; cursor: pointer; border: 2px solid transparent;
+      transition: transform 0.15s ease, border-color 0.15s ease;
+    }
+    .w-swatch:hover, .w-swatch.active { transform: scale(1.2); border-color: var(--text); }
+    .w-reset { font-size: 11px; color: var(--muted); cursor: pointer; background: none; border: none; padding: 0 4px; }
+    .w-reset:hover { color: var(--text); }
+    .w-row {
+      display: flex; align-items: center; justify-content: space-between; gap: 10px;
+      padding: 7px 10px 7px 13px; border-radius: 9px; background: var(--surface);
+      border: 1px solid var(--border); margin-bottom: 6px; position: relative; font-size: 12.5px;
+      transition: opacity 0.18s ease, transform 0.18s ease;
+    }
+    .w-row:last-child { margin-bottom: 0; }
+    .w-row::before {
+      content: ""; position: absolute; left: 0; top: 5px; bottom: 5px; width: 3.5px;
+      border-radius: 2px; background: var(--row-color, var(--accent));
+    }
+    .w-row.dim { opacity: 0.28; }
+    .w-row-left { display: flex; align-items: center; gap: 8px; min-width: 0; }
+    .w-row-title { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-weight: 500; }
+    .w-row-tag { font-size: 10.5px; color: var(--muted); background: var(--surface-2); padding: 1px 6px; border-radius: 6px; flex: none; }
+    .lamp {
+      width: 7px; height: 7px; border-radius: 50%; flex: none; display: inline-block;
+    }
+    .lamp-run { background: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); animation: lampPulse 1.7s ease-in-out infinite; }
+    .lamp-done { background: var(--green); box-shadow: 0 0 0 3px var(--green-soft); }
+    .lamp-wait { background: var(--amber); box-shadow: 0 0 0 3px var(--amber-soft); }
+    .lamp-err { background: var(--red); box-shadow: 0 0 0 3px var(--red-soft); }
+    @keyframes lampPulse { 0%,100% { opacity: 1; transform: scale(1); } 50% { opacity: 0.45; transform: scale(1.25); } }
+
+    /* Widget 2: Ruler */
+    .w-ruler-wrap { display: flex; align-items: center; gap: 14px; }
+    .w-ruler-ticks { display: flex; flex-direction: column; gap: 7px; padding: 4px 2px; }
+    .w-tick {
+      width: 14px; height: 3px; border-radius: 2px; background: var(--border-strong);
+      cursor: pointer; transition: all 0.16s ease;
+    }
+    .w-tick:hover, .w-tick.active { width: 26px; background: var(--accent); }
+    .w-ruler-pop {
+      flex: 1; background: var(--surface); border: 1px solid color-mix(in srgb, var(--accent) 35%, var(--border));
+      border-radius: 12px; padding: 10px 12px; font-size: 12.5px;
+    }
+    .w-ruler-turn { font-size: 11px; font-weight: 700; color: var(--accent); margin-bottom: 3px; }
+
+    /* Widget 3: Voice toggle */
+    .w-voice-box { display: flex; flex-direction: column; gap: 8px; }
+    .w-voice-bubble {
+      background: var(--surface); border: 1px solid var(--border); border-radius: 10px;
+      padding: 9px 12px; font-size: 12.5px;
+    }
+    .w-voice-bubble.clean { border-color: color-mix(in srgb, var(--green) 40%, var(--border)); background: color-mix(in srgb, var(--green) 6%, var(--surface)); }
+    .w-strike { color: var(--red); text-decoration: line-through; opacity: 0.85; }
+
+    /* Widget 4: Effort slider + Quota + Ring */
+    .w-ctrl-grid { display: grid; grid-template-columns: 1.1fr 0.7fr 1.1fr; gap: 10px; align-items: center; }
+    @media (max-width: 560px) { .w-ctrl-grid { grid-template-columns: 1fr; } }
+    .w-mini-card {
+      background: var(--surface); border: 1px solid var(--border); border-radius: 11px;
+      padding: 9px 10px; font-size: 11.5px;
+    }
+    .w-effort-track {
+      display: flex; align-items: center; justify-content: space-between;
+      background: var(--surface-2); border: 1px solid var(--border); border-radius: 999px;
+      padding: 3px; margin-top: 6px;
+    }
+    .w-effort-btn {
+      flex: 1; border: none; background: transparent; color: var(--muted);
+      font-size: 10.5px; font-weight: 600; padding: 4px 0; border-radius: 999px; cursor: pointer;
+      transition: all 0.15s ease;
+    }
+    .w-effort-btn.active { background: var(--accent); color: #fff; }
+
+    /* Tabs & Gallery */
     .tabs { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 16px; }
     .tab {
       cursor: pointer; border: 1px solid var(--border); background: var(--surface); color: var(--muted);
@@ -102,6 +249,7 @@
     .stage-body img { max-width: 100%; border-radius: 12px; border: 1px solid var(--border); display: block; margin: 0 auto; }
     .stage-caption { margin-top: 12px; font-size: 14px; color: var(--muted); }
 
+    /* Benchmark bars */
     .bench-card {
       background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius);
       padding: 22px; box-shadow: var(--shadow);
@@ -109,25 +257,65 @@
     .bar-row { margin: 14px 0; }
     .bar-meta { display: flex; justify-content: space-between; font-size: 13.5px; margin-bottom: 6px; }
     .bar-track { height: 10px; border-radius: 999px; background: var(--surface-2); overflow: hidden; }
-    .bar-fill { height: 100%; border-radius: 999px; background: linear-gradient(90deg, var(--accent), var(--green)); transition: width 0.5s ease; }
+    .bar-fill { height: 100%; border-radius: 999px; background: linear-gradient(90deg, var(--accent), var(--green)); }
     .bar-fill.warn { background: linear-gradient(90deg, #f59e0b, #ef4444); }
 
+    /* 42 Craft Museum with Visual Micro-Previews */
+    .museum-tools { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
     .search-box {
-      width: 100%; max-width: 340px; padding: 8px 14px; border-radius: 999px;
-      border: 1px solid var(--border); background: var(--surface); color: var(--text); font-size: 13.5px; outline: none;
+      width: 280px; max-width: 100%; padding: 8px 14px; border-radius: 999px;
+      border: 1px solid var(--border); background: var(--surface); color: var(--text); font-size: 13px; outline: none;
     }
     .search-box:focus { border-color: var(--accent); }
-    .craft-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(290px, 1fr)); gap: 12px; }
+    .craft-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(310px, 1fr)); gap: 14px; }
     .craft-card {
-      background: var(--surface); border: 1px solid var(--border); border-radius: 14px; padding: 16px;
-      transition: transform 0.16s ease, border-color 0.16s ease;
+      background: var(--surface); border: 1px solid var(--border); border-radius: 16px;
+      overflow: hidden; display: flex; flex-direction: column;
+      transition: transform 0.16s ease, border-color 0.16s ease, box-shadow 0.16s ease;
     }
-    .craft-card:hover { transform: translateY(-2px); border-color: var(--accent); }
-    .craft-top { display: flex; align-items: center; justify-content: space-between; margin-bottom: 6px; }
+    .craft-card:hover { transform: translateY(-2px); border-color: var(--accent); box-shadow: var(--shadow); }
+    .craft-visual {
+      background: var(--bg); border-bottom: 1px solid var(--border);
+      padding: 12px 14px; min-height: 82px; display: flex; align-items: center; justify-content: center;
+      font-size: 11.5px; color: var(--text);
+    }
+    .craft-body { padding: 14px 16px 15px; display: flex; flex-direction: column; gap: 6px; flex: 1; }
+    .craft-top { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
     .craft-id { font-size: 11px; font-weight: 700; color: var(--accent); background: var(--accent-soft); padding: 2px 8px; border-radius: 999px; }
-    .craft-cat { font-size: 11.5px; color: var(--muted); }
-    .craft-title { font-weight: 650; font-size: 14.5px; margin-bottom: 6px; }
-    .craft-desc { font-size: 13px; color: var(--muted); margin: 0; }
+    .craft-uniq { font-size: 10.5px; font-weight: 600; color: var(--green); background: var(--green-soft); padding: 2px 7px; border-radius: 999px; }
+    .craft-cat { font-size: 11px; color: var(--muted); }
+    .craft-title { font-weight: 680; font-size: 14.5px; }
+    .craft-desc { font-size: 12.8px; color: var(--muted); margin: 0; }
+    .craft-detail {
+      margin-top: 6px; padding-top: 8px; border-top: 1px dashed var(--border);
+      font-size: 12px; color: var(--muted); display: none;
+    }
+    .craft-card.open .craft-detail { display: block; }
+    .craft-toggle {
+      align-self: flex-start; margin-top: 4px; background: none; border: none; padding: 0;
+      color: var(--accent); font-size: 11.5px; font-weight: 600; cursor: pointer;
+    }
+
+    /* Mini visual helpers inside craft cards */
+    .mv-row {
+      width: 100%; display: flex; align-items: center; justify-content: space-between; gap: 8px;
+      background: var(--surface); border: 1px solid var(--border); border-radius: 8px; padding: 6px 9px;
+      position: relative;
+    }
+    .mv-bar::before {
+      content: ""; position: absolute; left: 0; top: 4px; bottom: 4px; width: 3px; border-radius: 2px;
+      background: var(--c, var(--accent));
+    }
+    .mv-stack { width: 100%; display: flex; flex-direction: column; gap: 5px; }
+    .mv-pills { display: flex; flex-wrap: wrap; gap: 5px; align-items: center; justify-content: center; }
+    .mv-pill {
+      padding: 3px 8px; border-radius: 999px; font-size: 11px; font-weight: 600;
+      background: var(--surface); border: 1px solid var(--border); color: var(--text);
+    }
+    .mv-pill.blue { background: var(--accent-soft); color: var(--accent); border-color: color-mix(in srgb, var(--accent) 30%, transparent); }
+    .mv-pill.green { background: var(--green-soft); color: var(--green); border-color: color-mix(in srgb, var(--green) 30%, transparent); }
+    .mv-pill.amber { background: var(--amber-soft); color: var(--amber); border-color: color-mix(in srgb, var(--amber) 30%, transparent); }
+    .mv-pill.red { background: var(--red-soft); color: var(--red); border-color: color-mix(in srgb, var(--red) 30%, transparent); }
 
     .code-box {
       background: #0d1117; color: #e6edf3; border: 1px solid var(--border); border-radius: 14px;
@@ -145,9 +333,16 @@
         <span>✦ DSH Antigravity Mode</span>
         <span class="pill">v2.2.0</span>
       </div>
+      <nav class="nav-links">
+        <a href="#painpoints">全网痛点对比</a>
+        <a href="#gallery">实机动图</a>
+        <a href="#benchmark">6.2 亿账本</a>
+        <a href="#museum">42 项细节展窗</a>
+        <a href="#install">3 行安装</a>
+      </nav>
       <div class="nav-actions">
-        <button class="btn" id="themeToggle" type="button">🌗 切换明/暗主题</button>
-        <a class="btn btn-primary" href="https://github.com/Left-vassal/dsh-antigravity-mode" target="_blank" rel="noopener">GitHub 仓库 ↗</a>
+        <button class="btn" id="themeToggle" type="button">🌗 明/暗主题</button>
+        <a class="btn btn-primary" href="https://github.com/Left-vassal/dsh-antigravity-mode" target="_blank" rel="noopener">GitHub ↗</a>
       </div>
     </div>
   </header>
@@ -155,27 +350,317 @@
   <main class="wrap">
     <section class="hero">
       <span class="pill">macOS · DeepSeek Harness 无损新模式 · GPL-3.0 开源</span>
-      <h1>0.01 秒秒开 · 92.1% 缓存命中<br />把 36 个顺手巧思装进你的 AI 工作台</h1>
-      <p>不用对着满屏代码框发怵，也不用忍受聊长了转圈卡顿。底层直连官方满血模型，零 npm 依赖，不改 DSH 本体，所有数据 100% 留在你自己的 Mac。</p>
+      <h1>别人踩过的坑，这里全都填平了<br />用局部实景看懂 42 项顺手设计</h1>
+      <p>汇集全网 AI 桌面端用户最常吐槽的 8 大痛点，不靠吹概念，每一项优势都直接把真实组件与局部特写摆在你眼前。零 npm 依赖，不改 DSH 本体，所有记录 100% 留在你的 Mac。</p>
       <div style="display:flex;justify-content:center;gap:10px;flex-wrap:wrap;">
-        <a class="btn btn-primary" href="#gallery">🎬 看实机动图演示</a>
-        <a class="btn" href="#museum">🧩 逛 36 个巧思博物馆</a>
-        <a class="btn" href="#install">🚀 3 行命令装上用</a>
+        <a class="btn btn-primary" href="#painpoints">🔥 看全网痛点逐条拆解</a>
+        <a class="btn" href="#museum">🧩 逛 42 项细节实景展窗</a>
+        <a class="btn" href="#gallery">🎬 看整机实录动图</a>
       </div>
 
       <div class="kpi-grid">
-        <div class="kpi"><div class="num">92.1%</div><div class="label">全库真实缓存命中率</div><div class="sub">6.20 亿输入中 5.71 亿命中；同轮调工具高达 97.1%</div></div>
+        <div class="kpi"><div class="num">92.1%</div><div class="label">全库真实缓存命中率</div><div class="sub">6.20 亿输入中 5.71 亿走缓存；同轮调工具 97.1%</div></div>
         <div class="kpi"><div class="num">&lt; 1%</div><div class="label">跨对话全局记忆开销</div><div class="sub">37.8% 提问自动带同项目参考（均值 ~700 Tokens）</div></div>
-        <div class="kpi"><div class="num">-96%</div><div class="label">聊天库体积极致瘦身</div><div class="sub">650MB 压至 24MB，原文件误删也能从对话救回定稿</div></div>
-        <div class="kpi"><div class="num">0.01s</div><div class="label">百兆长对话重启秒开</div><div class="sub">实测 ~14ms 冷启动，聊上百轮依然顺滑不转圈</div></div>
+        <div class="kpi"><div class="num">-96%</div><div class="label">聊天库体积极致瘦身</div><div class="sub">650MB 压至 24MB，误删文件也能救回定稿</div></div>
+        <div class="kpi"><div class="num">42 项</div><div class="label">带局部实景的独有巧思</div><div class="sub">颜色条、四色灯、定位卡、刻度尺、离线语音纠错</div></div>
       </div>
     </section>
 
+    <!-- SECTION 1: Pain Points vs Live Interactive Micro-Widgets -->
+    <section id="painpoints">
+      <div class="sec-head">
+        <div>
+          <h2>🔥 全网 AI 桌面端 8 大高频痛点 × 我们怎么一步解决</h2>
+          <p>每一条痛点均来自真实社区高频吐槽；下方均嵌入可交互微型组件或真实局部特写，直接点一点、滑一滑</p>
+        </div>
+      </div>
+
+      <div class="pain-grid">
+        <!-- Pain 1: Color Strip + 4-Color Status Lamp -->
+        <article class="pain-card">
+          <div class="pain-header">
+            <span class="pain-tag">全网痛点 #01 · 多开盲猜</span>
+            <span class="solve-tag">✦ 独有：7 色颜色条 + 四色呼吸灯</span>
+          </div>
+          <h3 class="pain-title">同时开七八个对话，根本分不清谁在跑、谁完成了、哪个最重要</h3>
+          <div class="pain-cols">
+            <div class="pain-box">
+              <b>主流桌面端现状</b>
+              <p>侧边栏清一色灰白文字，没有视觉优先级标记；后台任务跑完了还是卡住等授权，必须一个个点进去看。</p>
+            </div>
+            <div class="solve-box">
+              <b>我们的解法</b>
+              <p>左侧 7 色会话颜色条 + 顶部一键按色筛选；右侧四色微光状态灯（蓝灯呼吸运行、绿灯完成、琥珀灯待审批、红灯异常）一眼看全。</p>
+            </div>
+          </div>
+          <div class="widget-box">
+            <div class="widget-cap"><span>试着点一下色块，实时筛选下方会话行</span><span class="live-badge">可交互微组件</span></div>
+            <div class="w-filter-bar" id="colorFilterBar">
+              <span class="w-swatch" data-c="red" style="background:var(--tag-red)" title="修复"></span>
+              <span class="w-swatch" data-c="orange" style="background:var(--tag-orange)" title="橙色"></span>
+              <span class="w-swatch" data-c="yellow" style="background:var(--tag-yellow)" title="文案"></span>
+              <span class="w-swatch" data-c="green" style="background:var(--tag-green)" title="绿色"></span>
+              <span class="w-swatch" data-c="blue" style="background:var(--tag-blue)" title="蓝色"></span>
+              <span class="w-swatch" data-c="purple" style="background:var(--tag-purple)" title="生图"></span>
+              <span class="w-swatch" data-c="gray" style="background:var(--tag-gray)" title="灰色"></span>
+              <button class="w-reset" id="colorReset" type="button">显示全部</button>
+            </div>
+            <div id="colorRows">
+              <div class="w-row" data-c="red" style="--row-color:var(--tag-red)">
+                <div class="w-row-left"><span class="w-row-title">线上支付超时排查与修复</span><span class="w-row-tag">修复</span></div>
+                <div class="w-row-left"><span style="font-size:11px;color:var(--accent)">运行中</span><span class="lamp lamp-run"></span></div>
+              </div>
+              <div class="w-row" data-c="yellow" style="--row-color:var(--tag-yellow)">
+                <div class="w-row-left"><span class="w-row-title">开源仓库卖点与官网改版</span><span class="w-row-tag">文案</span></div>
+                <div class="w-row-left"><span style="font-size:11px;color:var(--green)">已完成</span><span class="lamp lamp-done"></span></div>
+              </div>
+              <div class="w-row" data-c="purple" style="--row-color:var(--tag-purple)">
+                <div class="w-row-left"><span class="w-row-title">数据库迁移脚本执行确认</span><span class="w-row-tag">高危</span></div>
+                <div class="w-row-left"><span style="font-size:11px;color:var(--amber)">待审批</span><span class="lamp lamp-wait"></span></div>
+              </div>
+            </div>
+          </div>
+        </article>
+
+        <!-- Pain 2: Turn Ruler + Inline Edit -->
+        <article class="pain-card">
+          <div class="pain-header">
+            <span class="pain-tag">全网痛点 #02 · 长对话翻到崩溃</span>
+            <span class="solve-tag">✦ 独有：防误触进度刻度尺</span>
+          </div>
+          <h3 class="pain-title">聊到五六十轮，想找前面某一句结论，鼠标滚轮搓到手酸</h3>
+          <div class="pain-cols">
+            <div class="pain-box">
+              <b>主流桌面端现状</b>
+              <p>长对话变成一堵无限拉长的文字墙，没有目录导航；切文件再回来滚动条还常丢位置。</p>
+            </div>
+            <div class="solve-box">
+              <b>我们的解法</b>
+              <p>对话区左侧内置防误触进度刻度尺，滑过哪一格立刻浮出该轮摘要，点一下 0 延迟秒跳。</p>
+            </div>
+          </div>
+          <div class="widget-box">
+            <div class="widget-cap"><span>把鼠标移到左侧刻度线上，预览每轮并跳转</span><span class="live-badge">可交互微组件</span></div>
+            <div class="w-ruler-wrap">
+              <div class="w-ruler-ticks" id="rulerTicks">
+                <div class="w-tick" data-t="第 01 轮" data-s="初始化 DSH 宿主模式与零依赖安装脚手架"></div>
+                <div class="w-tick" data-t="第 08 轮" data-s="排查 650MB SQLite 膨胀，落盘差异补丁 + zstd 压缩至 24MB"></div>
+                <div class="w-tick active" data-t="第 18 轮" data-s="统计全库 6.20 亿输入 Token，验证 92.1% 真实缓存命中率"></div>
+                <div class="w-tick" data-t="第 26 轮" data-s="接入离线 SenseVoice 与逐句 AI 去语气词纠错"></div>
+                <div class="w-tick" data-t="第 34 轮" data-s="给 42 项细节全部配齐局部特写与交互展示窗"></div>
+              </div>
+              <div class="w-ruler-pop">
+                <div class="w-ruler-turn" id="rulerTurn">第 18 轮 · 点击直达</div>
+                <div id="rulerText" style="color:var(--text)">统计全库 6.20 亿输入 Token，验证 92.1% 真实缓存命中率</div>
+              </div>
+            </div>
+          </div>
+        </article>
+
+        <!-- Pain 3: Offline Voice + Clause Refine -->
+        <article class="pain-card">
+          <div class="pain-header">
+            <span class="pain-tag">全网痛点 #03 · 语音口语废话多还串台</span>
+            <span class="solve-tag">✦ 独有：离线识别 + 逐句去语气词</span>
+          </div>
+          <h3 class="pain-title">语音转文字满屏“呃、那个”，长句还常中断，发完切窗甚至残留在旧框</h3>
+          <div class="pain-cols">
+            <div class="pain-box">
+              <b>主流桌面端现状</b>
+              <p>依赖云端转写、断网不可用；识别满屏口语词和中英错字；发完立刻切窗口还常把草稿串台或残留。</p>
+            </div>
+            <div class="solve-box">
+              <b>我们的解法</b>
+              <p>100% 本地 SenseVoice 离线识别，边说边逐句自动去掉“呃、那个”并纠正专业词；发出即切窗绝不串台，闲置 5 分钟零内存。</p>
+            </div>
+          </div>
+          <div class="widget-box">
+            <div class="widget-cap"><span>点击切换查看「原始口述」与「自动去口语纠错后」</span><button class="btn" id="voiceToggleBtn" type="button" style="padding:2px 10px;font-size:11px;">✨ 查看纠错效果</button></div>
+            <div class="w-voice-box">
+              <div class="w-voice-bubble" id="voiceRaw">
+                <span style="font-size:11px;color:var(--muted);display:block;margin-bottom:2px;">原始口述转写（本地 SenseVoice INT8）</span>
+                <span class="w-strike">呃，那个，</span>帮我看一下这个<span class="w-strike">就是</span>反重力<span class="w-strike">然后</span>缓存为啥掉了
+              </div>
+              <div class="w-voice-bubble clean" id="voiceClean" style="display:none;">
+                <span style="font-size:11px;color:var(--green);display:block;margin-bottom:2px;">✓ 逐句去口语 + 词库纠错落盘（0 字节上传云端）</span>
+                帮我排查一下 Antigravity 的缓存命中率为什么下降了。
+              </div>
+            </div>
+          </div>
+        </article>
+
+        <!-- Pain 4: Quota + Context Ring + Effort Slider -->
+        <article class="pain-card">
+          <div class="pain-header">
+            <span class="pain-tag">全网痛点 #04 · 额度黑盒凭感觉</span>
+            <span class="solve-tag">✦ 独有：额度仪 + 水位环 + 点阵滑块</span>
+          </div>
+          <h3 class="pain-title">额度突然掉光却不知原因，上下文快满了也没预警，切档位全靠猜</h3>
+          <div class="pain-cols">
+            <div class="pain-box">
+              <b>主流桌面端现状</b>
+              <p>用量进度藏得很深甚至完全不透明；上下文塞满突然变笨；中途频繁乱切思考档位白白打碎缓存。</p>
+            </div>
+            <div class="solve-box">
+              <b>我们的解法</b>
+              <p>底栏直接集成实时账号额度、环形上下文水位计与极简点阵思考档位滑块，并透明提示缓存失效边界。</p>
+            </div>
+          </div>
+          <div class="widget-box">
+            <div class="widget-cap"><span>试着点按右侧思考深度滑块</span><span class="live-badge">可交互微组件</span></div>
+            <div class="w-ctrl-grid">
+              <div class="w-mini-card">
+                <div style="display:flex;justify-content:space-between;font-weight:600;"><span>主模型余量</span><span style="color:var(--green)">84%</span></div>
+                <div class="bar-track" style="height:6px;margin:6px 0;"><div class="bar-fill" style="width:84%"></div></div>
+                <div style="color:var(--muted);font-size:10.5px;">2h 14m 后重置</div>
+              </div>
+              <div class="w-mini-card" style="text-align:center;">
+                <svg width="46" height="46" viewBox="0 0 46 46">
+                  <circle cx="23" cy="23" r="18" fill="none" stroke="var(--surface-3)" stroke-width="5"/>
+                  <circle cx="23" cy="23" r="18" fill="none" stroke="var(--accent)" stroke-width="5" stroke-dasharray="113" stroke-dashoffset="65" stroke-linecap="round" transform="rotate(-90 23 23)"/>
+                  <text x="23" y="27" text-anchor="middle" fill="var(--text)" font-size="11" font-weight="700">42%</text>
+                </svg>
+                <div style="color:var(--muted);font-size:10px;margin-top:-2px;">上下文水位</div>
+              </div>
+              <div class="w-mini-card">
+                <div style="display:flex;justify-content:space-between;"><b>思考深度</b><span id="effortVal" style="color:var(--accent);font-weight:600;">High</span></div>
+                <div class="w-effort-track" id="effortTrack">
+                  <button class="w-effort-btn" data-v="Low" type="button">Low</button>
+                  <button class="w-effort-btn" data-v="Med" type="button">Med</button>
+                  <button class="w-effort-btn active" data-v="High" type="button">High</button>
+                  <button class="w-effort-btn" data-v="Max" type="button">Max</button>
+                </div>
+              </div>
+            </div>
+          </div>
+        </article>
+
+        <!-- Pain 5: Hover Glass Locator Card + Dual Pin -->
+        <article class="pain-card">
+          <div class="pain-header">
+            <span class="pain-tag">全网痛点 #05 · 侧边栏一更新就散架</span>
+            <span class="solve-tag">✦ 独有：悬停定位卡 + 双层置顶</span>
+          </div>
+          <h3 class="pain-title">文件夹一更新就打回扁平列表，历史对话多到根本记不清哪条聊了啥</h3>
+          <div class="pain-cols">
+            <div class="pain-box">
+              <b>主流桌面端现状</b>
+              <p>常见更新后项目归类散架或历史消失；光看单行截断标题，根本不知道点进去是不是要找的那次讨论。</p>
+            </div>
+            <div class="solve-box">
+              <b>我们的解法</b>
+              <p>多层嵌套项目文件夹 + 全局/项目内双层置顶；鼠标悬停立刻浮出液态玻璃定位卡，列出本会话做过的事，点标签直达轮次。</p>
+            </div>
+          </div>
+          <div class="widget-box" style="padding:8px;">
+            <img src="./assets/snippets/snippet-hover-card-and-pin.svg" alt="悬停定位卡与双层置顶局部特写" style="width:100%;display:block;border-radius:10px;" />
+          </div>
+        </article>
+
+        <!-- Pain 6: Mistaken Reroute + Draft Persistence -->
+        <article class="pain-card">
+          <div class="pain-header">
+            <span class="pain-tag">全网痛点 #06 · 发错窗口 / 草稿丢失</span>
+            <span class="solve-tag">✦ 独有：一键防污染转交 + 独立草稿</span>
+          </div>
+          <h3 class="pain-title">一不小心把需求发错对话污染了上下文，或者切个窗口回来草稿没了</h3>
+          <div class="pain-cols">
+            <div class="pain-box">
+              <b>主流桌面端现状</b>
+              <p>发错对话只能手忙脚乱复制去别处，旧窗口上下文已被污染；切出几分钟回来，写好的草稿还可能被旧内容顶掉。</p>
+            </div>
+            <div class="solve-box">
+              <b>我们的解法</b>
+              <p>自动识别错发对话，确认后一键转发到正确会话并裁掉当前错发轮次；每个会话独立草稿落盘 SQLite，重启崩溃都不丢。</p>
+            </div>
+          </div>
+          <div class="widget-box" style="padding:8px;">
+            <img src="./assets/snippets/snippet-reroute-and-draft.svg" alt="错发对话一键转交与独立草稿局部特写" style="width:100%;display:block;border-radius:10px;" />
+          </div>
+        </article>
+
+        <!-- Pain 7: 0.01s Cold Start & -96% Compaction -->
+        <article class="pain-card">
+          <div class="pain-header">
+            <span class="pain-tag">全网痛点 #07 · 官方端卡死 15 秒 / 越聊越重</span>
+            <span class="solve-tag">✦ 独有：0.01s 秒开 + 瘦身 96%</span>
+          </div>
+          <h3 class="pain-title">聊久了动辄卡死转圈十几秒，内存暴涨，甚至不小心删了文件找不回</h3>
+          <div class="pain-cols">
+            <div class="pain-box">
+              <b>主流桌面端现状</b>
+              <p>官方桌面端常被吐槽输入延迟、UI 卡顿 15~20 秒，全量加载长记录吃光内存，本地记录损坏难以找回。</p>
+            </div>
+            <div class="solve-box">
+              <b>我们的解法</b>
+              <p>直连官方底层 CLI 引擎 + 尾部窗口分页，百兆长对话 ~14ms 秒开；差异补丁 + zstd 压掉 96% 体积，原文件误删也能从对话救回定稿。</p>
+            </div>
+          </div>
+          <div class="widget-box">
+            <div class="widget-cap"><span>实测对比：650MB 重度历史库优化前后</span><span class="live-badge">实测数据</span></div>
+            <div class="bar-row" style="margin:6px 0 10px;">
+              <div class="bar-meta" style="font-size:12px;"><span>优化前（全量存盘 · 打开明显卡顿）</span><span>650 MB</span></div>
+              <div class="bar-track" style="height:8px;"><div class="bar-fill warn" style="width:100%"></div></div>
+            </div>
+            <div class="bar-row" style="margin:6px 0 2px;">
+              <div class="bar-meta" style="font-size:12px;"><b style="color:var(--green)">优化后（差异补丁 + zstd · 0.01s 秒开）</b><b style="color:var(--green)">24 MB (-96%)</b></div>
+              <div class="bar-track" style="height:8px;"><div class="bar-fill" style="width:3.7%"></div></div>
+            </div>
+          </div>
+        </article>
+
+        <!-- Pain 8: Isolated Cross-chat Memory + 92.1% Cache -->
+        <article class="pain-card">
+          <div class="pain-header">
+            <span class="pain-tag">全网痛点 #08 · 换窗失忆或跨项目串台</span>
+            <span class="solve-tag">✦ 独有：按项目隔离记忆（&lt;1% 开销）</span>
+          </div>
+          <h3 class="pain-title">开新窗口就要重新交待背景，开了全局记忆又把 A 项目的规矩串到 B 项目</h3>
+          <div class="pain-cols">
+            <div class="pain-box">
+              <b>主流桌面端现状</b>
+              <p>要么每个窗口是彻底孤岛、换窗即失忆；要么全局记忆不区分项目边界，导致不同代码库的上下文互相污染。</p>
+            </div>
+            <div class="solve-box">
+              <b>我们的解法</b>
+              <p>严格按项目文件夹隔离记忆：首轮自动附本项目目录，后续 37.8% 提问精准附 ~700 Tokens 参考（开销不到 1%），不串台、不烧额度。</p>
+            </div>
+          </div>
+          <div class="widget-box">
+            <div class="widget-cap"><span>6.20 亿输入 Token 全库实测账单</span><span class="live-badge">92.1% 命中</span></div>
+            <div class="mv-pills" style="justify-content:flex-start;gap:8px;">
+              <span class="mv-pill blue">首轮底座 14.1k~16k（与官方持平）</span>
+              <span class="mv-pill green">同轮调工具 97.1% 走缓存</span>
+              <span class="mv-pill green">5 分钟追问 92.2% 走缓存</span>
+              <span class="mv-pill amber">跨对话记忆开销 &lt; 1%</span>
+            </div>
+          </div>
+        </article>
+      </div>
+    </section>
+
+    <!-- SECTION 2: 42 Craft Museum with Visual Micro-Previews -->
+    <section id="museum">
+      <div class="sec-head">
+        <div>
+          <h2>🧩 42 项产品细节实景展窗</h2>
+          <p>不再只用干文字介绍——每一项细节顶部都配有对应的局部 UI 切片或视觉微图，点「展开详情」可看对比说明</p>
+        </div>
+        <div class="museum-tools">
+          <button class="tab" id="uniqOnlyBtn" type="button">✦ 只看别人没有的独有项</button>
+          <input class="search-box" id="craftSearch" type="search" placeholder="搜索细节：颜色条、灯、刻度尺、语音、转交..." />
+        </div>
+      </div>
+      <div class="tabs" id="catTabs"></div>
+      <div class="craft-grid" id="craftGrid"></div>
+    </section>
+
+    <!-- SECTION 3: Full Window Live GIF Gallery -->
     <section id="gallery">
       <div class="sec-head">
         <div>
-          <h2>🎬 实机演示切换台</h2>
-          <p>点击下方标签，直接切换查看 7 个实录交互动图与 3 张核心原理动态图</p>
+          <h2>🎬 整机实录动图切换台</h2>
+          <p>点击标签切换查看 7 个实机录制交互 GIF 与 3 张动态原理图</p>
         </div>
       </div>
       <div class="tabs" id="demoTabs"></div>
@@ -196,11 +681,12 @@
       </div>
     </section>
 
+    <!-- SECTION 4: 620M Token Benchmark -->
     <section id="benchmark">
       <div class="sec-head">
         <div>
           <h2>📊 6.20 亿 Token 真实账本：缓存命中与失效边界</h2>
-          <p>首轮底座 14.1k~16k（与官方 13,879 基本持平），第 2 步起近 100% 走缓存；把真实失效边界透明公开给你</p>
+          <p>全库 6.20 亿输入中 5.71 亿命中缓存（92.1%）；把两条真实失效边界透明公开，帮你用得更省</p>
         </div>
       </div>
       <div class="bench-card">
@@ -212,23 +698,12 @@
       </div>
     </section>
 
-    <section id="museum">
-      <div class="sec-head">
-        <div>
-          <h2>🧩 36 个产品小巧思博物馆</h2>
-          <p>按分类筛选或直接输入关键词，探索藏在工作台里的每一个顺手细节</p>
-        </div>
-        <input class="search-box" id="craftSearch" type="search" placeholder="搜索巧思，如：刻度尺、语音、缓存、误删..." />
-      </div>
-      <div class="tabs" id="catTabs"></div>
-      <div class="craft-grid" id="craftGrid"></div>
-    </section>
-
+    <!-- SECTION 5: Install -->
     <section id="install">
       <div class="sec-head">
         <div>
           <h2>🚀 3 行命令零依赖安装</h2>
-          <p>需先安装 DeepSeek Harness 与 Antigravity CLI (<code>agy</code>)，安装前自动备份，随时可无损卸载</p>
+          <p>仅支持 macOS，需先安装 DeepSeek Harness 与 Antigravity CLI (<code>agy</code>)，安装前自动备份，随时无损卸载</p>
         </div>
       </div>
       <div class="code-box">
@@ -245,6 +720,52 @@ cd ~/Tools/dsh-antigravity-mode
   </footer>
 
   <script>
+    // Interactive Pain-Point Widgets
+    const colorSwatches = document.querySelectorAll('#colorFilterBar .w-swatch');
+    const colorRows = document.querySelectorAll('#colorRows .w-row');
+    let activeColor = null;
+    function applyColorFilter(c) {
+      activeColor = c;
+      colorSwatches.forEach(s => s.classList.toggle('active', s.dataset.c === c));
+      colorRows.forEach(r => r.classList.toggle('dim', Boolean(c) && r.dataset.c !== c));
+    }
+    colorSwatches.forEach(s => s.addEventListener('click', () => applyColorFilter(activeColor === s.dataset.c ? null : s.dataset.c)));
+    document.getElementById('colorReset').addEventListener('click', () => applyColorFilter(null));
+
+    const rulerTicks = document.querySelectorAll('#rulerTicks .w-tick');
+    const rulerTurn = document.getElementById('rulerTurn');
+    const rulerText = document.getElementById('rulerText');
+    rulerTicks.forEach(t => {
+      const activate = () => {
+        rulerTicks.forEach(x => x.classList.remove('active'));
+        t.classList.add('active');
+        rulerTurn.textContent = `${t.dataset.t} · 点击直达`;
+        rulerText.textContent = t.dataset.s;
+      };
+      t.addEventListener('mouseenter', activate);
+      t.addEventListener('click', activate);
+    });
+
+    const voiceToggleBtn = document.getElementById('voiceToggleBtn');
+    const voiceRaw = document.getElementById('voiceRaw');
+    const voiceClean = document.getElementById('voiceClean');
+    let showingClean = false;
+    voiceToggleBtn.addEventListener('click', () => {
+      showingClean = !showingClean;
+      voiceRaw.style.display = showingClean ? 'none' : 'block';
+      voiceClean.style.display = showingClean ? 'block' : 'none';
+      voiceToggleBtn.textContent = showingClean ? '↩ 看原始口述' : '✨ 查看纠错效果';
+    });
+
+    const effortBtns = document.querySelectorAll('#effortTrack .w-effort-btn');
+    const effortVal = document.getElementById('effortVal');
+    effortBtns.forEach(b => b.addEventListener('click', () => {
+      effortBtns.forEach(x => x.classList.remove('active'));
+      b.classList.add('active');
+      effortVal.textContent = b.dataset.v;
+    }));
+
+    // Gallery Demos
     const DEMOS = [
       { id: 'theme', label: '明/暗双主题', img: './screenshots/demo-liquid-glass.gif', cap: '曜石黑 ↔ 冰霜白双套独立光学阶梯、双层置顶、颜色标签与毛玻璃顶栏' },
       { id: 'search', label: '⌘K 2ms 秒搜', img: './screenshots/demo-global-search.gif', cap: '2 毫秒全局全文检索：正文、旧标题、活跃/归档状态与时间范围一键筛选' },
@@ -258,50 +779,99 @@ cd ~/Tools/dsh-antigravity-mode
       { id: 'voice', label: '原理：离线语音', img: './assets/demo-voice.svg', cap: '100% 本地 SenseVoice INT8 离线识别，自动去口语纠错，闲置 5 分钟零内存' }
     ];
 
+    // 42 Crafts: [category, title, simpleDesc, detailDesc, uniqueFlag, microVisualHTML]
     const CRAFTS = [
-      ['速度与成本','6.20 亿实测 92.1% 缓存命中','同轮调工具命中 97.1%，5 分钟内追问 92.2%，长任务极省额度'],
-      ['速度与成本','跨对话全局记忆（<1% 开销）','37.8% 提问自动附同项目相关参考（均值 ~700 Tokens），打破窗口孤岛'],
-      ['速度与成本','差异补丁 + zstd 瘦身 96%','650MB 重度数据库直压 24MB，用半年依然轻快'],
-      ['速度与成本','尾部窗口分页 0.01s 秒开','百兆超长对话重启 ~14ms 瞬开，上滑无感补载更早历史'],
-      ['速度与成本','误删原文件定稿一键救回','每会话每文件自动保留最后一份压缩定稿快照，手滑删除也能救回'],
-      ['速度与成本','5GB 磁盘安全余量保护','压缩前自动检查空间并备份校验，杜绝数据库损坏'],
-      ['多项目管理','A → B → C 动态中文标题','同一窗口换做新任务标题自动演进，不死守第一句话'],
-      ['多项目管理','旧标题记忆永久可搜','历史用过的旧标题保留在检索索引中，⌘K 照样秒中'],
-      ['多项目管理','历史英文标题静默汉化','后台低优先级队列自动润色旧英文标题，不打扰前台'],
-      ['多项目管理','多层嵌套文件夹 + 拖拽迁移','拖走文件夹时归档记录与跨对话记忆自动跟着搬家'],
-      ['多项目管理','全局 + 项目内双层置顶','最核心对话钉在最顶，每个项目里也有独立置顶区'],
-      ['多项目管理','颜色标签与一键筛选','给对话打颜色标记，上百条记录一眼扫清优先级'],
-      ['多项目管理','⌘K 2 毫秒全文秒搜','正文、旧标题、活跃/归档与时间范围全维度秒出'],
-      ['交互细节','防误触左侧进度刻度尺','带慢启缓动延迟，滑一下预览几百轮摘要并秒跳'],
-      ['交互细节','原地无跳动编辑重发','锁宽右下锚定舒展，全圆形图标，重发不失忆'],
-      ['交互细节','思考中途随时插话 / 排队','AI 跑偏直接插话纠偏，也可提前排队自动接棒'],
-      ['交互细节','多会话并发 + 四色状态灯','侧边栏呼吸灯一眼分辨运行中 / 排队 / 已完成 / 异常'],
-      ['交互细节','底层纯文本、前端富渲染','表格/流程图精致预览，底层干净纯文本方便跨 AI 读取'],
-      ['交互细节','曜石黑 ↔ 冰霜白双套调光','两套独立光学阶梯与滚动毛玻璃顶栏，昼夜都舒服'],
-      ['交互细节','395 令牌全站统一设计系统','三层 Design Tokens + 共享组件库，改一处全站同步'],
-      ['交互细节','设置顶栏版本号悬停卡片','悬停 v2.2.0 胶囊立刻浮出更新要点，不用翻文档'],
-      ['离线语音','100% 本地离线语音识别','断网可用、零云端上传、零 API 费用，中英混说准确'],
-      ['离线语音','AI 自动去口语纠错','自动去掉「呃、那个」等口语停顿并修正同音错字'],
-      ['离线语音','发送即切窗绝不串台','语音发出立刻切去其他窗口，内容精准留在原会话'],
-      ['离线语音','闲置 5 分钟零内存常驻','平时不占一点内存，按住说话才按需拉起'],
-      ['多体协作','原生蜂群可视化看板','一人带队多角色并行，分工计划与共享留言板实时透明'],
-      ['多体协作','跨对话协作 MCP','AI 可自主查历史对话、读进展、发消息派活与归档置顶'],
-      ['多体协作','并发加速 MCP（省轮次）','一次并发读 12 文件、并发搜 8 关键词、原子改多文件'],
-      ['多体协作','右侧产物归集分屏对照','报告、流程图、代码变更与文件树自动归集在右侧'],
-      ['多体协作','定时任务与自动化','支持配置周期性自动执行任务，到点自动汇报'],
-      ['架构自检','绝不修改 DSH 应用程序本体','仅增量 patch 挂载配置，DSH 升级不丢数据'],
-      ['架构自检','零 npm install 零第三方依赖','直接复用 DSH 内置 Node 24 运行时，克隆即装'],
-      ['架构自检','12 项全仓自动体检门禁','语法、宿主契约、设计令牌、单会话体积预算一键体检'],
-      ['架构自检','一键脱敏排障交接包','自动屏蔽个人路径与敏感字段，直接发给 AI 秒定位'],
-      ['架构自检','支持脱离 DSH 独立运行','./manage.sh standalone 可在浏览器直接打开完整工作台'],
-      ['架构自检','100% 源码透明可自我进化','框架和规范全部打好，让里面的 AI 按你的习惯继续改']
+      ['视觉与状态','7 色会话颜色条与一键筛选','给每条对话左侧打上专属色条，上百个会话一眼分清轻重缓急','主流桌面端侧边栏清一色灰白文字。我们支持红/橙/黄/绿/蓝/紫/灰 7 色标签（如修复、文案、生图）与顶栏一键按色筛选，视觉分层极清晰。',true,
+        `<div class="mv-stack"><div class="mv-row mv-bar" style="--c:var(--tag-red)"><span>线上超时排查</span><span class="mv-pill red">修复</span></div><div class="mv-row mv-bar" style="--c:var(--tag-yellow)"><span>官网卖点文案</span><span class="mv-pill amber">文案</span></div></div>`],
+      ['视觉与状态','四色微光状态灯（并发不盲猜）','蓝灯呼吸运行、绿灯完成、琥珀灯待审批、红灯异常，多开窗口一眼看全','同时跑五六个任务时，再也不用逐个点开看进度。侧边栏直接用克制的微光圆点标明实时状态，待审批和异常一眼定位。',true,
+        `<div class="mv-pills"><span class="mv-pill"><span class="lamp lamp-run" style="margin-right:5px"></span>运行中</span><span class="mv-pill"><span class="lamp lamp-done" style="margin-right:5px"></span>已完成</span><span class="mv-pill"><span class="lamp lamp-wait" style="margin-right:5px"></span>待审批</span><span class="mv-pill"><span class="lamp lamp-err" style="margin-right:5px"></span>异常</span></div>`],
+      ['视觉与状态','液态玻璃悬停定位卡','鼠标停在侧边栏标题上，立刻浮出本会话做过的事与快速跳转标签','不用点开对话就能看清全貌：展示轮次数、按时间演进的主题列表与曾用旧标题，点任意标签直接跳到对应轮次。',true,
+        `<div class="mv-row" style="flex-direction:column;align-items:flex-start;gap:4px;"><div style="display:flex;width:100%;justify-content:space-between;"><b>开源仓库整理</b><span style="color:var(--green);font-size:10.5px;">24 轮</span></div><div class="mv-pills" style="justify-content:flex-start;"><span class="mv-pill">1. 痛点调研</span><span class="mv-pill blue">2. 官网改版</span></div></div>`],
+      ['视觉与状态','曜石黑 ↔ 冰霜白双套独立调光','不是粗暴反色，两套独立光学阶梯与滚动毛玻璃顶栏，昼夜都舒服','白天高对比冰霜白，夜间柔和曜石黑，顶栏随内容滚动自动呈现柔和磨砂过渡，无花哨晃动或彩虹杂边。',false,
+        `<div class="mv-pills"><span class="mv-pill" style="background:#0f131d;color:#eef2ff;border-color:#2b354b;">🌙 曜石黑</span><span style="color:var(--muted)">↔</span><span class="mv-pill" style="background:#ffffff;color:#0f172a;border-color:#cbd5e1;">☀️ 冰霜白</span></div>`],
+      ['视觉与状态','395 令牌全站统一设计系统','三层 Design Tokens 管理配色、圆角与间距，改一处全站同步一致','告别不同弹窗像拼凑出来的割裂感，所有按钮、菜单、卡片与宿主界面共享一套设计变量。',true,
+        `<div class="mv-pills"><span class="mv-pill blue">--ag-glass-bg</span><span class="mv-pill">--ag-r-card</span><span class="mv-pill green">395 Tokens</span></div>`],
+      ['视觉与状态','设置顶栏版本号悬停更新卡','鼠标停在 v2.2.0 胶囊上立刻浮出本版更新要点，不用翻文档','每次升级改了什么、修了什么，悬停一眼看完，长期迭代进度透明可见。',true,
+        `<div class="mv-row"><span class="mv-pill blue">v2.2.0 ▾</span><span style="color:var(--muted);font-size:11px;">悬停浮现：秒开 · 瘦身 96% · 语音纠错</span></div>`],
+      ['速度与成本','6.20 亿实测 92.1% 缓存命中','全库 6.20 亿输入中 5.71 亿走缓存；同轮调工具命中高达 97.1%','基于真实重度使用账单统计，5 分钟内连续追问命中 92.2%，并公开 5 分钟停顿与切档两条失效边界，让你用得更省。',true,
+        `<div class="mv-stack"><div style="display:flex;justify-content:space-between;font-size:11px;"><b>同轮调工具</b><b style="color:var(--green)">97.1%</b></div><div class="bar-track" style="height:6px;"><div class="bar-fill" style="width:97%"></div></div></div>`],
+      ['速度与成本','按项目隔离的跨对话记忆（<1% 开销）','37.8% 提问自动带同项目相关参考（均值 ~700 Tokens），懂全局不串台','打破传统桌面端单窗口孤岛，同时严格按项目目录隔离，避免不同项目规矩互相污染，额外开销不到总量 1%。',true,
+        `<div class="mv-pills"><span class="mv-pill">项目 A 目录</span><span style="color:var(--accent)">→</span><span class="mv-pill green">+700 Tokens 精准记忆</span></div>`],
+      ['速度与成本','差异补丁 + zstd 瘦身 96%','650MB 重度聊天库直压 24MB，用半年依然轻快如新','底层采用文件差异补丁与 Node 24 原生 zstd 压缩，大幅削减冗余存储，同时保证全文可检索。',true,
+        `<div class="mv-pills"><span class="mv-pill red" style="text-decoration:line-through">650 MB</span><span>→</span><span class="mv-pill green">24 MB (-96%)</span></div>`],
+      ['速度与成本','尾部窗口分页 0.01s 秒开','百兆超长对话重启 ~14ms 瞬开，上滑无感补载更早历史','彻底解决主流客户端聊长了打开转圈十几秒的顽疾，首屏只载入最新窗口，上滑按需流式加载。',true,
+        `<div class="mv-pills"><span class="mv-pill blue">⚡ 14 ms 冷启动</span><span class="mv-pill">上滑无感补载</span></div>`],
+      ['速度与成本','误删原文件定稿一键救回','每会话每文件自动保留最后一份压缩定稿快照，手滑删文件也能找回','改代码或写文档不小心删错文件时，可直接从本地聊天库提取该文件的最后一份定稿快照。',true,
+        `<div class="mv-row"><span>📄 report.md（已删除）</span><span class="mv-pill green">↺ 救回定稿</span></div>`],
+      ['速度与成本','5GB 磁盘安全余量保护','压缩与维护前自动检查磁盘余量并备份校验，杜绝数据库损坏','宁可跳过自动压缩也不冒险写入，全流程原子替换，保护你的每一次重要对话。',false,
+        `<div class="mv-pills"><span class="mv-pill green">✓ 余量校验 ≥ 5GB</span><span class="mv-pill">自动热备份</span></div>`],
+      ['项目管理','全局 + 项目内双层置顶','最核心主线钉在全局最顶，每个项目文件夹里也有独立置顶区','从全局置顶降级为项目内置顶会自动退回所属项目顶部；移动会话到新文件夹时自动清理旧项目置顶。',true,
+        `<div class="mv-stack"><div class="mv-row"><span>📌 主线总控</span><span class="mv-pill blue">全局置顶</span></div><div class="mv-row"><span>📍 本项目核心</span><span class="mv-pill green">项目内置顶</span></div></div>`],
+      ['项目管理','A → B → C 动态中文标题','同一窗口换做新任务时标题自动演进，不再死守第一句废话','当对话从讨论 A 迁移到执行 B、C，标题会自动提炼为最新准确中文主题，省去手动重命名。',true,
+        `<div class="mv-pills"><span class="mv-pill">查报错</span><span>→</span><span class="mv-pill">修缓存</span><span>→</span><span class="mv-pill blue">发版 v2.2</span></div>`],
+      ['项目管理','旧标题记忆永久可搜','历史曾用过的旧标题全部保留在检索索引中，⌘K 照样秒中','哪怕对话标题演进过三次，你只记得最初那件事的关键词，依然能 2 毫秒精准搜出来。',true,
+        `<div class="mv-row"><span>🔍 搜旧标题词</span><span class="mv-pill green">2ms 命中</span></div>`],
+      ['项目管理','历史英文标题静默汉化','后台低优先级队列自动将生硬英文会话标题润色为清晰中文','不抢占前台算力、不打断输入，让早年积累的英文标题列表逐步变得一眼好读。',true,
+        `<div class="mv-pills"><span class="mv-pill">Fix auth bug</span><span>→</span><span class="mv-pill blue">登录鉴权修复</span></div>`],
+      ['项目管理','多层嵌套文件夹 + 拖拽搬家','像桌面文件管理器一样自由建子目录，拖走时归档与记忆一起搬家','主流桌面端更新常把目录打散；这里支持无限嵌套分区，跨目录拖拽同步迁移底层归档文件。',true,
+        `<div class="mv-pills"><span class="mv-pill">📁 系统核心</span><span>/</span><span class="mv-pill blue">📁 开源发版</span><span class="mv-pill green">拖入搬家</span></div>`],
+      ['项目管理','⌘K 2 毫秒全局全文秒搜','正文、旧标题、活跃/归档状态与时间范围四维秒搜，键盘流直达','基于 SQLite FTS5 全文索引，无需联网等待，按 ⌘K 边敲边出结果并高亮命中片段。',false,
+        `<div class="mv-row"><span>⌘K 关键词检索…</span><span class="mv-pill blue">2 ms · 活跃/归档</span></div>`],
+      ['项目管理','项目总览中枢页（Project Hub）','点开任意项目文件夹，直接总览该项目下的置顶会话、近期动态与规则','像项目仪表盘一样管理所有相关对话，一眼掌握整个项目的推进全貌。',true,
+        `<div class="mv-pills"><span class="mv-pill blue">项目规则</span><span class="mv-pill">置顶会话</span><span class="mv-pill green">近期进度</span></div>`],
+      ['项目管理','错发对话识别与一键防污染转交','发错窗口时自动提醒，确认后一步转交正确对话并清理当前错发轮次','既保住目标对话的上下文与缓存命中，又彻底消除当前对话的信息污染。',true,
+        `<div class="mv-row"><span>⚠️ 更属于《开源整理》</span><span class="mv-pill blue">一键转交清理</span></div>`],
+      ['交互体验','防误触左侧进度刻度尺','带慢启缓动延迟，滑过预览百轮对话摘要，点一下精准秒跳','不怕鼠标路过误触发，停顿展开后每一轮都有独立刻度，超长复盘效率翻倍。',true,
+        `<div class="mv-row"><div style="display:flex;gap:4px;align-items:center;"><span style="width:10px;height:3px;background:var(--border-strong);border-radius:2px"></span><span style="width:20px;height:4px;background:var(--accent);border-radius:2px"></span><span style="width:10px;height:3px;background:var(--border-strong);border-radius:2px"></span></div><span class="mv-pill blue">第 18 轮预览</span></div>`],
+      ['交互体验','原地无跳动编辑重发','锁定原气泡宽度、右下锚定舒展，全圆形图标，重发自动重灌上下文','改一句历史提问不会让整个页面乱跳，且自动重灌最多 3.8 万字历史上下文，AI 依然精准不失忆。',true,
+        `<div class="mv-row"><span>锁宽原位编辑…</span><div style="display:flex;gap:5px;"><span class="mv-pill" style="padding:2px 6px">✕</span><span class="mv-pill blue" style="padding:2px 7px">↑</span></div></div>`],
+      ['交互体验','思考中途随时插话 / 排队双按钮','AI 正在跑时，输入新话可点发送插话纠偏或排队，旁边常驻独立停止钮','不用等它跑完几十秒才发现跑偏，想停就点红圈停，想补要求直接排队自动接棒。',true,
+        `<div class="mv-row"><span>思考中仍可输入…</span><div style="display:flex;gap:5px;"><span class="mv-pill red">■ 停</span><span class="mv-pill blue">↑ 排队</span></div></div>`],
+      ['交互体验','每个对话独立草稿自动落盘','每个会话输入框草稿独立存入 SQLite，切窗、刷新、崩溃重启都不丢','彻底杜绝写了一大段切个窗口回来草稿消失或被旧对话顶掉的糟心体验。',true,
+        `<div class="mv-pills"><span class="mv-pill">会话 A 草稿 ✓</span><span class="mv-pill green">会话 B 草稿 ✓</span></div>`],
+      ['交互体验','实时账号额度仪表盘','底栏直接查看当前账号主/轻模型剩余额度与精确重置倒计时','告别额度黑盒，不用切去网页翻账单，重任务前心里有底。',true,
+        `<div class="mv-stack"><div style="display:flex;justify-content:space-between;font-size:11px;"><span>Pro 主模型</span><b style="color:var(--green)">84% · 2h 重置</b></div><div class="bar-track" style="height:6px;"><div class="bar-fill" style="width:84%"></div></div></div>`],
+      ['交互体验','上下文水位圆环与超限预警','输入框旁实时展示当前对话上下文占用百分比，临近上限主动提醒','清楚知道何时该继续追问、何时该压缩上下文，避免聊着聊着突然变笨。',true,
+        `<div class="mv-pills"><span class="mv-pill blue">◯ 42% 安全区</span><span class="mv-pill amber">◔ 85% 建议压缩</span></div>`],
+      ['交互体验','极简胶囊点阵思考深度滑块','Low / Med / High / Max 一键点选，轻任务快答、难任务深思','交互紧凑克制，不占屏幕空间，配合缓存边界提示让你花得明明白白。',true,
+        `<div class="mv-pills"><span class="mv-pill">Low</span><span class="mv-pill">Med</span><span class="mv-pill blue">High</span><span class="mv-pill">Max</span></div>`],
+      ['交互体验','宽表格自动紧凑 + 全屏弹窗','5 列以上宽表格自动优化列宽不挤破版面，点一下全屏放大细看','告别窄栏里表格挤成竖条的尴尬，数据复盘与对比一目了然。',true,
+        `<div class="mv-row"><span>📊 6 列性能对比表</span><span class="mv-pill blue">⤢ 全屏展开</span></div>`],
+      ['交互体验','颜色编码文件卡片与图片灯箱','拖入代码/文档按类型分色展示清晰徽章，图片支持缩放灯箱预览','文件一眼分清类型，截图点开即放大细看，交互干净利落。',false,
+        `<div class="mv-pills"><span class="mv-pill blue">TS</span><span class="mv-pill green">MD</span><span class="mv-pill amber">JSON</span><span class="mv-pill">🔍 灯箱</span></div>`],
+      ['交互体验','底层纯文本、前端富渲染','前端精致渲染表格、代码块与 Mermaid 流程图，底层保持标准纯文本','既保证阅读赏心悦目，又确保 SQLite 检索与其他 AI 跨会话读取始终干净快速。',true,
+        `<div class="mv-pills"><span class="mv-pill">标准 Markdown</span><span>→</span><span class="mv-pill blue">流程图 + 高亮表</span></div>`],
+      ['离线语音','100% 本地离线语音识别','内置 SenseVoice INT8 + Silero VAD，断网可用、零云端上传、零 API 费','你的语音全程不离开自己的 Mac，兼顾隐私与零成本，中英混说同样流畅。',true,
+        `<div class="mv-pills"><span class="mv-pill green">🔒 0 字节上传</span><span class="mv-pill">断网可用</span><span class="mv-pill blue">免费</span></div>`],
+      ['离线语音','边说边逐句 AI 去语气词纠错','自动剥离「呃、那个、就是」等口语停顿，同步纠正技术词同音错字','录完不用自己再花半分钟删废话改错别字，不阻塞发送，所说即干净书面指令。',true,
+        `<div class="mv-row"><span style="color:var(--red);text-decoration:line-through;font-size:11px;">呃那个查下</span><span style="color:var(--green);font-weight:600;">→ 排查一下</span></div>`],
+      ['离线语音','发送即切窗绝不串台残留','语音识别完点发送立刻切去其他会话，文字精准落在原会话且清空旧框','解决多会话切换时语音文字莫名残留在旧框或串到新框的常见 Bug。',true,
+        `<div class="mv-pills"><span class="mv-pill blue">会话 A 发出 ✓</span><span class="mv-pill green">切到 B 零残留</span></div>`],
+      ['离线语音','闲置 5 分钟自动卸载零内存','平时不占一点内存，按住说话才按需毫秒级拉起，用完自动休眠','笔记本轻度办公不发烫、不掉电，随时需要随时唤醒。',true,
+        `<div class="mv-pills"><span class="mv-pill">🎙️ 按需拉起</span><span>→</span><span class="mv-pill green">💤 5 分钟 0 MB</span></div>`],
+      ['多体协作','原生蜂群可视化看板','一人带队多角色并行，总控目标、成员状态与共享留言板实时透明','复杂任务拆分给多名 AI 协同推进，谁在干啥、卡在哪一步一屏全透明。',true,
+        `<div class="mv-pills"><span class="mv-pill blue">总控</span><span class="mv-pill green">开发 ✓</span><span class="mv-pill amber">测试中</span></div>`],
+      ['多体协作','跨对话协作 MCP','AI 可自主查历史对话、读进展、发消息派活、置顶或归档会话','打通多会话孤岛，主控对话可以直接调度其他专属对话继续干活。',true,
+        `<div class="mv-pills"><span class="mv-pill blue">读历史</span><span class="mv-pill green">跨窗派活</span><span class="mv-pill">自动归档</span></div>`],
+      ['多体协作','并发加速 MCP（大幅省轮次）','一次并发读 12 文件、并发搜 8 关键词、原子改多文件并自检','把原本要来回 10 轮的读取与搜索压成 1 轮，既提速又显著省额度。',true,
+        `<div class="mv-pills"><span class="mv-pill blue">12 文件并发读</span><span class="mv-pill green">8 词并发搜</span></div>`],
+      ['多体协作','右侧产物分屏与项目文件树','Markdown 报告、流程图、代码变更与工作区文件树自动归集在右侧','左侧专注对话、右侧对照产物与源码，不用在十几个窗口间反复横跳。',false,
+        `<div class="mv-row"><span>左侧对话</span><span style="color:var(--border-strong)">|</span><span class="mv-pill blue">右侧产物 &amp; 文件树</span></div>`],
+      ['多体协作','定时任务与自动化汇报','支持配置一次性倒计时或周期性 Cron 任务，到点自动执行并通知','监控、巡检、定时汇总全自动跑，无需人工盯着。',false,
+        `<div class="mv-pills"><span class="mv-pill blue">⏰ 定时触发</span><span class="mv-pill green">自动汇报</span></div>`],
+      ['架构与自由','绝不修改 DSH 本体 · 零 npm 依赖','仅增量 patch 挂载并复用 DSH 内置 Node 24，克隆即装、无损可卸载','不污染系统环境，DSH 升级不丢数据，三行命令装上，一条命令干净卸掉。',true,
+        `<div class="mv-pills"><span class="mv-pill green">0 npm 依赖</span><span class="mv-pill blue">无损可卸载</span></div>`],
+      ['架构与自由','12 项全仓自动体检 + 脱敏排障包','一键体检语法/契约/令牌，出错可一键打包自动脱敏的排障信息','自动抹除个人路径与敏感字段，直接发给 AI 就能秒级定位问题。',true,
+        `<div class="mv-pills"><span class="mv-pill green">12/12 体检通过</span><span class="mv-pill">🔒 脱敏排障</span></div>`],
+      ['架构与自由','100% 源码透明 · 支持独立运行与自我进化','可脱离 DSH 在浏览器独立运行，更能让里面的 AI 按你的习惯继续改它','它不是封闭黑盒软件，而是一个完全属于你、能跟着你一起长大的个人 AI 平台。',true,
+        `<div class="mv-pills"><span class="mv-pill blue">GPL-3.0 开源</span><span class="mv-pill green">自我迭代进化</span></div>`]
     ];
 
+    // Render Gallery
     const demoTabs = document.getElementById('demoTabs');
     const stageImg = document.getElementById('stageImg');
     const stageTitle = document.getElementById('stageTitle');
     const stageCaption = document.getElementById('stageCaption');
-
     function selectDemo(d) {
       stageImg.src = d.img;
       stageTitle.textContent = d.label;
@@ -316,21 +886,45 @@ cd ~/Tools/dsh-antigravity-mode
     });
     selectDemo(DEMOS[0]);
 
-    const cats = ['全部 (36)', ...new Set(CRAFTS.map(c => c[0]))];
+    // Render 42 Crafts Museum
+    const cats = ['全部 (42)', ...new Set(CRAFTS.map(c => c[0]))];
     let activeCat = cats[0];
+    let uniqOnly = false;
     const catTabs = document.getElementById('catTabs');
     const craftGrid = document.getElementById('craftGrid');
     const craftSearch = document.getElementById('craftSearch');
+    const uniqOnlyBtn = document.getElementById('uniqOnlyBtn');
 
     function renderCrafts() {
       const q = craftSearch.value.trim().toLowerCase();
       craftGrid.innerHTML = '';
       CRAFTS.forEach((c, idx) => {
         if (activeCat !== cats[0] && c[0] !== activeCat) return;
-        if (q && !(c[0] + c[1] + c[2]).toLowerCase().includes(q)) return;
-        const card = document.createElement('div');
+        if (uniqOnly && !c[4]) return;
+        if (q && !(c[0] + c[1] + c[2] + c[3]).toLowerCase().includes(q)) return;
+        const card = document.createElement('article');
         card.className = 'craft-card';
-        card.innerHTML = `<div class="craft-top"><span class="craft-id">#${String(idx + 1).padStart(2, '0')}</span><span class="craft-cat">${c[0]}</span></div><div class="craft-title">${c[1]}</div><p class="craft-desc">${c[2]}</p>`;
+        card.innerHTML = `
+          <div class="craft-visual">${c[5]}</div>
+          <div class="craft-body">
+            <div class="craft-top">
+              <div style="display:flex;align-items:center;gap:6px;">
+                <span class="craft-id">#${String(idx + 1).padStart(2, '0')}</span>
+                ${c[4] ? '<span class="craft-uniq">独有亮点</span>' : ''}
+              </div>
+              <span class="craft-cat">${c[0]}</span>
+            </div>
+            <div class="craft-title">${c[1]}</div>
+            <p class="craft-desc">${c[2]}</p>
+            <div class="craft-detail">${c[3]}</div>
+            <button class="craft-toggle" type="button">展开详细对比 ▾</button>
+          </div>
+        `;
+        const toggle = card.querySelector('.craft-toggle');
+        toggle.addEventListener('click', () => {
+          const open = card.classList.toggle('open');
+          toggle.textContent = open ? '收起详情 ▴' : '展开详细对比 ▾';
+        });
         craftGrid.appendChild(card);
       });
     }
@@ -345,9 +939,15 @@ cd ~/Tools/dsh-antigravity-mode
       };
       catTabs.appendChild(b);
     });
+    uniqOnlyBtn.addEventListener('click', () => {
+      uniqOnly = !uniqOnly;
+      uniqOnlyBtn.classList.toggle('active', uniqOnly);
+      renderCrafts();
+    });
     craftSearch.addEventListener('input', renderCrafts);
     renderCrafts();
 
+    // Theme & Copy
     document.getElementById('themeToggle').onclick = () => {
       const html = document.documentElement;
       html.dataset.theme = html.dataset.theme === 'dark' ? 'light' : 'dark';

@@ -1,0 +1,51 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 560 210" width="560" height="210" role="img" aria-label="实时账号额度、上下文水位圆环与胶囊点阵思考档位局部特写">
+  <defs>
+    <style>
+      .bg { fill: #12151e; stroke: rgba(255,255,255,0.1); }
+      .card { fill: #181c28; stroke: rgba(255,255,255,0.08); }
+      .t-head { fill: #9aa4bf; font: 600 11px -apple-system, BlinkMacSystemFont, "PingFang SC", sans-serif; }
+      .t-main { fill: #eef2ff; font: 600 13px -apple-system, BlinkMacSystemFont, "PingFang SC", sans-serif; }
+      .t-sub { fill: #8b95b0; font: 400 11px -apple-system, BlinkMacSystemFont, "PingFang SC", sans-serif; }
+      .t-num { fill: #7cb0ff; font: 700 14px -apple-system, BlinkMacSystemFont, sans-serif; }
+      .t-green { fill: #34d399; font: 700 13px -apple-system, BlinkMacSystemFont, sans-serif; }
+    </style>
+  </defs>
+  <rect class="bg" x="1" y="1" width="558" height="208" rx="16"/>
+  <text class="t-head" x="22" y="28">拒绝额度黑盒 · 账号余量、上下文水位、思考深度一屏透明</text>
+
+  <!-- Card 1: Account Quota -->
+  <rect class="card" x="20" y="42" width="186" height="148" rx="12"/>
+  <text class="t-main" x="34" y="66">账号实时额度</text>
+  <text class="t-sub" x="34" y="84">Pro · 2h 14m 后重置</text>
+  <text class="t-sub" x="34" y="110">主模型剩余</text>
+  <text class="t-green" x="158" y="110">84%</text>
+  <rect x="34" y="118" width="158" height="7" rx="3.5" fill="rgba(255,255,255,0.08)"/>
+  <rect x="34" y="118" width="132" height="7" rx="3.5" fill="#10b981"/>
+  <text class="t-sub" x="34" y="148">轻量模型剩余</text>
+  <text class="t-num" x="154" y="148">96%</text>
+  <rect x="34" y="156" width="158" height="7" rx="3.5" fill="rgba(255,255,255,0.08)"/>
+  <rect x="34" y="156" width="150" height="7" rx="3.5" fill="#4f8cff"/>
+
+  <!-- Card 2: Context Meter Ring -->
+  <rect class="card" x="218" y="42" width="146" height="148" rx="12"/>
+  <text class="t-main" x="234" y="66">上下文水位环</text>
+  <g transform="translate(291, 118)">
+    <circle r="30" fill="none" stroke="rgba(255,255,255,0.09)" stroke-width="7"/>
+    <circle r="30" fill="none" stroke="#4f8cff" stroke-width="7" stroke-dasharray="188.5" stroke-dashoffset="109" stroke-linecap="round" transform="rotate(-90)"/>
+    <text class="t-num" x="-16" y="5">42%</text>
+  </g>
+  <text class="t-sub" x="236" y="174">临近上限主动提醒</text>
+
+  <!-- Card 3: Capsule Effort Slider -->
+  <rect class="card" x="376" y="42" width="164" height="148" rx="12"/>
+  <text class="t-main" x="390" y="66">思考深度点阵滑块</text>
+  <text class="t-sub" x="390" y="86">当前档位：深度思考</text>
+  <rect x="390" y="106" width="136" height="28" rx="14" fill="rgba(255,255,255,0.06)" stroke="rgba(255,255,255,0.12)"/>
+  <circle cx="408" cy="120" r="3" fill="#64748b"/>
+  <circle cx="438" cy="120" r="3" fill="#64748b"/>
+  <rect x="456" y="110" width="38" height="20" rx="10" fill="#4f8cff"/>
+  <text x="464" y="124" fill="#fff" font-size="10.5" font-weight="600" font-family="-apple-system, sans-serif">High</text>
+  <circle cx="510" cy="120" r="3" fill="#64748b"/>
+  <text class="t-sub" x="390" y="158">轻重任务按需切档</text>
+  <text class="t-sub" x="390" y="174">透明提示缓存边界</text>
+</svg>

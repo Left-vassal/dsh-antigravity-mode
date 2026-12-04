@@ -1,0 +1,42 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 560 210" width="560" height="210" role="img" aria-label="错发对话防污染转交与独立草稿落盘局部特写">
+  <defs>
+    <style>
+      .bg { fill: #12151e; stroke: rgba(255,255,255,0.1); }
+      .card { fill: #181c28; stroke: rgba(255,255,255,0.08); }
+      .warn { fill: rgba(245,158,11,0.1); stroke: rgba(245,158,11,0.35); }
+      .t-head { fill: #9aa4bf; font: 600 11px -apple-system, BlinkMacSystemFont, "PingFang SC", sans-serif; }
+      .t-main { fill: #eef2ff; font: 600 13px -apple-system, BlinkMacSystemFont, "PingFang SC", sans-serif; }
+      .t-body { fill: #c6d0e6; font: 400 12px -apple-system, BlinkMacSystemFont, "PingFang SC", sans-serif; }
+      .t-sub { fill: #8b95b0; font: 400 11px -apple-system, BlinkMacSystemFont, "PingFang SC", sans-serif; }
+      .t-amber { fill: #fbbf24; font: 600 11.5px -apple-system, BlinkMacSystemFont, "PingFang SC", sans-serif; }
+      .t-green { fill: #34d399; font: 600 11px -apple-system, BlinkMacSystemFont, "PingFang SC", sans-serif; }
+    </style>
+  </defs>
+  <rect class="bg" x="1" y="1" width="558" height="208" rx="16"/>
+
+  <!-- Left: Mistaken turn reroute -->
+  <text class="t-head" x="22" y="28">错发对话识别与一键防污染转交</text>
+  <rect class="warn" x="18" y="38" width="290" height="152" rx="12"/>
+  <text class="t-amber" x="32" y="62">⚠️ 检测到这条需求更属于《开源仓库整理》</text>
+  <text class="t-body" x="32" y="84">留在当前对话会污染上下文并拉低缓存命中。</text>
+  <text class="t-sub" x="32" y="104">确认后一步完成：</text>
+  <text class="t-sub" x="32" y="122">1. 原文精准投递到正确对话继续执行</text>
+  <text class="t-sub" x="32" y="139">2. 自动裁掉当前对话错发轮次，零污染</text>
+  <rect x="32" y="152" width="128" height="26" rx="13" fill="#4f8cff"/>
+  <text x="46" y="169" fill="#fff" font-size="11.5" font-weight="600" font-family="-apple-system, PingFang SC, sans-serif">一键转交并清理 ✓</text>
+  <rect x="168" y="152" width="96" height="26" rx="13" fill="rgba(255,255,255,0.08)"/>
+  <text class="t-sub" x="186" y="169">留在当前对话</text>
+
+  <!-- Right: Independent SQLite Drafts -->
+  <text class="t-head" x="324" y="28">每个对话独立草稿自动落盘</text>
+  <rect class="card" x="320" y="38" width="222" height="152" rx="12"/>
+  <rect x="332" y="52" width="198" height="44" rx="8" fill="rgba(255,255,255,0.04)"/>
+  <text class="t-main" x="342" y="70">对话 A：接口重构</text>
+  <text class="t-green" x="342" y="88">草稿：把超时改成 15s…</text>
+
+  <rect x="332" y="104" width="198" height="44" rx="8" fill="rgba(255,255,255,0.04)"/>
+  <text class="t-main" x="342" y="122">对话 B：官网改版</text>
+  <text class="t-green" x="342" y="140">草稿：补充颜色条特写…</text>
+
+  <text class="t-sub" x="334" y="174">切窗 / 崩溃重启 100% 不丢、不串台</text>
+</svg>
