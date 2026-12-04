@@ -104,11 +104,395 @@ function parseMermaidNodeToken(raw) {
     const m = s.match(re);
     if (m) {
       const id = m[1];
-      const rawLabel = (m[2] ?? id).trim().replace(/^["']|["']$/g, '').replace(/<br\s*\/?>/gi, '\n');
+      const rawLabel = (m[2] ?? id).trim()
+        .replace(/^["']|["']$/g, '')
+        .replace(/<br\s*\/?>/gi, '\n')
+        .replace(/\\n/g, '\n');
       return { id, label: rawLabel || id, shape };
     }
   }
   return null;
+}
+
+function measureTextUnits(str) {
+  let units = 0;
+  for (const ch of String(str || '')) units += ch.charCodeAt(0) > 255 ? 1.85 : 1;
+  return units;
+}
+
+function wrapMermaidLabelLines(rawLabel, maxUnits = 28) {
+  const paragraphs = String(rawLabel || '').replace(/\\n/g, '\n').split('\n');
+  const out = [];
+  for (const para of paragraphs) {
+    const trimmed = para.trim();
+    if (!trimmed) continue;
+    if (measureTextUnits(trimmed) <= maxUnits) {
+      out.push(trimmed);
+      continue;
+    }
+    let cur = '';
+    let curUnits = 0;
+    for (const ch of trimmed) {
+      const u = ch.charCodeAt(0) > 255 ? 1.85 : 1;
+      if (cur && curUnits + u > maxUnits) {
+        // Prefer breaking cleanly at a nearby separator if present
+        const breakMatch = cur.match(/^([\s\S]{6,}?[\s/+：:、，,→\-])([^\s/+：:、，,→\-]{1,6})$/);
+        if (breakMatch) {
+          out.push(breakMatch[1].trimEnd());
+          cur = breakMatch[2] + ch;
+          curUnits = measureTextUnits(cur);
+        } else {
+          out.push(cur.trimEnd());
+          cur = ch.trimStart();
+          curUnits = measureTextUnits(cur);
+        }
+      } else {
+        cur += ch;
+        curUnits += u;
+      }
+    }
+    if (cur.trim()) out.push(cur.trim());
+  }
+  return out.length ? out : [String(rawLabel || '')];
+}
+
+function measureLabelWidth(str) {
+  return Math.max(32, Math.round(measureTextUnits(str) * 7.2 + 18));
+}
+
+function rectEdgeAnchor(box, targetX, targetY) {
+  const cx = box.x + box.w / 2;
+  const cy = box.y + box.h / 2;
+  const dx = targetX - cx;
+  const dy = targetY - cy;
+  if (Math.abs(dx) < 0.001 && Math.abs(dy) < 0.001) return { x: cx, y: cy };
+  const hw = box.w / 2;
+  const hh = box.h / 2;
+  const scale = Math.min(
+    Math.abs(dx) > 0.001 ? hw / Math.abs(dx) : Infinity,
+    Math.abs(dy) > 0.001 ? hh / Math.abs(dy) : Infinity
+  );
+  return { x: cx + dx * scale, y: cy + dy * scale };
+}
+
+function redrawSmartEdges(edgesG, edges, pos, markerId, { isHoriz = false } = {}) {
+  edgesG.replaceChildren();
+  const pairGroups = new Map();
+  edges.forEach((e, idx) => {
+    const k = e.from === e.to ? `self:${e.from}` : [e.from, e.to].sort().join('||');
+    if (!pairGroups.has(k)) pairGroups.set(k, []);
+    pairGroups.get(k).push({ e, idx });
+  });
+
+  const placedLabels = [];
+  const resolveLabelPos = (lx, ly, lw, lh = 22) => {
+    let x = lx;
+    let y = ly;
+    for (let attempt = 0; attempt < 8; attempt++) {
+      const hit = placedLabels.find(r =>
+        Math.abs(x - r.x) < (lw + r.w) / 2 + 6 &&
+        Math.abs(y - r.y) < (lh + r.h) / 2 + 4
+      );
+      if (!hit) break;
+      const dir = attempt % 2 === 0 ? 1 : -1;
+      y = ly + dir * Math.ceil((attempt + 1) / 2) * (lh + 6);
+    }
+    placedLabels.push({ x, y, w: lw, h: lh });
+    return { x, y };
+  };
+
+  for (const group of pairGroups.values()) {
+    const count = group.length;
+    group.forEach(({ e }, slotIdx) => {
+      const a = pos.get(e.from);
+      const b = pos.get(e.to);
+      if (!a || !b) return;
+      const acx = a.x + a.w / 2;
+      const acy = a.y + a.h / 2;
+      const bcx = b.x + b.w / 2;
+      const bcy = b.y + b.h / 2;
+      let d, lx, ly;
+
+      if (e.from === e.to) {
+        const rx = a.x + a.w;
+        const ry = acy;
+        const loop = 38 + slotIdx * 18;
+        d = `M ${rx} ${ry - 8} C ${rx + loop} ${ry - 26}, ${rx + loop} ${ry + 26}, ${rx} ${ry + 8}`;
+        lx = rx + loop + 8;
+        ly = ry;
+      } else if (count > 1) {
+        // Bidirectional or parallel edges: curve symmetrically along the normal vector
+        const dx = bcx - acx;
+        const dy = bcy - acy;
+        const dist = Math.max(1, Math.hypot(dx, dy));
+        const nx = -dy / dist;
+        const ny = dx / dist;
+        const centered = slotIdx - (count - 1) / 2;
+        // Canonical direction keeps opposite edges separated on opposite sides
+        const dirSign = e.from < e.to ? 1 : -1;
+        const mag = Math.max(40, Math.min(68, dist * 0.24));
+        const offset = (centered === 0 ? 0.85 : centered * 1.45) * mag * dirSign;
+        const ctrlX = (acx + bcx) / 2 + nx * offset;
+        const ctrlY = (acy + bcy) / 2 + ny * offset;
+        const p1 = rectEdgeAnchor(a, ctrlX, ctrlY);
+        const p2 = rectEdgeAnchor(b, ctrlX, ctrlY);
+        d = `M ${p1.x.toFixed(1)} ${p1.y.toFixed(1)} Q ${ctrlX.toFixed(1)} ${ctrlY.toFixed(1)} ${p2.x.toFixed(1)} ${p2.y.toFixed(1)}`;
+        // Exact midpoint of quadratic Bezier at t = 0.5
+        lx = (p1.x + 2 * ctrlX + p2.x) / 4;
+        ly = (p1.y + 2 * ctrlY + p2.y) / 4;
+      } else {
+        const p1 = rectEdgeAnchor(a, bcx, bcy);
+        const p2 = rectEdgeAnchor(b, acx, acy);
+        if (isHoriz) {
+          const midX = (p1.x + p2.x) / 2;
+          d = `M ${p1.x.toFixed(1)} ${p1.y.toFixed(1)} C ${midX.toFixed(1)} ${p1.y.toFixed(1)}, ${midX.toFixed(1)} ${p2.y.toFixed(1)}, ${p2.x.toFixed(1)} ${p2.y.toFixed(1)}`;
+        } else {
+          const midY = (p1.y + p2.y) / 2;
+          d = `M ${p1.x.toFixed(1)} ${p1.y.toFixed(1)} C ${p1.x.toFixed(1)} ${midY.toFixed(1)}, ${p2.x.toFixed(1)} ${midY.toFixed(1)}, ${p2.x.toFixed(1)} ${p2.y.toFixed(1)}`;
+        }
+        lx = (p1.x + p2.x) / 2;
+        ly = (p1.y + p2.y) / 2;
+      }
+
+      edgesG.append(svgEl('path', {
+        d,
+        class: 'mm-edge' + (e.dashed ? ' is-dashed' : '') + (e.thick ? ' is-thick' : ''),
+        'marker-end': `url(#${markerId})`
+      }));
+
+      if (e.label) {
+        const lblText = String(e.label).slice(0, 26);
+        const lw = measureLabelWidth(lblText);
+        const placed = resolveLabelPos(lx, ly, lw, 22);
+        edgesG.append(svgEl('rect', {
+          x: (placed.x - lw / 2).toFixed(1),
+          y: (placed.y - 10).toFixed(1),
+          width: lw,
+          height: 20,
+          rx: 7,
+          class: 'mm-edge-label-bg'
+        }));
+        edgesG.append(svgEl('text', {
+          x: placed.x.toFixed(1),
+          y: (placed.y + 4).toFixed(1),
+          'text-anchor': 'middle',
+          class: 'mm-edge-label'
+        }, lblText));
+      }
+    });
+  }
+}
+
+function attachMermaidInteractivity(stage, svg, { onZoomChange, onResetRef, isModal = false } = {}) {
+  const naturalW = Math.max(120, Number(svg.getAttribute('width')) || 400);
+  const naturalH = Math.max(80, Number(svg.getAttribute('height')) || 240);
+  let zoom = 1;
+  let panX = 0;
+  let panY = 0;
+  let appliedPanX = 0;
+  let appliedPanY = 0;
+  let rafPending = 0;
+  let lastReportedZoom = 1;
+  const graph = svg.__mmGraph || null;
+
+  const getContentBounds = () => {
+    if (graph?.pos && graph.pos.size > 0) {
+      let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+      for (const p of graph.pos.values()) {
+        if (p.x < minX) minX = p.x;
+        if (p.y < minY) minY = p.y;
+        if (p.x + p.w > maxX) maxX = p.x + p.w;
+        if (p.y + p.h > maxY) maxY = p.y + p.h;
+      }
+      if (Number.isFinite(minX)) return { minX, minY, maxX, maxY };
+    }
+    return { minX: 0, minY: 0, maxX: naturalW, maxY: naturalH };
+  };
+
+  // Clamp pan so the diagram can never be swiped completely off-screen into empty space
+  const clampPan = () => {
+    const stageRect = stage.getBoundingClientRect();
+    const svgRect = svg.getBoundingClientRect();
+    if (!stageRect.width || !stageRect.height || !svgRect.width) return;
+    const baseLeft = svgRect.left - appliedPanX;
+    const baseTop = svgRect.top - appliedPanY;
+    const b = getContentBounds();
+    const contentW = Math.max(40, (b.maxX - b.minX) * zoom);
+    const contentH = Math.max(40, (b.maxY - b.minY) * zoom);
+    const keepX = Math.min(120, Math.max(48, contentW * 0.35));
+    const keepY = Math.min(80, Math.max(40, contentH * 0.35));
+    const minPanX = stageRect.left + keepX - baseLeft - b.maxX * zoom;
+    const maxPanX = stageRect.right - keepX - baseLeft - b.minX * zoom;
+    const minPanY = stageRect.top + keepY - baseTop - b.maxY * zoom;
+    const maxPanY = stageRect.bottom - keepY - baseTop - b.minY * zoom;
+    panX = minPanX <= maxPanX ? Math.max(minPanX, Math.min(maxPanX, panX)) : (minPanX + maxPanX) / 2;
+    panY = minPanY <= maxPanY ? Math.max(minPanY, Math.min(maxPanY, panY)) : (minPanY + maxPanY) / 2;
+  };
+
+  // True vector zoom: resize SVG width/height directly (never CSS scale() a rasterized layer!)
+  // so text and curves stay razor-sharp at 200%-350% zoom on Retina displays.
+  const commitTransform = () => {
+    rafPending = 0;
+    const w = Math.round(naturalW * zoom);
+    const h = Math.round(naturalH * zoom);
+    svg.style.width = `${w}px`;
+    svg.style.height = `${h}px`;
+    if (panX !== 0 || panY !== 0) clampPan();
+    svg.style.transform = (panX === 0 && panY === 0)
+      ? ''
+      : `translate(${panX.toFixed(1)}px, ${panY.toFixed(1)}px)`;
+    appliedPanX = panX;
+    appliedPanY = panY;
+    if (zoom !== lastReportedZoom) {
+      lastReportedZoom = zoom;
+      onZoomChange?.(zoom);
+    }
+  };
+  commitTransform();
+
+  const scheduleTransform = () => {
+    if (!rafPending) rafPending = requestAnimationFrame(commitTransform);
+  };
+
+  const setZoom = (next) => {
+    zoom = Math.max(0.4, Math.min(3.5, Math.round(next * 100) / 100));
+    scheduleTransform();
+  };
+
+  const resetAll = () => {
+    zoom = 1;
+    panX = 0;
+    panY = 0;
+    if (graph?.resetNodes) graph.resetNodes();
+    scheduleTransform();
+  };
+  if (typeof onResetRef === 'function') onResetRef({ setZoom, getZoom: () => zoom, resetAll });
+
+  // Double-click anywhere inside the diagram stage to snap back to default view & layout
+  stage.addEventListener('dblclick', (e) => {
+    if (e.target instanceof Element && e.target.closest('button')) return;
+    e.preventDefault();
+    resetAll();
+  });
+
+  // Trackpad two-finger pinch-to-zoom (ctrlKey) & gesture-locked smooth pan (avoids macOS inertia tug-of-war)
+  let panGestureUntil = 0;
+  stage.addEventListener('wheel', (e) => {
+    const now = performance.now();
+    if (e.ctrlKey || e.metaKey) {
+      e.preventDefault();
+      panGestureUntil = now + 180;
+      const factor = Math.exp(-e.deltaY * 0.0085);
+      zoom = Math.max(0.4, Math.min(3.5, zoom * factor));
+      scheduleTransform();
+      return;
+    }
+    const lockedPan = now < panGestureUntil;
+    const isOverflowing = (naturalW * zoom) > (stage.clientWidth - 20) || (naturalH * zoom) > (stage.clientHeight - 20);
+    const isStrongHoriz = Math.abs(e.deltaX) > Math.abs(e.deltaY) * 1.35 && Math.abs(e.deltaX) > 1;
+    const wantsPan = isModal || zoom > 1.02 || lockedPan || (isOverflowing && isStrongHoriz) || e.shiftKey;
+    if (wantsPan) {
+      e.preventDefault();
+      panGestureUntil = now + 160;
+      panX -= e.deltaX;
+      panY -= e.deltaY;
+      scheduleTransform();
+    }
+  }, { passive: false });
+
+  // Drag individual node boxes OR drag empty canvas to pan
+  let dragMode = null; // 'node' | 'pan'
+  let dragNodeId = '';
+  let dragNodeEl = null;
+  let startClientX = 0;
+  let startClientY = 0;
+  let startPanX = 0;
+  let startPanY = 0;
+  let startNodeX = 0;
+  let startNodeY = 0;
+
+  stage.addEventListener('pointerdown', (e) => {
+    if (e.button !== 0) return;
+    const nodeEl = e.target instanceof Element ? e.target.closest('.mm-draggable-node') : null;
+    if (nodeEl && graph) {
+      e.preventDefault();
+      e.stopPropagation();
+      dragMode = 'node';
+      dragNodeEl = nodeEl;
+      dragNodeId = nodeEl.getAttribute('data-node-id') || '';
+      const p = graph.pos.get(dragNodeId);
+      if (!p) { dragMode = null; return; }
+      startClientX = e.clientX;
+      startClientY = e.clientY;
+      startNodeX = p.x;
+      startNodeY = p.y;
+      nodeEl.classList.add('is-dragging-node');
+      stage.setPointerCapture?.(e.pointerId);
+      return;
+    }
+    // Drag canvas to pan
+    dragMode = 'pan';
+    startClientX = e.clientX;
+    startClientY = e.clientY;
+    startPanX = panX;
+    startPanY = panY;
+    stage.classList.add('is-panning');
+    stage.setPointerCapture?.(e.pointerId);
+  });
+
+  stage.addEventListener('pointermove', (e) => {
+    if (!dragMode) return;
+    if (dragMode === 'node' && graph && dragNodeEl) {
+      const dx = (e.clientX - startClientX) / zoom;
+      const dy = (e.clientY - startClientY) / zoom;
+      let nextX = startNodeX + dx;
+      let nextY = startNodeY + dy;
+      const p = graph.pos.get(dragNodeId);
+      const stageRect = stage.getBoundingClientRect();
+      const svgRect = svg.getBoundingClientRect();
+      if (p && stageRect.width && stageRect.height) {
+        const pad = 6;
+        const nodeScreenW = p.w * zoom;
+        const nodeScreenH = p.h * zoom;
+        const minScreenX = nodeScreenW <= stageRect.width - pad * 2
+          ? stageRect.left + pad
+          : stageRect.left - nodeScreenW + 48;
+        const maxScreenX = nodeScreenW <= stageRect.width - pad * 2
+          ? stageRect.right - nodeScreenW - pad
+          : stageRect.right - 48;
+        const minScreenY = nodeScreenH <= stageRect.height - pad * 2
+          ? stageRect.top + pad
+          : stageRect.top - nodeScreenH + 36;
+        const maxScreenY = nodeScreenH <= stageRect.height - pad * 2
+          ? stageRect.bottom - nodeScreenH - pad
+          : stageRect.bottom - 36;
+        const clampedScreenX = Math.max(minScreenX, Math.min(maxScreenX, svgRect.left + nextX * zoom));
+        const clampedScreenY = Math.max(minScreenY, Math.min(maxScreenY, svgRect.top + nextY * zoom));
+        nextX = (clampedScreenX - svgRect.left) / zoom;
+        nextY = (clampedScreenY - svgRect.top) / zoom;
+      }
+      graph.moveNode(dragNodeId, nextX, nextY, dragNodeEl);
+      return;
+    }
+    if (dragMode === 'pan') {
+      panX = startPanX + (e.clientX - startClientX);
+      panY = startPanY + (e.clientY - startClientY);
+      clampPan();
+      scheduleTransform();
+    }
+  });
+
+  const endDrag = (e) => {
+    if (!dragMode) return;
+    if (dragNodeEl) dragNodeEl.classList.remove('is-dragging-node');
+    stage.classList.remove('is-panning');
+    try { stage.releasePointerCapture?.(e.pointerId); } catch {}
+    dragMode = null;
+    dragNodeEl = null;
+    dragNodeId = '';
+  };
+  stage.addEventListener('pointerup', endDrag);
+  stage.addEventListener('pointercancel', endDrag);
 }
 
 function renderFlowchartSvg(code) {
@@ -196,17 +580,18 @@ function renderFlowchartSvg(code) {
     byLayer[l].push(n);
   }
 
-  // Measure nodes
+  // Measure nodes with automatic line wrapping so text never overflows the box
   const pos = new Map();
-  const PAD = 24;
-  const GAP_X = isHoriz ? 58 : 28;
-  const GAP_Y = isHoriz ? 24 : 52;
+  const PAD = 32;
+  const GAP_X = isHoriz ? 74 : 36;
+  const GAP_Y = isHoriz ? 28 : 58;
   for (const n of nodes.values()) {
-    const labelLines = n.label.split('\n');
-    const maxChars = Math.max(...labelLines.map(s => [...s].reduce((acc, ch) => acc + (ch.charCodeAt(0) > 255 ? 1.85 : 1), 0)));
-    n.w = Math.max(88, Math.min(240, Math.round(maxChars * 7.8 + 28)));
-    n.h = Math.max(38, labelLines.length * 18 + 20);
-    if (n.shape === 'diamond') { n.w = Math.max(n.w + 22, 108); n.h = Math.max(n.h + 14, 52); }
+    const wrapped = wrapMermaidLabelLines(n.label, n.shape === 'diamond' ? 20 : 28);
+    n.wrappedLines = wrapped;
+    const maxUnits = Math.max(...wrapped.map(measureTextUnits), 4);
+    n.w = Math.max(96, Math.round(maxUnits * 7.6 + 34));
+    n.h = Math.max(40, wrapped.length * 19 + 20);
+    if (n.shape === 'diamond') { n.w = Math.max(n.w + 34, 126); n.h = Math.max(n.h + 18, 56); }
   }
 
   let totalW = 0;
@@ -261,47 +646,21 @@ function renderFlowchartSvg(code) {
   defs.append(marker);
   svg.append(defs);
 
-  // Draw edges
+  // Draw edges (smart curved parallel edges + collision-free labels)
   const edgesG = svgEl('g', { class: 'mm-edges' });
-  for (const e of edges) {
-    const a = pos.get(e.from);
-    const b = pos.get(e.to);
-    if (!a || !b) continue;
-    let x1, y1, x2, y2, d;
-    if (!isHoriz) {
-      const down = b.cy >= a.cy;
-      x1 = a.cx; y1 = down ? a.y + a.h : a.y;
-      x2 = b.cx; y2 = down ? b.y : b.y + b.h;
-      const midY = (y1 + y2) / 2;
-      d = `M ${x1} ${y1} C ${x1} ${midY}, ${x2} ${midY}, ${x2} ${y2}`;
-    } else {
-      const right = b.cx >= a.cx;
-      x1 = right ? a.x + a.w : a.x; y1 = a.cy;
-      x2 = right ? b.x : b.x + b.w; y2 = b.cy;
-      const midX = (x1 + x2) / 2;
-      d = `M ${x1} ${y1} C ${midX} ${y1}, ${midX} ${y2}, ${x2} ${y2}`;
-    }
-    edgesG.append(svgEl('path', {
-      d,
-      class: 'mm-edge' + (e.dashed ? ' is-dashed' : '') + (e.thick ? ' is-thick' : ''),
-      'marker-end': `url(#${markerId})`
-    }));
-    if (e.label) {
-      const lx = (x1 + x2) / 2;
-      const ly = (y1 + y2) / 2;
-      const lw = Math.max(30, e.label.length * 8 + 12);
-      edgesG.append(svgEl('rect', { x: lx - lw / 2, y: ly - 10, width: lw, height: 20, rx: 6, class: 'mm-edge-label-bg' }));
-      edgesG.append(svgEl('text', { x: lx, y: ly + 4, 'text-anchor': 'middle', class: 'mm-edge-label' }, e.label));
-    }
-  }
+  const updateEdges = () => redrawSmartEdges(edgesG, edges, pos, markerId, { isHoriz });
+  updateEdges();
   svg.append(edgesG);
 
-  // Draw nodes
+  // Draw draggable nodes
   const nodesG = svgEl('g', { class: 'mm-nodes' });
+  const initialPos = new Map();
+  const nodeEls = new Map();
   for (const n of nodes.values()) {
     const p = pos.get(n.id);
     if (!p) continue;
-    const g = svgEl('g', { class: 'mm-node mm-shape-' + n.shape });
+    initialPos.set(n.id, { x: p.x, y: p.y });
+    const g = svgEl('g', { class: 'mm-node mm-draggable-node mm-shape-' + n.shape, 'data-node-id': n.id });
     if (n.shape === 'diamond') {
       const pts = `${p.cx},${p.y} ${p.x + p.w},${p.cy} ${p.cx},${p.y + p.h} ${p.x},${p.cy}`;
       g.append(svgEl('polygon', { points: pts, class: 'mm-node-box' }));
@@ -309,14 +668,43 @@ function renderFlowchartSvg(code) {
       const rx = n.shape === 'circle' || n.shape === 'stadium' ? Math.round(p.h / 2) : n.shape === 'round' ? 12 : 7;
       g.append(svgEl('rect', { x: p.x, y: p.y, width: p.w, height: p.h, rx, class: 'mm-node-box' }));
     }
-    const labelLines = n.label.split('\n');
-    const startY = p.cy - ((labelLines.length - 1) * 16) / 2 + 4.5;
+    const labelLines = n.wrappedLines || wrapMermaidLabelLines(n.label);
+    const startY = p.cy - ((labelLines.length - 1) * 19) / 2 + 4.5;
     labelLines.forEach((ln, idx) => {
-      g.append(svgEl('text', { x: p.cx, y: startY + idx * 16, 'text-anchor': 'middle', class: 'mm-node-text' }, ln));
+      g.append(svgEl('text', { x: p.cx, y: startY + idx * 19, 'text-anchor': 'middle', class: 'mm-node-text' }, ln));
     });
+    nodeEls.set(n.id, g);
     nodesG.append(g);
   }
   svg.append(nodesG);
+  svg.__mmGraph = {
+    pos,
+    moveNode(id, nextX, nextY, el) {
+      const p = pos.get(id);
+      const init = initialPos.get(id);
+      if (!p || !init) return;
+      p.x = nextX;
+      p.y = nextY;
+      p.cx = nextX + p.w / 2;
+      p.cy = nextY + p.h / 2;
+      const dx = nextX - init.x;
+      const dy = nextY - init.y;
+      (el || nodeEls.get(id))?.setAttribute('transform', `translate(${dx.toFixed(1)}, ${dy.toFixed(1)})`);
+      updateEdges();
+    },
+    resetNodes() {
+      for (const [id, init] of initialPos.entries()) {
+        const p = pos.get(id);
+        if (!p) continue;
+        p.x = init.x;
+        p.y = init.y;
+        p.cx = init.x + p.w / 2;
+        p.cy = init.y + p.h / 2;
+        nodeEls.get(id)?.removeAttribute('transform');
+      }
+      updateEdges();
+    }
+  };
   return { svg, kindLabel: 'Mermaid 流程图' };
 }
 
@@ -571,9 +959,9 @@ function renderStateSvg(code) {
   }
   const sortedLevels = [...groups.keys()].sort((a, b) => a - b);
 
-  const PAD = 28;
-  const GAP_X = 56;
-  const GAP_Y = 52;
+  const PAD = 38;
+  const GAP_X = 96;
+  const GAP_Y = 86;
   const pos = new Map();
   for (const n of nodes.values()) {
     if (n.shape === 'state-start' || n.shape === 'state-end') {
@@ -637,61 +1025,62 @@ function renderStateSvg(code) {
   defs.append(marker);
   svg.append(defs);
 
-  for (const e of edges) {
-    const a = pos.get(e.from);
-    const b = pos.get(e.to);
-    if (!a || !b) continue;
-    let d, lx, ly;
-    if (e.from === e.to) {
-      const rx = a.x + a.w;
-      const ry = a.y + a.h / 2;
-      d = `M ${rx} ${ry - 8} C ${rx + 36} ${ry - 24}, ${rx + 36} ${ry + 24}, ${rx} ${ry + 8}`;
-      lx = rx + 32;
-      ly = ry;
-    } else if (isHoriz) {
-      const x1 = a.x + a.w;
-      const y1 = a.y + a.h / 2;
-      const x2 = b.x;
-      const y2 = b.y + b.h / 2;
-      const mx = (x1 + x2) / 2;
-      d = `M ${x1} ${y1} C ${mx} ${y1}, ${mx} ${y2}, ${x2} ${y2}`;
-      lx = mx;
-      ly = (y1 + y2) / 2 - 6;
-    } else {
-      const x1 = a.x + a.w / 2;
-      const y1 = a.y + a.h;
-      const x2 = b.x + b.w / 2;
-      const y2 = b.y;
-      const my = (y1 + y2) / 2;
-      d = `M ${x1} ${y1} C ${x1} ${my}, ${x2} ${my}, ${x2} ${y2}`;
-      lx = (x1 + x2) / 2;
-      ly = my - 5;
-    }
-    svg.append(svgEl('path', { d, class: 'mm-edge', 'marker-end': `url(#${markerId})` }));
-    if (e.label) {
-      svg.append(svgEl('text', { x: lx, y: ly, 'text-anchor': 'middle', class: 'mm-edge-label' }, e.label.slice(0, 24)));
-    }
-  }
+  const edgesG = svgEl('g', { class: 'mm-edges' });
+  const updateEdges = () => redrawSmartEdges(edgesG, edges, pos, markerId, { isHoriz });
+  updateEdges();
+  svg.append(edgesG);
 
+  const nodesG = svgEl('g', { class: 'mm-nodes' });
+  const initialPos = new Map();
+  const nodeEls = new Map();
   for (const [id, n] of nodes.entries()) {
     const p = pos.get(id);
     if (!p) continue;
+    initialPos.set(id, { x: p.x, y: p.y });
     const cx = p.x + p.w / 2;
     const cy = p.y + p.h / 2;
+    const g = svgEl('g', { class: 'mm-node mm-draggable-node', 'data-node-id': id });
     if (n.shape === 'state-start') {
-      svg.append(svgEl('circle', { cx, cy, r: 9, class: 'mm-state-start' }));
+      g.append(svgEl('circle', { cx, cy, r: 9, class: 'mm-state-start' }));
     } else if (n.shape === 'state-end') {
-      svg.append(svgEl('circle', { cx, cy, r: 10, class: 'mm-state-end-outer' }));
-      svg.append(svgEl('circle', { cx, cy, r: 5.5, class: 'mm-state-start' }));
+      g.append(svgEl('circle', { cx, cy, r: 10, class: 'mm-state-end-outer' }));
+      g.append(svgEl('circle', { cx, cy, r: 5.5, class: 'mm-state-start' }));
     } else {
-      svg.append(svgEl('rect', { x: p.x, y: p.y, width: p.w, height: p.h, rx: 10, class: 'mm-node-box' }));
+      g.append(svgEl('rect', { x: p.x, y: p.y, width: p.w, height: p.h, rx: 10, class: 'mm-node-box' }));
       const tLines = n.label.split('\n');
       const startY = cy - ((tLines.length - 1) * 16) / 2 + 4;
       tLines.forEach((tl, idx) => {
-        svg.append(svgEl('text', { x: cx, y: startY + idx * 16, 'text-anchor': 'middle', class: 'mm-node-text' }, tl.slice(0, 24)));
+        g.append(svgEl('text', { x: cx, y: startY + idx * 16, 'text-anchor': 'middle', class: 'mm-node-text' }, tl.slice(0, 24)));
       });
     }
+    nodeEls.set(id, g);
+    nodesG.append(g);
   }
+  svg.append(nodesG);
+  svg.__mmGraph = {
+    pos,
+    moveNode(id, nextX, nextY, el) {
+      const p = pos.get(id);
+      const init = initialPos.get(id);
+      if (!p || !init) return;
+      p.x = nextX;
+      p.y = nextY;
+      const dx = nextX - init.x;
+      const dy = nextY - init.y;
+      (el || nodeEls.get(id))?.setAttribute('transform', `translate(${dx.toFixed(1)}, ${dy.toFixed(1)})`);
+      updateEdges();
+    },
+    resetNodes() {
+      for (const [id, init] of initialPos.entries()) {
+        const p = pos.get(id);
+        if (!p) continue;
+        p.x = init.x;
+        p.y = init.y;
+        nodeEls.get(id)?.removeAttribute('transform');
+      }
+      updateEdges();
+    }
+  };
 
   return { svg, kindLabel: 'Mermaid 状态图' };
 }
@@ -751,21 +1140,22 @@ function openMermaidModal(svgNode, titleLabel, rawCode, opts = {}) {
 
   const stage = document.createElement('div');
   stage.className = 'md-mermaid-modal-stage';
-  const cloned = svgNode.cloneNode(true);
-  stage.append(cloned);
+  const fresh = renderFlowchartSvg(rawCode) || renderSequenceSvg(rawCode) || renderPieSvg(rawCode) || renderStateSvg(rawCode);
+  const modalSvg = fresh?.svg || svgNode.cloneNode(true);
+  stage.append(modalSvg);
 
-  const applyZoom = (next) => {
-    zoom = Math.max(0.4, Math.min(3, Math.round(next * 100) / 100));
-    zoomLbl.textContent = Math.round(zoom * 100) + '%';
-    cloned.style.transform = zoom === 1 ? '' : `scale(${zoom})`;
-    cloned.style.transformOrigin = 'top left';
-  };
-  zoomOutBtn.onclick = () => applyZoom(zoom - 0.2);
-  zoomLbl.onclick = () => applyZoom(1);
-  zoomInBtn.onclick = () => applyZoom(zoom + 0.2);
+  let controller = null;
+  attachMermaidInteractivity(stage, modalSvg, {
+    isModal: true,
+    onZoomChange: (z) => { zoom = z; zoomLbl.textContent = Math.round(z * 100) + '%'; },
+    onResetRef: (ctrl) => { controller = ctrl; }
+  });
+  zoomOutBtn.onclick = () => controller?.setZoom(zoom - 0.2);
+  zoomLbl.onclick = () => controller?.resetAll();
+  zoomInBtn.onclick = () => controller?.setZoom(zoom + 0.2);
   copySvgBtn.onclick = async () => {
     try {
-      const svgStr = new XMLSerializer().serializeToString(svgNode);
+      const svgStr = new XMLSerializer().serializeToString(modalSvg);
       if (opts.onCopy) await opts.onCopy(svgStr);
       else await navigator.clipboard.writeText(svgStr);
       copySvgBtn.textContent = '已复制';
@@ -856,16 +1246,16 @@ function createMermaidBlock(code, opts = {}) {
   stage.className = 'md-mermaid-stage';
   stage.append(rendered.svg);
 
-  const applyZoom = (next) => {
-    zoom = Math.max(0.5, Math.min(2.4, Math.round(next * 100) / 100));
-    zoomResetBtn.textContent = Math.round(zoom * 100) + '%';
-    rendered.svg.style.transform = zoom === 1 ? '' : `scale(${zoom})`;
-    rendered.svg.style.transformOrigin = 'top center';
-  };
-  zoomOutBtn.onclick = () => applyZoom(zoom - 0.2);
-  zoomResetBtn.onclick = () => applyZoom(1);
-  zoomInBtn.onclick = () => applyZoom(zoom + 0.2);
-  fsBtn.onclick = () => openMermaidModal(rendered.svg, rendered.kindLabel, code, opts);
+  let cardCtrl = null;
+  attachMermaidInteractivity(stage, rendered.svg, {
+    isModal: false,
+    onZoomChange: (z) => { zoom = z; zoomResetBtn.textContent = Math.round(z * 100) + '%'; },
+    onResetRef: (ctrl) => { cardCtrl = ctrl; }
+  });
+  zoomOutBtn.onclick = () => cardCtrl?.setZoom(zoom - 0.2);
+  zoomResetBtn.onclick = () => cardCtrl?.resetAll();
+  zoomInBtn.onclick = () => cardCtrl?.setZoom(zoom + 0.2);
+  fsBtn.onclick = () => openMermaidModal(rendered.svg, rendered.kindLabel, trimmed, opts);
   copySvgBtn.onclick = async () => {
     try {
       const svgStr = new XMLSerializer().serializeToString(rendered.svg);
@@ -1429,6 +1819,14 @@ export function createCodeBlock(code, lang = '', { onCopy } = {}) {
   const actions = document.createElement('div');
   actions.className = 'md-code-actions';
 
+  const resetBtn = document.createElement('button');
+  resetBtn.type = 'button';
+  resetBtn.className = 'md-code-btn md-code-reset-btn';
+  resetBtn.title = '恢复原文';
+  resetBtn.setAttribute('aria-label', '恢复原文');
+  resetBtn.hidden = true;
+  resetBtn.append(icon('refresh-outline', { size: 14 }));
+
   const wrapBtn = document.createElement('button');
   wrapBtn.type = 'button';
   wrapBtn.className = 'md-code-btn';
@@ -1442,15 +1840,35 @@ export function createCodeBlock(code, lang = '', { onCopy } = {}) {
   copyBtn.title = '复制代码';
   copyBtn.append(icon('copy-outline', { size: 14 }));
 
-  actions.append(wrapBtn, copyBtn);
+  actions.append(resetBtn, wrapBtn, copyBtn);
   banner.append(langEl, actions);
   bannerWrap.append(banner);
 
   const pre = document.createElement('pre');
   pre.className = 'md-code-pre';
   const codeEl = document.createElement('code');
+  codeEl.setAttribute('contenteditable', 'plaintext-only');
+  if (!codeEl.isContentEditable) codeEl.contentEditable = 'true';
+  codeEl.spellcheck = false;
   codeEl.append(highlightCode(code, lang));
   pre.append(codeEl);
+
+  let isEdited = false;
+  const getCurrentCode = () => (isEdited ? String(codeEl.textContent ?? '') : code);
+  const syncEditedState = () => {
+    const cur = String(codeEl.textContent ?? '');
+    isEdited = cur !== code;
+    resetBtn.hidden = !isEdited;
+    wrap.classList.toggle('is-edited', isEdited);
+  };
+  codeEl.addEventListener('input', syncEditedState);
+
+  resetBtn.onclick = () => {
+    codeEl.replaceChildren(highlightCode(code, lang));
+    isEdited = false;
+    resetBtn.hidden = true;
+    wrap.classList.remove('is-edited');
+  };
 
   wrapBtn.onclick = () => {
     const next = !pre.classList.contains('is-wrapped');
@@ -1458,12 +1876,13 @@ export function createCodeBlock(code, lang = '', { onCopy } = {}) {
     wrapBtn.setAttribute('aria-pressed', String(next));
   };
   copyBtn.onclick = async () => {
+    const textToCopy = getCurrentCode();
     let ok = false;
     if (onCopy) {
-      ok = (await onCopy(code)) !== false;
+      ok = (await onCopy(textToCopy)) !== false;
     } else {
       try {
-        await navigator.clipboard.writeText(code);
+        await navigator.clipboard.writeText(textToCopy);
         ok = true;
       } catch {
         ok = false;
@@ -1749,6 +2168,17 @@ function renderInline(parent, text, opts) {
       }
     }
 
+    // HTML explicit line break <br> / <br/> / <br /> (frequently emitted inside GFM table cells)
+    if (text[i] === '<') {
+      const brMatch = text.slice(i).match(/^<br\s*\/?>/i);
+      if (brMatch) {
+        flush();
+        parent.append(document.createElement('br'));
+        i += brMatch[0].length;
+        continue;
+      }
+    }
+
     // Hard line break (two spaces before \n or \n)
     if (text[i] === '\n') {
       flush();
@@ -1766,8 +2196,280 @@ function renderInline(parent, text, opts) {
 function splitTableRow(line) {
   let s = line.trim();
   if (s.startsWith('|')) s = s.slice(1);
-  if (s.endsWith('|')) s = s.slice(0, -1);
-  return s.split('|').map(cell => cell.trim());
+  if (s.endsWith('|') && !s.endsWith('\\|')) s = s.slice(0, -1);
+  const cells = [];
+  let cur = '';
+  let inCode = false;
+  for (let i = 0; i < s.length; i++) {
+    const ch = s[i];
+    if (ch === '\\' && i + 1 < s.length && (s[i + 1] === '|' || s[i + 1] === '\\' || s[i + 1] === '`')) {
+      cur += ch + s[i + 1];
+      i++;
+      continue;
+    }
+    if (ch === '`') {
+      inCode = !inCode;
+      cur += ch;
+      continue;
+    }
+    if (ch === '|' && !inCode) {
+      cells.push(cur.trim());
+      cur = '';
+      continue;
+    }
+    cur += ch;
+  }
+  cells.push(cur.trim());
+  return cells;
+}
+
+function stripCellMarkdownPlain(raw) {
+  return String(raw || '')
+    .replace(/<br\s*\/?>/gi, '\n')
+    .replace(/!\[([^\]]*)\]\([^)]*\)/g, '$1')
+    .replace(/\[([^\]]+)\]\([^)]*\)/g, '$1')
+    .replace(/[`*_~]/g, '')
+    .replace(/\\([|`*_~\\])/g, '$1')
+    .trim();
+}
+
+function visualLineUnits(str) {
+  let w = 0;
+  for (const ch of str) {
+    w += ch.codePointAt(0) > 0x2e7f ? 1.85 : 1;
+  }
+  return w;
+}
+
+function computeAdaptiveColumnSpecs(headers, bodyRows) {
+  const colCount = headers.length;
+  if (!colCount) return [];
+  const rawWeights = [];
+  const kinds = [];
+
+  for (let c = 0; c < colCount; c++) {
+    const headPlain = stripCellMarkdownPlain(headers[c] || '');
+    const headMaxLine = Math.max(2, ...headPlain.split('\n').map(visualLineUnits));
+    let maxCellLine = headMaxLine;
+    let sumUnits = headMaxLine;
+    let sampleCount = 1;
+
+    for (const r of bodyRows) {
+      const plain = stripCellMarkdownPlain(r[c] ?? '');
+      if (!plain) continue;
+      const longestLine = Math.max(0, ...plain.split('\n').map(visualLineUnits));
+      if (longestLine > maxCellLine) maxCellLine = longestLine;
+      sumUnits += Math.min(longestLine, 96);
+      sampleCount++;
+    }
+
+    const avgUnits = sumUnits / sampleCount;
+    const effectiveUnits = maxCellLine * 0.55 + avgUnits * 0.45;
+    let kind = 'medium';
+    if (colCount <= 7 && maxCellLine <= 16 && headMaxLine <= 12) {
+      kind = 'short';
+    } else if (maxCellLine >= 28 || avgUnits >= 20) {
+      kind = 'long';
+    }
+    kinds.push(kind);
+    // Damped power curve so long prose columns get generous space without starving short columns
+    rawWeights.push(Math.max(4, Math.pow(Math.max(3, effectiveUnits), 0.68)));
+  }
+
+  // If every column was classified 'short', let them share proportionally rather than collapsing
+  if (kinds.every((k) => k === 'short')) {
+    for (let i = 0; i < kinds.length; i++) kinds[i] = 'medium';
+  }
+
+  const totalWeight = rawWeights.reduce((a, b) => a + b, 0) || 1;
+  const minPct = colCount >= 7 ? 7 : colCount >= 5 ? 9 : 11;
+  const maxPct = colCount === 2 ? 78 : colCount === 3 ? 64 : 52;
+
+  const pcts = rawWeights.map((w) => Math.max(minPct, Math.min(maxPct, (w / totalWeight) * 100)));
+  const pctSum = pcts.reduce((a, b) => a + b, 0) || 100;
+
+  return headers.map((_, idx) => ({
+    kind: kinds[idx],
+    widthPct: Math.round((pcts[idx] / pctSum) * 1000) / 10
+  }));
+}
+
+function formatTableAsTsv(headers, bodyRows) {
+  const clean = (v) => stripCellMarkdownPlain(v).replace(/\t/g, '  ').replace(/\n+/g, ' / ');
+  const lines = [headers.map(clean).join('\t')];
+  for (const r of bodyRows) {
+    const row = [];
+    for (let i = 0; i < headers.length; i++) row.push(clean(r[i] ?? ''));
+    lines.push(row.join('\t'));
+  }
+  return lines.join('\n');
+}
+
+function openTableModal(tableNode, headers, bodyRows, opts = {}) {
+  let dlg = document.getElementById('md-table-modal');
+  if (!dlg) {
+    dlg = document.createElement('dialog');
+    dlg.id = 'md-table-modal';
+    dlg.className = 'md-mermaid-modal';
+    dlg.addEventListener('click', (e) => {
+      if (e.target === dlg) dlg.close();
+    });
+    document.body.append(dlg);
+  }
+  dlg.replaceChildren();
+
+  const box = document.createElement('div');
+  box.className = 'md-mermaid-modal-box md-table-modal-box';
+
+  const head = document.createElement('div');
+  head.className = 'md-mermaid-modal-head';
+  const titleEl = document.createElement('strong');
+  titleEl.textContent = `表格全屏视图（${headers.length} 列 × ${bodyRows.length} 行）`;
+
+  const controls = document.createElement('div');
+  controls.className = 'md-mermaid-modal-controls';
+
+  const copyBtn = document.createElement('button');
+  copyBtn.type = 'button';
+  copyBtn.className = 'md-mermaid-toggle';
+  copyBtn.textContent = '复制表格';
+  copyBtn.onclick = async () => {
+    const tsv = formatTableAsTsv(headers, bodyRows);
+    let ok = false;
+    if (opts.onCopy) ok = (await opts.onCopy(tsv)) !== false;
+    else {
+      try { await navigator.clipboard.writeText(tsv); ok = true; } catch {}
+    }
+    if (ok) {
+      copyBtn.textContent = '已复制';
+      setTimeout(() => { copyBtn.textContent = '复制表格'; }, 1400);
+    }
+  };
+
+  const closeBtn = document.createElement('button');
+  closeBtn.type = 'button';
+  closeBtn.className = 'md-code-btn';
+  closeBtn.title = '关闭 (Esc)';
+  closeBtn.append(icon('close-outline', { size: 15 }));
+  closeBtn.onclick = () => dlg.close();
+
+  controls.append(copyBtn, closeBtn);
+  head.append(titleEl, controls);
+
+  const stage = document.createElement('div');
+  stage.className = 'md-table-modal-stage';
+  stage.append(tableNode.cloneNode(true));
+
+  box.append(head, stage);
+  dlg.append(box);
+  if (!dlg.open) dlg.showModal();
+}
+
+function createAdaptiveTableBlock(headers, aligns, bodyRows, opts = {}) {
+  const colCount = headers.length;
+  const rowCount = bodyRows.length;
+  const specs = computeAdaptiveColumnSpecs(headers, bodyRows);
+
+  const card = document.createElement('div');
+  card.className = 'md-table-card'
+    + (colCount >= 7 ? ' md-table-ultra' : colCount >= 5 ? ' md-table-dense' : '');
+
+  const table = document.createElement('table');
+  const colgroup = document.createElement('colgroup');
+  specs.forEach((sp) => {
+    const col = document.createElement('col');
+    if (sp.kind !== 'short') {
+      col.style.width = `${sp.widthPct}%`;
+    }
+    colgroup.append(col);
+  });
+  table.append(colgroup);
+
+  const thead = document.createElement('thead');
+  const trHead = document.createElement('tr');
+  headers.forEach((cell, idx) => {
+    const th = document.createElement('th');
+    th.dataset.colKind = specs[idx]?.kind || 'medium';
+    if (aligns[idx] && aligns[idx] !== 'left') th.style.textAlign = aligns[idx];
+    renderInline(th, cell, opts);
+    trHead.append(th);
+  });
+  thead.append(trHead);
+
+  const tbody = document.createElement('tbody');
+  for (const r of bodyRows) {
+    const tr = document.createElement('tr');
+    for (let idx = 0; idx < colCount; idx++) {
+      const td = document.createElement('td');
+      td.dataset.colKind = specs[idx]?.kind || 'medium';
+      if (aligns[idx] && aligns[idx] !== 'left') td.style.textAlign = aligns[idx];
+      renderInline(td, r[idx] ?? '', opts);
+      tr.append(td);
+    }
+    tbody.append(tr);
+  }
+  table.append(thead, tbody);
+
+  const scroll = document.createElement('div');
+  scroll.className = 'md-table-scroll';
+  scroll.append(table);
+
+  if (!opts.compact) {
+    const toolbar = document.createElement('div');
+    toolbar.className = 'md-table-toolbar';
+
+    const meta = document.createElement('span');
+    meta.className = 'md-table-meta';
+    meta.textContent = `${colCount} 列 · ${rowCount} 行`;
+
+    const actions = document.createElement('div');
+    actions.className = 'md-table-actions';
+
+    if (rowCount >= 8) {
+      const heightBtn = document.createElement('button');
+      heightBtn.type = 'button';
+      heightBtn.className = 'md-mermaid-toggle';
+      heightBtn.textContent = '展开全部行';
+      heightBtn.title = '切换表格高度自适应上限 / 展开全部行';
+      heightBtn.onclick = () => {
+        const expanded = card.classList.toggle('is-height-expanded');
+        heightBtn.textContent = expanded ? '收起高度' : '展开全部行';
+      };
+      actions.append(heightBtn);
+    }
+
+    const copyBtn = document.createElement('button');
+    copyBtn.type = 'button';
+    copyBtn.className = 'md-code-btn';
+    copyBtn.title = '复制表格数据（可直接粘贴到 Excel / 飞书 / Numbers）';
+    copyBtn.append(icon('copy-outline', { size: 13 }));
+    copyBtn.onclick = async () => {
+      const tsv = formatTableAsTsv(headers, bodyRows);
+      let ok = false;
+      if (opts.onCopy) ok = (await opts.onCopy(tsv)) !== false;
+      else {
+        try { await navigator.clipboard.writeText(tsv); ok = true; } catch {}
+      }
+      if (ok) {
+        copyBtn.replaceChildren(icon('check-outline', { size: 13 }));
+        setTimeout(() => copyBtn.replaceChildren(icon('copy-outline', { size: 13 })), 1500);
+      }
+    };
+
+    const fsBtn = document.createElement('button');
+    fsBtn.type = 'button';
+    fsBtn.className = 'md-code-btn';
+    fsBtn.title = '全屏查看表格';
+    fsBtn.append(icon('fullscreen-outline', { size: 13 }));
+    fsBtn.onclick = () => openTableModal(table, headers, bodyRows, opts);
+
+    actions.append(copyBtn, fsBtn);
+    toolbar.append(meta, actions);
+    card.append(toolbar);
+  }
+
+  card.append(scroll);
+  return card;
 }
 
 function isTableSeparator(line) {
@@ -1958,16 +2660,17 @@ function parseBlocks(container, lines, opts) {
         i++;
       }
       const firstLine = (quoteLines[0] || '').trim();
-      const alertMatch = firstLine.match(/^\[!(NOTE|TIP|IMPORTANT|WARNING|CAUTION)\]$/i);
+      const alertMatch = firstLine.match(/^\[!(NOTE|TIP|IMPORTANT|WARNING|CAUTION)\](?:\s+(.+))?$/i);
       if (alertMatch) {
         const kind = alertMatch[1].toLowerCase();
         const alertTitles = { note: '说明', tip: '提示', important: '重要', warning: '警告', caution: '注意' };
+        const customTitle = (alertMatch[2] || '').trim();
         const box = document.createElement('div');
         box.className = `md-alert md-alert-${kind}`;
         const title = document.createElement('div');
         title.className = 'md-alert-title';
         title.append(icon(kind === 'warning' || kind === 'caution' ? 'warning-triangle-outline' : 'info-outline', { size: 14 }));
-        title.append(document.createTextNode(alertTitles[kind] || alertMatch[1]));
+        title.append(document.createTextNode(customTitle || alertTitles[kind] || alertMatch[1]));
         box.append(title);
         const body = document.createElement('div');
         body.className = 'md-alert-body';
@@ -1992,32 +2695,7 @@ function parseBlocks(container, lines, opts) {
         bodyRows.push(splitTableRow(lines[i]));
         i++;
       }
-      const scroll = document.createElement('div');
-      scroll.className = 'md-table-scroll' + (headers.length >= 4 ? ' md-table-wide' : '');
-      const table = document.createElement('table');
-      const thead = document.createElement('thead');
-      const trHead = document.createElement('tr');
-      headers.forEach((cell, idx) => {
-        const th = document.createElement('th');
-        if (aligns[idx] && aligns[idx] !== 'left') th.style.textAlign = aligns[idx];
-        renderInline(th, cell, opts);
-        trHead.append(th);
-      });
-      thead.append(trHead);
-      const tbody = document.createElement('tbody');
-      for (const r of bodyRows) {
-        const tr = document.createElement('tr');
-        for (let idx = 0; idx < headers.length; idx++) {
-          const td = document.createElement('td');
-          if (aligns[idx] && aligns[idx] !== 'left') td.style.textAlign = aligns[idx];
-          renderInline(td, r[idx] ?? '', opts);
-          tr.append(td);
-        }
-        tbody.append(tr);
-      }
-      table.append(thead, tbody);
-      scroll.append(table);
-      container.append(scroll);
+      container.append(createAdaptiveTableBlock(headers, aligns, bodyRows, opts));
       continue;
     }
 

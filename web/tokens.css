@@ -742,6 +742,15 @@ body[data-ds-dark-theme] {
   --ui-btn-height-md: 30px;
   --ui-border-hairline: 0.5px solid var(--dsw-alias-border-l2);
 
+  /* Component Contract Tokens: Adaptive Markdown Tables */
+  --ui-table-radius: var(--ag-r-card);
+  --ui-table-max-height: clamp(240px, 56vh, 620px);
+  --ui-table-head-bg: var(--dsw-alias-bg-layer-2);
+  --ui-table-cell-pad-y: 8px;
+  --ui-table-cell-pad-x: 12px;
+  --ui-table-cell-pad-y-dense: 6px;
+  --ui-table-cell-pad-x-dense: 9px;
+
   /* Runtime CSS Custom Property Safe Defaults (overridden per-element in JS) */
   --sidebar-w: 240px;
   --rightbar-w: 0px;
@@ -853,4 +862,21 @@ body[data-ds-dark-theme] {
   --ui-badge-warn-fg: var(--dsw-static-amber-500);
   --ui-badge-danger-bg: color-mix(in srgb, var(--dsw-static-red-500) 16%, transparent);
   --ui-badge-danger-fg: var(--dsw-static-red-500);
+}
+
+/* ============================================================================
+   Unified Accent & Action Control Tokens (Design System Single Source of Truth)
+   ============================================================================ */
+:root {
+  --ag-accent: #3b82f6;
+  --ag-accent-hover: #2563eb;
+  --ag-accent-fg: #ffffff;
+  --ag-accent-glow: rgba(59, 130, 246, 0.32);
+}
+
+body[data-ds-dark-theme] {
+  --ag-accent: #4683ff;
+  --ag-accent-hover: #5b92ff;
+  --ag-accent-fg: #ffffff;
+  --ag-accent-glow: rgba(70, 131, 255, 0.36);
 }

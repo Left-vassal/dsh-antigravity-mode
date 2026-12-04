@@ -40,10 +40,8 @@ $('#toggle-sessions-top').append(icon('panel-left-outline', { size: 16 }));
 $('#toggle-sessions-inline').append(icon('panel-left-outline', { size: 16 }));
 $('#brand-spark').append(sparkIcon(22));
 $('#new-chat-icon').append(icon('new-chat-outline', { size: 14, weight: 'medium' }));
-$('#nav-skills-icon').append(icon('skill-outline', { size: 16 }));
-$('#nav-rules-icon').append(icon('shield-outline', { size: 16 }));
-$('#nav-mcp-icon').append(icon('layers-outline', { size: 16 }));
-$('#nav-automations-icon').append(icon('alarm-clock-outline', { size: 16 }));
+$('#nav-skills-icon')?.append(icon('skill-outline', { size: 16 }));
+$('#nav-automations-icon')?.append(icon('alarm-clock-outline', { size: 16 }));
 $('#tools-picker-icon').append(icon('layers-outline', { size: 13 }));
 $('#search-toggle').append(icon('search-outline', { size: 15 }));
 $('#search-clear').append(icon('close-fill', { size: 14 }));
@@ -65,7 +63,8 @@ $('#add-file').append(icon('plus-outline', { size: 14, weight: 'medium' }));
 $('#perm-chev').append(icon('chevron-down-outline', { size: 12 }));
 $('#model-chev').append(icon('chevron-down-outline', { size: 12 }));
 $('#drop-icon').append(icon('upload-outline', { size: 32 }));
-$('#close-settings').append(icon('close-outline', { size: 16 }));
+$('#close-settings')?.append(icon('close-outline', { size: 16 }));
+$('#settings-back-icon')?.append(icon('chevron-left-outline', { size: 14 }));
 $('#stop-action').append(stopSquareIcon(13));
 for (const span of document.querySelectorAll('#add-menu [data-mi]')) {
   span.append(icon(span.dataset.mi, { size: 15 }));
@@ -100,6 +99,8 @@ const DEFAULT_PREFS = {
   archiveFilter: 'hide', // hide | all | only
   voiceLanguage: 'auto', // auto | zh | en | yue | ja | ko
   voiceDeviceId: '',
+  voiceAiRefine: true,
+  voiceStripFillers: true,
   quotaAutoRefresh: true,
   fastMcpEnabled: true,
   autoChineseTitle: true,
@@ -461,13 +462,29 @@ function syncWindowDragRegions() {
   dragSyncRaf = 0;
   if (window.parent === window) return;
   const regions = [];
+  const openDialogs = [...document.querySelectorAll('dialog[open]')];
+  const settingsOnlyOpen = openDialogs.length === 1 && openDialogs[0]?.id === 'settings-dialog';
   const blocked = Boolean(
-    document.querySelector('dialog[open]') ||
+    (openDialogs.length > 0 && !settingsOnlyOpen) ||
     openPopovers.size > 0 ||
     ($('#drop-overlay') && !$('#drop-overlay').hidden) ||
     frame.classList.contains('is-dragging')
   );
-  if (!blocked) {
+  if (settingsOnlyOpen && !blocked) {
+    const pushSpan = (x1, x2, h = 44) => {
+      const left = Math.ceil(Math.max(0, x1));
+      const right = Math.floor(Math.min(window.innerWidth, x2));
+      if (right - left >= 24) regions.push({ x: left, y: 0, w: right - left, h });
+    };
+    const sideRect = $('#settings-dialog')?.querySelector('.settings-sidebar')?.getBoundingClientRect();
+    const mainRect = $('#settings-dialog')?.querySelector('.settings-main')?.getBoundingClientRect();
+    if (sideRect && sideRect.width > 0) {
+      pushSpan(Math.max(sideRect.left, 78), sideRect.right - 8, 36);
+    }
+    if (mainRect && mainRect.width > 0) {
+      pushSpan(mainRect.left + 8, mainRect.right - 12, 44);
+    }
+  } else if (!blocked) {
     const pushSpan = (x1, x2, h = 48) => {
       const left = Math.ceil(Math.max(0, x1));
       const right = Math.floor(Math.min(window.innerWidth, x2));
@@ -1270,7 +1287,7 @@ const voice = createVoiceController({
     updateControls();
     field.focus();
   },
-  onToast: (msg, tone) => showToast(msg, tone),
+  onToast: (msg, tone, opts) => showToast(msg, tone, opts),
   onInputChanged: () => {
     autoResizeInput();
     if (chat) recordDraftText(chat.id, $('#input').value);
@@ -1346,6 +1363,9 @@ const voice = createVoiceController({
   },
   getChatId: () => chat?.id || '',
   getTarget: () => ({ chatId: activeProjectHubPath ? '' : (chat?.id || ''), hubPath: activeProjectHubPath || '' }),
+  hasAttachments: (chatId) => {
+    try { return Boolean(refs.pendingFor(chatId || chat?.id || '').length); } catch { return false; }
+  },
   onError: (err, meta) => {
     lastHandledErrorToast = { text: err?.message || '', at: Date.now() };
     errorCenter?.handleError(err, meta);
@@ -1760,7 +1780,10 @@ function updateControls() {
     btn.replaceChildren(sendArrowIcon(15));
   }
 
-  $('#recover-session').hidden = running || changingView || !(chat?.interrupted || chat?.lastError);
+  const recoverBtn = $('#recover-session');
+  const canResume = Boolean(chat?.interrupted || chat?.resumable);
+  recoverBtn.hidden = running || changingView || !(canResume || chat?.lastError);
+  recoverBtn.title = canResume ? '重建 CLI 连接并继续刚才中断的任务' : '重建 CLI 连接';
   $('#input').readOnly = false;
   $('#input').placeholder = running
     ? `输入消息可${modeLabel(busyDefault)}，⌘+Enter ${modeLabel(busyAlt)}…`
@@ -1867,13 +1890,26 @@ $('#context-trigger').onclick = async () => {
       }
       pop.append(legend);
 
-      // Prompt Cache Hit Rate row
+      // Prompt Cache Hit Rate & Real Transcript Token Bill
       if (bd.cache) {
-        const cacheCard = domEl('div', 'ctx-cache-row');
-        const cLeft = domEl('span', 'ctx-cache-label', bd.cache.source === 'transcript' ? '前缀缓存命中率（实测）' : '前缀缓存命中率（估算）');
+        const cacheWrap = domEl('div', 'ctx-cache-card');
+        const cacheHead = domEl('div', 'ctx-cache-head');
+        const isReal = bd.cache.source === 'transcript';
+        const cLeft = domEl('span', 'ctx-cache-label', isReal ? '前缀缓存命中率（实测）' : '前缀缓存命中率（估算）');
         const cRight = domEl('strong', 'ctx-cache-val', `${bd.cache.hitRatePct}%`);
-        cacheCard.append(cLeft, cRight);
-        pop.append(cacheCard);
+        cacheHead.append(cLeft, cRight);
+        cacheWrap.append(cacheHead);
+        if (isReal) {
+          const parts = [
+            `缓存命中 ${formatCompactTokens(bd.cache.cachedTokens)}`,
+            `未缓存 ${formatCompactTokens(bd.cache.uncachedTokens ?? Math.max(0, bd.cache.totalInputTokens - bd.cache.cachedTokens))}`
+          ];
+          if (bd.cache.outputTokens > 0) parts.push(`输出 ${formatCompactTokens(bd.cache.outputTokens)}`);
+          if (bd.cache.modelCalls > 0) parts.push(`${bd.cache.modelCalls} 次调用`);
+          if (Number.isFinite(bd.cache.latestStepHitPct)) parts.push(`最新一步 ${bd.cache.latestStepHitPct}%`);
+          cacheWrap.append(domEl('div', 'ctx-cache-meta', parts.join(' · ')));
+        }
+        pop.append(cacheWrap);
       }
 
       // Per-turn token spark bars (latest 8 turns)
@@ -3649,6 +3685,9 @@ let turnNavPreviewOpened = false;
 let turnNavRailDelayTimer = null;
 let turnNavCardDelayTimer = null;
 let turnNavHideTimer = null;
+let turnNavEdgeScrollRaf = 0;
+let turnNavEdgeVelocity = 0;
+let turnNavLastPointer = null;
 let turnNavTurns = [];
 let activeTurnMsgIdx = -1;
 
@@ -3791,8 +3830,18 @@ function clearTurnNavPendingTimers() {
   }
 }
 
+function stopTurnNavEdgeScroll() {
+  if (turnNavEdgeScrollRaf) {
+    cancelAnimationFrame(turnNavEdgeScrollRaf);
+    turnNavEdgeScrollRaf = 0;
+  }
+  turnNavEdgeVelocity = 0;
+  turnNavLastPointer = null;
+}
+
 function hideTurnPreviewCard() {
   clearTurnNavPendingTimers();
+  stopTurnNavEdgeScroll();
   turnNavHoverIdx = -1;
   turnNavCandidateIdx = -1;
   turnNavRailEngaged = false;
@@ -4008,6 +4057,7 @@ function renderTurnNavigator() {
   turnNavTurns = userTurns;
   if (activeProjectHubPath || userTurns.length < 2) {
     clearTurnNavPendingTimers();
+    stopTurnNavEdgeScroll();
     host.hidden = true;
     host.replaceChildren();
     turnNavHoverIdx = -1;
@@ -4016,6 +4066,7 @@ function renderTurnNavigator() {
     turnNavPreviewOpened = false;
     return;
   }
+  stopTurnNavEdgeScroll();
   host.hidden = false;
   host.replaceChildren();
 
@@ -4024,6 +4075,7 @@ function renderTurnNavigator() {
     const tick = document.createElement('button');
     tick.type = 'button';
     tick.className = 'turn-tick';
+    tick.dataset.pos = String(posIdx);
     tick.setAttribute('aria-label', `第 ${t.num} 轮：${t.question.slice(0, 40)}`);
     tick.append(domEl('span', 'turn-tick-bar'));
     tick.onmouseenter = () => handleTurnTickEnter(posIdx);
@@ -4035,9 +4087,65 @@ function renderTurnNavigator() {
     rail.append(tick);
   });
 
+  const stepEdgeScroll = () => {
+    turnNavEdgeScrollRaf = 0;
+    if (!rail.isConnected || !turnNavEdgeVelocity) {
+      stopTurnNavEdgeScroll();
+      return;
+    }
+    const prevTop = rail.scrollTop;
+    rail.scrollTop = prevTop + turnNavEdgeVelocity;
+    if (rail.scrollTop === prevTop) {
+      stopTurnNavEdgeScroll();
+      return;
+    }
+    if (turnNavLastPointer) {
+      const hit = document.elementFromPoint(turnNavLastPointer.x, turnNavLastPointer.y)?.closest?.('.turn-tick');
+      if (hit && rail.contains(hit)) {
+        const nextPos = Number(hit.dataset.pos);
+        if (Number.isInteger(nextPos) && nextPos >= 0 && nextPos !== turnNavCandidateIdx) {
+          handleTurnTickEnter(nextPos);
+        }
+      }
+    }
+    turnNavEdgeScrollRaf = requestAnimationFrame(stepEdgeScroll);
+  };
+
+  rail.onmousemove = (e) => {
+    const maxScroll = rail.scrollHeight - rail.clientHeight;
+    if (maxScroll <= 2) {
+      stopTurnNavEdgeScroll();
+      return;
+    }
+    const rect = rail.getBoundingClientRect();
+    const edgeZone = Math.min(56, rect.height * 0.22);
+    const distTop = e.clientY - rect.top;
+    const distBottom = rect.bottom - e.clientY;
+    let velocity = 0;
+    if (distBottom < edgeZone && rail.scrollTop < maxScroll - 1) {
+      const ratio = Math.max(0, Math.min(1, (edgeZone - distBottom) / edgeZone));
+      velocity = 1.4 + ratio * ratio * 6.5;
+    } else if (distTop < edgeZone && rail.scrollTop > 1) {
+      const ratio = Math.max(0, Math.min(1, (edgeZone - distTop) / edgeZone));
+      velocity = -(1.4 + ratio * ratio * 6.5);
+    }
+    if (!velocity) {
+      stopTurnNavEdgeScroll();
+      return;
+    }
+    turnNavEdgeVelocity = velocity;
+    turnNavLastPointer = { x: e.clientX, y: e.clientY };
+    if (!turnNavEdgeScrollRaf) {
+      turnNavEdgeScrollRaf = requestAnimationFrame(stepEdgeScroll);
+    }
+  };
+
   const card = domEl('div', 'turn-preview-card');
   card.hidden = true;
-  card.onmouseenter = () => cancelHideTurnPreview();
+  card.onmouseenter = () => {
+    stopTurnNavEdgeScroll();
+    cancelHideTurnPreview();
+  };
   card.onmouseleave = () => scheduleHideTurnPreview();
 
   rail.onmouseenter = () => {
@@ -4052,7 +4160,10 @@ function renderTurnNavigator() {
       }, 300);
     }
   };
-  rail.onmouseleave = () => scheduleHideTurnPreview();
+  rail.onmouseleave = () => {
+    stopTurnNavEdgeScroll();
+    scheduleHideTurnPreview();
+  };
 
   host.append(rail, card);
 
@@ -4060,6 +4171,10 @@ function renderTurnNavigator() {
     activeTurnMsgIdx = userTurns[userTurns.length - 1].idx;
   }
   applyTurnTickStyles();
+  const activePos = userTurns.findIndex(t => t.idx === activeTurnMsgIdx);
+  if (activePos >= 0 && rail.scrollHeight > rail.clientHeight) {
+    rail.querySelectorAll('.turn-tick')[activePos]?.scrollIntoView({ block: 'nearest' });
+  }
   if (turnNavPreviewOpened && turnNavHoverIdx >= 0 && turnNavHoverIdx < userTurns.length) {
     showTurnPreviewAt(turnNavHoverIdx);
   }
@@ -4140,6 +4255,17 @@ function createMessageActions(msg, msgIdx, isLatest, isUser) {
     branchBtn.append(icon('branch-outline', { size: 15 }));
     branchBtn.onclick = () => void branchChatAt(msgIdx);
     row.append(branchBtn);
+
+    const wrenchBtn = document.createElement('button');
+    wrenchBtn.type = 'button';
+    wrenchBtn.className = 'msg-action-btn';
+    wrenchBtn.title = '快捷工具（待配置）';
+    wrenchBtn.setAttribute('aria-label', '快捷工具');
+    wrenchBtn.append(icon('wrench-outline', { size: 15 }));
+    wrenchBtn.onclick = () => {
+      // Reserved placeholder for future per-message tool actions
+    };
+    row.append(wrenchBtn);
 
     if (msg.meta?.model || msg.meta?.durationMs) {
       const meta = document.createElement('span');
@@ -4423,6 +4549,25 @@ function scrollTimelineToBottom() {
   updateScrollBottomBtn();
 }
 
+function scrollTimelineToLatestReply() {
+  const tl = $('#timeline');
+  const container = $('#messages');
+  if (!tl || !container) return;
+  const replies = container.querySelectorAll('article[data-role="assistant"]');
+  const latest = replies[replies.length - 1];
+  if (!latest) {
+    scrollTimelineToBottom();
+    return;
+  }
+  const tlRect = tl.getBoundingClientRect();
+  const elRect = latest.getBoundingClientRect();
+  const maxScroll = Math.max(0, tl.scrollHeight - tl.clientHeight);
+  const targetTop = tl.scrollTop + (elRect.top - tlRect.top) - 18;
+  tl.scrollTop = Math.max(0, Math.min(maxScroll, targetTop));
+  updateScrollBottomBtn();
+  syncActiveTurnFromScroll();
+}
+
 function ensureOlderTurnsBanner() {
   const tl = $('#timeline');
   const msgsEl = $('#messages');
@@ -4490,7 +4635,7 @@ async function loadOlderMessagesPage(targetChat, { fromIdx = null } = {}) {
   return p;
 }
 
-function renderMessages(forceRebuild = false, { scrollToBottom = false, preserveScrollAnchor = false } = {}) {
+function renderMessages(forceRebuild = false, { scrollToBottom = false, scrollToLatestReply = false, preserveScrollAnchor = false } = {}) {
   const container = $('#messages');
   const msgs = chat?.messages || [];
   const banner = ensureOlderTurnsBanner();
@@ -4552,7 +4697,13 @@ function renderMessages(forceRebuild = false, { scrollToBottom = false, preserve
 
   updateControls();
   renderTurnNavigator();
-  if (shouldScroll) {
+  if (scrollToLatestReply && !preserveScrollAnchor) {
+    scrollTimelineToLatestReply();
+    const targetChatId = chat?.id;
+    requestAnimationFrame(() => {
+      if (chat?.id === targetChatId) scrollTimelineToLatestReply();
+    });
+  } else if (shouldScroll) {
     scrollTimelineToBottom();
     if (scrollToBottom) {
       const targetChatId = chat?.id;
@@ -6076,15 +6227,15 @@ function appendSessionTree(container, items, baseDepth) {
 }
 
 const CHAT_COLOR_TAGS = [
-  { id: 'red', label: '红色' },
+  { id: 'red', label: '修复' },
   { id: 'orange', label: '橙色' },
-  { id: 'yellow', label: '黄色' },
+  { id: 'yellow', label: '文案' },
   { id: 'green', label: '绿色' },
   { id: 'blue', label: '蓝色' },
-  { id: 'purple', label: '紫色' },
+  { id: 'purple', label: '生图' },
   { id: 'gray', label: '灰色' }
 ];
-const CHAT_COLOR_AURORA = { id: 'aurora', label: '极光霓虹' };
+const CHAT_COLOR_AURORA = { id: 'aurora', label: '极光' };
 const ANIMATED_COLOR_TAGS = new Set([CHAT_COLOR_AURORA.id]);
 const COLOR_ANIM_CYCLE_MS = 7200; // Matches CSS --ag-color-anim-duration (7.2s)
 const CHAT_COLOR_LABEL_MAP = new Map([
@@ -6254,10 +6405,10 @@ function createSessionRow(item, indentLevel, { aiSubDepth = 0 } = {}) {
     dot.className = 'row-dot is-running';
     dot.title = '正在运行';
     slot.append(dot);
-  } else if (item.lastError || item.interrupted || failedChats.has(item.id)) {
+  } else if (item.lastError || item.interrupted || item.resumable || failedChats.has(item.id)) {
     const dot = document.createElement('span');
     dot.className = 'row-dot is-error';
-    dot.title = item.lastError || (item.interrupted ? '上次运行异常中断' : '运行失败');
+    dot.title = item.lastError || ((item.interrupted || item.resumable) ? '上次任务异常中断，点「重连 CLI」可自动继续' : '运行失败');
     slot.append(dot);
   } else if (completedChats.has(item.id)) {
     const dot = document.createElement('span');
@@ -6279,7 +6430,6 @@ function createSessionRow(item, indentLevel, { aiSubDepth = 0 } = {}) {
   const title = document.createElement('span');
   title.className = 'row-title';
   title.textContent = item.title || '新对话';
-  title.title = formatChatTitleTooltip(item);
 
   let swarmBadge = null;
   if (item.swarm?.active) {
@@ -6355,7 +6505,13 @@ function createSessionRow(item, indentLevel, { aiSubDepth = 0 } = {}) {
   if (draftBadge) row.append(draftBadge);
   row.append(title, actions);
   row.onclick = () => {
+    hoverCardSuppressedChatId = item.id;
+    hideSessionHoverCard(true);
     if (frame.classList.contains('is-drawer')) toggleSidebar(true);
+    if (!activeProjectHubPath && chat?.id === item.id && item.messagesLoaded !== false) {
+      if (window.innerWidth >= 760) $('#input')?.focus();
+      return;
+    }
     void openChatItem(item);
   };
   row.onkeydown = (e) => {
@@ -6363,10 +6519,274 @@ function createSessionRow(item, indentLevel, { aiSubDepth = 0 } = {}) {
   };
   row.oncontextmenu = (e) => {
     e.preventDefault();
+    hoverCardSuppressedChatId = item.id;
+    hideSessionHoverCard(true);
     showSessionMenu(e, item);
   };
+  row.addEventListener('pointerenter', () => scheduleSessionHoverCard(row, item));
+  row.addEventListener('pointerleave', () => {
+    if (row.isConnected && hoverCardSuppressedChatId === item.id) {
+      hoverCardSuppressedChatId = '';
+    }
+    scheduleHideSessionHoverCard();
+  });
   return row;
 }
+
+// --- Session Liquid Glass Hover Card & Plain-Language Topics Editor ---
+let hoverCardShowTimer = 0;
+let hoverCardHideTimer = 0;
+let hoverCardChatId = '';
+let hoverCardSuppressedChatId = '';
+let topicsEditTarget = null;
+let topicsEditDraft = [];
+
+function getDisplayTopics(item) {
+  if (Array.isArray(item?.topicTags) && item.topicTags.length) {
+    return item.topicTags.filter(Boolean);
+  }
+  const raw = [];
+  const seen = new Set();
+  const sources = [
+    ...(item?.title && item.title !== '新对话' ? [item.title] : []),
+    ...(Array.isArray(item?.titleHistory) ? item.titleHistory.slice().reverse() : [])
+  ];
+  const fillerRe = /^(?:(?:反重力|工作台|界面|系统|功能|对话)?(?:多项|全面|持续)?(?:优化|修复|改进|调整|升级|扩展))$/;
+  for (const src of sources) {
+    for (const part of String(src || '').split(/[与及、和/]+/).map(s => s.trim()).filter(Boolean)) {
+      if (fillerRe.test(part) || /多项(?:优化|修复|改进|调整|升级)$/.test(part) || part === '新对话') continue;
+      const k = part.toLowerCase();
+      if (seen.has(k)) continue;
+      seen.add(k);
+      raw.push(part);
+    }
+  }
+  const deduped = [];
+  for (const t of raw) {
+    if (!deduped.some(prev => prev === t || prev.includes(t) || t.includes(prev))) {
+      deduped.push(t);
+    }
+  }
+  return deduped;
+}
+
+function hideSessionHoverCard(immediate = false) {
+  clearTimeout(hoverCardShowTimer);
+  clearTimeout(hoverCardHideTimer);
+  const card = $('#session-hover-card');
+  if (!card) return;
+  if (immediate) {
+    card.hidden = true;
+    card.classList.remove('is-open');
+    hoverCardChatId = '';
+  } else {
+    scheduleHideSessionHoverCard();
+  }
+}
+
+function scheduleHideSessionHoverCard() {
+  clearTimeout(hoverCardShowTimer);
+  clearTimeout(hoverCardHideTimer);
+  hoverCardHideTimer = setTimeout(() => {
+    const card = $('#session-hover-card');
+    if (!card) return;
+    card.hidden = true;
+    card.classList.remove('is-open');
+    hoverCardChatId = '';
+  }, 150);
+}
+
+function scheduleSessionHoverCard(row, item) {
+  clearTimeout(hoverCardHideTimer);
+  clearTimeout(hoverCardShowTimer);
+  if (hoverCardSuppressedChatId && hoverCardSuppressedChatId !== item.id) {
+    hoverCardSuppressedChatId = '';
+  }
+  if (hoverCardSuppressedChatId === item.id) return;
+  if (openPopovers.size > 0 || sidebarDrag) return;
+  hoverCardShowTimer = setTimeout(() => {
+    if (!row.isConnected || hoverCardSuppressedChatId === item.id || openPopovers.size > 0 || sidebarDrag) return;
+    showSessionHoverCard(row, item);
+  }, 260);
+}
+
+function getDisplayTopicSummary(item) {
+  const s = String(item?.topicSummary || '').trim();
+  if (s) return s;
+  const title = String(item?.title || '').trim();
+  if (title && title !== '新对话') {
+    const firstSeg = title.split(/[与及、和/]+/)[0]?.trim() || title;
+    return firstSeg.length >= 4 ? firstSeg : title;
+  }
+  return '';
+}
+
+function showSessionHoverCard(row, item) {
+  const card = $('#session-hover-card');
+  if (!card || !item) return;
+  const fresh = chats.find(c => c.id === item.id) || item;
+  const colorTag = CHAT_COLOR_LABEL_MAP.has(fresh.colorTag) ? fresh.colorTag : '';
+  const summary = getDisplayTopicSummary(fresh);
+  const topics = getDisplayTopics(fresh);
+
+  card.replaceChildren();
+  const editBtn = document.createElement('button');
+  editBtn.type = 'button';
+  editBtn.className = 'shc-edit-btn';
+  editBtn.textContent = '编辑';
+  editBtn.onclick = (e) => {
+    e.stopPropagation();
+    hideSessionHoverCard(true);
+    openTopicsEditor(fresh);
+  };
+
+  if (colorTag) {
+    const head = domEl('div', 'shc-head');
+    const cat = domEl('span', 'shc-cat');
+    cat.dataset.colorTag = colorTag;
+    const dot = domEl('span', 'shc-dot' + (colorTag === CHAT_COLOR_AURORA.id ? ' is-aurora' : ''));
+    dot.setAttribute('aria-hidden', 'true');
+    cat.append(dot, document.createTextNode(CHAT_COLOR_LABEL_MAP.get(colorTag) || ''));
+    head.append(cat, editBtn);
+    card.append(head);
+    if (summary) {
+      card.append(domEl('div', 'shc-summary', summary));
+    }
+  } else if (summary) {
+    const head = domEl('div', 'shc-head is-summary-head');
+    head.append(domEl('div', 'shc-summary', summary), editBtn);
+    card.append(head);
+  }
+
+  const tagsWrap = domEl('div', 'shc-tags' + (!colorTag && !summary ? ' is-headless' : ''));
+  if (topics.length) {
+    for (const t of topics) {
+      tagsWrap.append(domEl('span', 'shc-pill', t));
+    }
+  } else if (!summary) {
+    tagsWrap.append(domEl('span', 'shc-empty', '暂未归类具体事项'));
+  }
+  if (!colorTag && !summary) {
+    const topRow = domEl('div', 'shc-headless-row');
+    topRow.append(tagsWrap, editBtn);
+    card.append(topRow);
+  } else if (tagsWrap.hasChildNodes()) {
+    card.append(tagsWrap);
+  }
+
+  hoverCardChatId = fresh.id;
+  card.hidden = false;
+  card.classList.remove('is-open');
+
+  const rowRect = row.getBoundingClientRect();
+  const sbRect = $('#session-sidebar')?.getBoundingClientRect();
+  const leftBase = Math.max(rowRect.right + 10, (sbRect?.right || rowRect.right) + 8);
+  const cardRect = card.getBoundingClientRect();
+  const left = Math.min(leftBase, window.innerWidth - cardRect.width - 14);
+  const top = Math.max(12, Math.min(rowRect.top - 6, window.innerHeight - cardRect.height - 14));
+  card.style.left = `${Math.round(left)}px`;
+  card.style.top = `${Math.round(top)}px`;
+  requestAnimationFrame(() => card.classList.add('is-open'));
+}
+
+$('#session-hover-card')?.addEventListener('pointerenter', () => {
+  clearTimeout(hoverCardHideTimer);
+});
+$('#session-hover-card')?.addEventListener('pointerleave', () => {
+  scheduleHideSessionHoverCard();
+});
+$('#sidebar-scroll')?.addEventListener('scroll', () => hideSessionHoverCard(true), { passive: true });
+
+function renderTopicsEditorChips() {
+  const host = $('#topics-chip-list');
+  if (!host) return;
+  host.replaceChildren();
+  if (!topicsEditDraft.length) {
+    host.append(domEl('span', 'topics-chip-empty', '还没有事项标签，在下方输入一句大白话添加'));
+    return;
+  }
+  topicsEditDraft.forEach((tag, idx) => {
+    const chip = domEl('span', 'topics-chip');
+    chip.append(domEl('span', '', tag));
+    const rm = document.createElement('button');
+    rm.type = 'button';
+    rm.className = 'topics-chip-rm';
+    rm.title = '移除';
+    rm.setAttribute('aria-label', `移除 ${tag}`);
+    rm.append(icon('close-outline', { size: 11 }));
+    rm.onclick = () => {
+      topicsEditDraft.splice(idx, 1);
+      renderTopicsEditorChips();
+    };
+    chip.append(rm);
+    host.append(chip);
+  });
+}
+
+function appendTopicDraftFromInput() {
+  const inp = $('#topics-input');
+  if (!inp) return;
+  const parts = String(inp.value || '')
+    .split(/[|｜、,，;；]+/)
+    .map(s => s.trim().slice(0, 16))
+    .filter(s => s.length >= 2);
+  if (!parts.length) return;
+  const existing = new Set(topicsEditDraft.map(x => x.toLowerCase()));
+  for (const p of parts) {
+    if (!existing.has(p.toLowerCase()) && topicsEditDraft.length < 16) {
+      topicsEditDraft.push(p);
+      existing.add(p.toLowerCase());
+    }
+  }
+  inp.value = '';
+  renderTopicsEditorChips();
+}
+
+function openTopicsEditor(item) {
+  topicsEditTarget = item;
+  topicsEditDraft = [...getDisplayTopics(item)];
+  renderTopicsEditorChips();
+  const sumInp = $('#topics-summary-input');
+  if (sumInp) sumInp.value = getDisplayTopicSummary(item);
+  const inp = $('#topics-input');
+  if (inp) inp.value = '';
+  $('#topics-dialog')?.showModal();
+  sumInp?.focus();
+  sumInp?.select();
+}
+
+$('#topics-add-btn')?.addEventListener('click', () => appendTopicDraftFromInput());
+$('#topics-input')?.addEventListener('keydown', (e) => {
+  if (e.key === 'Enter') {
+    e.preventDefault();
+    appendTopicDraftFromInput();
+  }
+});
+$('#close-topics')?.addEventListener('click', () => $('#topics-dialog')?.close());
+$('#topics-reset-btn')?.addEventListener('click', async () => {
+  if (!topicsEditTarget) return;
+  const target = topicsEditTarget;
+  $('#topics-dialog')?.close();
+  try {
+    await updateFlags(target, { resetTopics: true });
+  } catch (err) {
+    showToast(err.message, 'error');
+  }
+});
+$('#topics-form')?.addEventListener('submit', async (e) => {
+  e.preventDefault();
+  appendTopicDraftFromInput();
+  if (!topicsEditTarget) return;
+  const target = topicsEditTarget;
+  const nextSummary = String($('#topics-summary-input')?.value || '').trim();
+  const nextTopics = [...topicsEditDraft];
+  $('#topics-dialog')?.close();
+  try {
+    await updateFlags(target, { topicSummary: nextSummary, topicTags: nextTopics });
+  } catch (err) {
+    showToast(err.message, 'error');
+  }
+});
 
 // --- Session Context Menu ---
 function showSessionMenu(e, item, anchorBtn) {
@@ -6559,7 +6979,11 @@ async function updateFlags(item, flags) {
   else if (payload.pinned === false) toastText = '已取消全局置顶';
   else if (payload.projectPinned === true) toastText = '已在当前项目中置顶';
   else if (payload.projectPinned === false) toastText = '已取消项目内置顶';
-  else if (payload.colorTag !== undefined) {
+  else if (payload.topicTags !== undefined) {
+    toastText = '已更新对话话题';
+  } else if (payload.resetTopics) {
+    toastText = '已恢复自动话题汇总';
+  } else if (payload.colorTag !== undefined) {
     const label = CHAT_COLOR_LABEL_MAP.get(payload.colorTag);
     toastText = label ? `已标记为${label}` : '已清除颜色标记';
   }
@@ -8206,7 +8630,8 @@ async function openChatItem(item) {
       if (failedChats.delete(prevId)) badgeChanged = true;
     }
   }
-  if (completedChats.delete(item.id)) badgeChanged = true;
+  const wasUnreadCompleted = completedChats.delete(item.id);
+  if (wasUnreadCompleted) badgeChanged = true;
   if (badgeChanged) notifyHostStatus();
   chat = item;
   editingMessageKey = null;
@@ -8215,6 +8640,9 @@ async function openChatItem(item) {
   editingQueueId = null;
   queueBusyId = null;
   running = jobs.has(item.id) || Boolean(item.working);
+  const openScrollOpts = (wasUnreadCompleted && !running)
+    ? { scrollToLatestReply: true }
+    : { scrollToBottom: true };
   refs.switchChat();
   renderActiveToolsBar();
   $('#input').value = draftTextByChat.get(item.id) || '';
@@ -8231,7 +8659,7 @@ async function openChatItem(item) {
     $('#messages').replaceChildren();
     status('正在加载会话记录…');
   } else {
-    renderMessages(true, { scrollToBottom: true });
+    renderMessages(true, openScrollOpts);
     status('');
   }
   displayModel();
@@ -8244,7 +8672,7 @@ async function openChatItem(item) {
       if (sequence !== chatOpenSequence || openCtrl.signal.aborted) return;
       if (snap?.chat) mergeChatData(item, snap.chat);
       running = jobs.has(item.id) || Boolean(snap?.working);
-      renderMessages(true, { scrollToBottom: true });
+      renderMessages(true, (wasUnreadCompleted && !running) ? { scrollToLatestReply: true } : { scrollToBottom: true });
       renderSwarmHeaderBtn();
       status('');
     }
@@ -8278,8 +8706,8 @@ async function openChatItem(item) {
     status(
       running
         ? (jobs.get(item.id)?.activity || '正在回复…')
-        : item.interrupted
-          ? '上次运行已中断，可点击右上角「重连 CLI」或直接继续发送。'
+        : (item.interrupted || item.resumable)
+          ? '上次任务已中断，点击右上角「重连 CLI」即可重建连接并自动继续刚才的任务。'
           : (item.lastError || '')
     );
   } catch (err) {
@@ -8610,7 +9038,18 @@ async function sendDirectText(text, summary = false, mode = 'normal', targetOwne
   }
 }
 
+let waitingVoiceRefine = false;
+
 async function submitCurrent(summary = false, mode) {
+  if (!summary && voice.hasPendingRefine?.()) {
+    if (waitingVoiceRefine) return;
+    waitingVoiceRefine = true;
+    try {
+      await voice.waitForPendingRefine();
+    } finally {
+      waitingVoiceRefine = false;
+    }
+  }
   const text = summary
     ? '请根据当前对话写一份不超过 1200 字的接续摘要，保留目标、已确认决定、重要文件、已验证结果和待办。说明不确定项。不要调用工具。'
     : ($('#input').value.trim() || (refs.pending().length ? '请查看附件。' : ''));
@@ -8836,6 +9275,7 @@ function handleServerEvent(ev) {
     if (chat?.id === targetChat.id) {
       running = true;
       if (ev.steered) status('已收到插话指令，正在调整思考…');
+      else if (ev.resumed) status('已重连 CLI，正在继续刚才中断的任务…');
       else if (ev.backgroundWakeup) status('蜂群主控已被后台唤醒，正在协调进展…');
       renderSwarmHeaderBtn();
       rightbar.notifySwarmUpdate(targetChat.swarm);
@@ -9164,11 +9604,34 @@ $('#recover-session').onclick = async () => {
   configuring = true;
   updateControls();
   try {
-    const fresh = await (await api(chatPath('reconnect'), {})).json();
+    const fresh = await (await api(chatPath('reconnect'), { resume: true })).json();
     mergeChatData(item, fresh);
     configuring = false;
-    await openChatItem(item);
-    showToast('已重建 CLI 连接', 'success');
+    if (fresh.resumed) {
+      failedChats.delete(item.id);
+      completedChats.delete(item.id);
+      if (!jobs.has(item.id)) jobs.set(item.id, { activity: '已重连 CLI，正在继续刚才中断的任务…' });
+      running = true;
+      renderMessages(false, { scrollToBottom: true });
+      updateControls();
+      renderSidebar();
+      notifyHostStatus();
+      status('已重连 CLI，正在继续刚才中断的任务…');
+      showToast('已重连 CLI，正在继续刚才中断的任务', 'success');
+      void api(chatPath('options'), undefined, 'GET', { silentError: true })
+        .then(r => r.json())
+        .then((state) => {
+          if (chat?.id !== item.id) return;
+          if (Array.isArray(state?.options)) {
+            options = state.options;
+            displayModel();
+          }
+        })
+        .catch(() => {});
+    } else {
+      await openChatItem(item);
+      showToast('已重建 CLI 连接', 'success');
+    }
   } catch (err) {
     configuring = false;
     updateControls();
@@ -9337,17 +9800,87 @@ const SETTINGS_TAB_TITLES = {
   model: '模型与权限',
   skills: '技能与命令',
   mcp: 'MCP 与工具',
-  rules: '指令与安全',
+  rules: '指令与规则',
   automations: '定时任务',
   voice: '语音',
   quota: '账户与额度',
   diagnostics: '运行诊断'
 };
 
+const SETTINGS_TAB_SUBTITLES = {
+  quota: '查看滚动额度、AI Credits 余额与本地使用统计',
+  general: '管理外观主题、阅读排版与消息发送偏好',
+  model: '查看与调整默认推理模型、思考深度及执行权限',
+  voice: '配置离线语音识别、AI 语境纠错与麦克风设备',
+  automations: '管理定时自动运行的任务计划与执行日志',
+  skills: '浏览、搜索并挂载个人与内置技能包',
+  mcp: '管理已连接的 MCP 服务器与外部工具扩展',
+  rules: '编辑全局与项目级 AGENTS.md 协作指令',
+  data: '管理本地存储占用、已归档对话与数据备份',
+  diagnostics: '查看异常日志、弹窗策略与本地运行体检'
+};
+
+const SETTINGS_TAB_KEYWORDS = {
+  quota: '账户 额度 credits 用量 热力图 统计 余额 套餐 刷新',
+  general: '常规 外观 主题 纯白 纯黑 字号 字体 过程展示 发送按键 回车 排队 插话 中文标题 重置 默认',
+  model: '模型 权限 思考深度 turbo plan auto',
+  voice: '语音 麦克风 识别 离线 sensevoice 纠错 语言',
+  automations: '定时 计划 任务 自动化 cron',
+  skills: '技能 命令 skill 插件 收藏 挂载',
+  mcp: 'mcp 插件 工具 服务器 扩展',
+  rules: '指令 规则 安全 agents.md 规范',
+  data: '数据 管理 存储 归档 导出 压缩 sqlite 备份 目录',
+  diagnostics: '诊断 异常 报错 崩溃 日志 弹窗 体检'
+};
+
 for (const el of $('#settings-nav').querySelectorAll('.snav-ico[data-sico]')) {
   const icoName = SETTINGS_NAV_ICONS[el.dataset.sico];
   if (icoName) el.replaceChildren(icon(icoName, { size: 15 }));
 }
+
+function filterSettingsNav(rawQuery) {
+  const q = String(rawQuery || '').trim().toLowerCase();
+  const nav = $('#settings-nav');
+  if (!nav) return;
+  let totalVisible = 0;
+  for (const grp of nav.querySelectorAll('.snav-group')) {
+    let anyVisible = false;
+    for (const btn of grp.querySelectorAll('button[data-stab]')) {
+      const id = btn.dataset.stab || '';
+      const hay = (btn.textContent + ' ' + (SETTINGS_TAB_SUBTITLES[id] || '') + ' ' + (SETTINGS_TAB_KEYWORDS[id] || '')).toLowerCase();
+      const match = !q || hay.includes(q);
+      btn.hidden = !match;
+      if (match) {
+        anyVisible = true;
+        totalVisible++;
+      }
+    }
+    grp.hidden = !anyVisible;
+  }
+  let emptyEl = nav.querySelector('.snav-empty');
+  if (totalVisible === 0) {
+    if (!emptyEl) {
+      emptyEl = domEl('div', 'snav-empty', '无匹配设置项');
+      nav.append(emptyEl);
+    }
+    emptyEl.hidden = false;
+  } else if (emptyEl) {
+    emptyEl.hidden = true;
+  }
+}
+
+$('#settings-search')?.addEventListener('input', (e) => {
+  filterSettingsNav(e.target.value);
+});
+$('#settings-search')?.addEventListener('keydown', (e) => {
+  if (e.key === 'Enter') {
+    const firstVisible = $('#settings-nav')?.querySelector('button[data-stab]:not([hidden])');
+    if (firstVisible) {
+      e.preventDefault();
+      void openSettings(firstVisible.dataset.stab);
+    }
+  }
+});
 
 function renderSettingsVersionBadge() {
   const pill = $('#settings-version-pill');
@@ -9371,11 +9904,19 @@ renderSettingsVersionBadge();
 let activeSettingsTab = 'general';
 async function openSettings(tab = 'general') {
   activeSettingsTab = tab;
-  for (const b of $('#settings-nav').querySelectorAll('button')) {
+  const searchInp = $('#settings-search');
+  if (searchInp && searchInp.value) {
+    searchInp.value = '';
+    filterSettingsNav('');
+  }
+  for (const b of $('#settings-nav').querySelectorAll('button[data-stab]')) {
     b.setAttribute('aria-selected', String(b.dataset.stab === tab));
   }
-  $('#settings-dialog').showModal();
+  const dlg = $('#settings-dialog');
+  if (!dlg.open) dlg.showModal();
   await renderSettingsTab(tab);
+  const mainEl = dlg.querySelector('.settings-main');
+  if (mainEl) mainEl.scrollTop = 0;
 }
 
 $('#settings-nav').addEventListener('click', (e) => {
@@ -9384,10 +9925,9 @@ $('#settings-nav').addEventListener('click', (e) => {
   void openSettings(btn.dataset.stab);
 });
 $('#close-settings').onclick = () => $('#settings-dialog').close();
+$('#settings-back-btn')?.addEventListener('click', () => $('#settings-dialog').close());
 $('#settings-btn').onclick = () => void openSettings('general');
 $('#nav-skills').onclick = () => void openSettings('skills');
-$('#nav-mcp').onclick = () => void openSettings('mcp');
-$('#nav-rules').onclick = () => void openSettings('rules');
 $('#nav-automations').onclick = () => void openSettings('automations');
 
 function formatDataBytes(bytes) {
@@ -9400,19 +9940,20 @@ function formatDataBytes(bytes) {
 
 async function renderSettingsTab(tab) {
   titlesStatusHook = null;
-  const body = $('#settings-body');
-  body.replaceChildren();
+  const bodyRoot = $('#settings-body');
+  bodyRoot.replaceChildren();
+  bodyRoot.dataset.layout = ['skills', 'mcp', 'quota'].includes(tab) ? 'wide' : 'standard';
   const pageHeader = domEl('div', 'settings-page-header');
   pageHeader.append(domEl('h3', 'settings-page-title', SETTINGS_TAB_TITLES[tab] || '设置'));
-  body.append(pageHeader);
+  if (SETTINGS_TAB_SUBTITLES[tab]) {
+    pageHeader.append(domEl('p', 'settings-page-sub', SETTINGS_TAB_SUBTITLES[tab]));
+  }
+  const body = domEl('div', 'settings-tab-content');
+  bodyRoot.append(pageHeader, body);
 
   if (tab === 'general') {
     body.append(
-      settingSegmentedRow('动态中文标题', '新对话自动拟定中文标题，长对话跨任务（A→B→C）兼顾演进，旧标题仍保留供检索', [
-        { label: '开启', val: true },
-        { label: '关闭', val: false }
-      ], prefs.autoChineseTitle !== false, val => void savePreferences({ autoChineseTitle: val })),
-
+      domEl('div', 'settings-section-title', '外观与展示'),
       settingSegmentedRow('外观', '纯白与 OLED 纯黑双主题；可跟随宿主自动切换', [
         { label: '跟随系统', val: 'system' },
         { label: '纯白', val: 'light' },
@@ -9432,6 +9973,12 @@ async function renderSettingsTab(tab) {
         { label: '16px', val: 16 }
       ], prefs.fontSize, val => void savePreferences({ fontSize: val })),
 
+      domEl('div', 'settings-section-title', '交互与发送'),
+      settingSegmentedRow('动态中文标题', '新对话自动拟定中文标题，长对话跨任务兼顾演进，旧标题仍保留供检索', [
+        { label: '开启', val: true },
+        { label: '关闭', val: false }
+      ], prefs.autoChineseTitle !== false, val => void savePreferences({ autoChineseTitle: val })),
+
       settingSegmentedRow('发送按键', '自定义消息输入框的默认发送快捷键', [
         { label: 'Enter', val: 'enter' },
         { label: '⌘ Enter', val: 'cmd-enter' }
@@ -9440,7 +9987,9 @@ async function renderSettingsTab(tab) {
       settingSegmentedRow('运行中发送', 'AI 回复时按发送键的行为（另一行为可用 ⌘+Enter 触发）', [
         { label: '排队', val: 'queue' },
         { label: '插话', val: 'steer' }
-      ], prefs.busyEnter, val => void savePreferences({ busyEnter: val }))
+      ], prefs.busyEnter, val => void savePreferences({ busyEnter: val })),
+
+      domEl('div', 'settings-section-title', '历史与维护')
     );
 
     const locRow = domEl('div', 'setting-row');
@@ -10978,15 +11527,16 @@ function createInfoHint(detailText) {
 
 function createSettingLabel(title, detailText) {
   const info = document.createElement('div');
-  info.className = 'setting-info is-minimal';
-  const titleRow = document.createElement('div');
-  titleRow.className = 'setting-title-line';
+  info.className = 'setting-info';
   const st = document.createElement('strong');
   st.textContent = title;
-  titleRow.append(st);
-  const hint = createInfoHint(detailText);
-  if (hint) titleRow.append(hint);
-  info.append(titleRow);
+  info.append(st);
+  const sub = String(detailText || '').trim();
+  if (sub) {
+    const sm = document.createElement('small');
+    sm.textContent = sub;
+    info.append(sm);
+  }
   return info;
 }
 

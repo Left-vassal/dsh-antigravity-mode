@@ -272,6 +272,34 @@ const TOOLS = [
         }
       }
     }
+  },
+  {
+    name: 'reroute_mistaken_turn',
+    description:
+      '当用户在当前对话中不小心发错了属于另一个对话的任务、并确认需要转交时调用：' +
+      '一步完成「把原始需求转发给正确对话执行（保留对方上下文与缓存命中）」+「裁掉当前对话末尾的错发轮次并重置底层会话，彻底清除信息污染」。',
+    inputSchema: {
+      type: 'object',
+      required: ['targetThreadId', 'message'],
+      properties: {
+        targetThreadId: {
+          type: 'string',
+          description: '正确的目标对话 ID（可先通过 list_threads 定位）。'
+        },
+        message: {
+          type: 'string',
+          description: '要转发给目标对话执行的完整需求正文。'
+        },
+        dropTurnsFromCurrent: {
+          type: 'number',
+          description: '从当前错发对话末尾裁掉的对话轮数，默认 2（即裁掉「错发提问轮」+「确认转交轮」；若只需裁掉当前 1 轮可传 1）。'
+        },
+        unarchiveTarget: {
+          type: 'boolean',
+          description: '如果目标对话已归档，是否自动恢复到活跃列表，默认 true。'
+        }
+      }
+    }
   }
 ];
 
@@ -480,6 +508,43 @@ async function handleUpdateThread(args = {}) {
   return { ok: true, threadId, changes };
 }
 
+async function handleRerouteMistakenTurn(args = {}) {
+  const targetThreadId = resolveThreadId(args.targetThreadId);
+  const message = String(args.message || '').trim();
+  if (!targetThreadId) throw new Error('请提供有效的 targetThreadId。');
+  if (!message) throw new Error('请提供要转发的 message 内容。');
+  if (targetThreadId === CURRENT_CHAT_ID) {
+    throw new Error('目标对话不能是当前对话自身。');
+  }
+  const dropTurns = Math.max(1, Math.min(10, Number(args.dropTurnsFromCurrent) || 2));
+
+  // 1. Dispatch the task to the right thread first
+  const dispatched = await apiRequest(`/api/chats/${encodeURIComponent(targetThreadId)}/dispatch`, {
+    method: 'POST',
+    body: {
+      text: message,
+      fromChatId: CURRENT_CHAT_ID || undefined,
+      mode: 'auto',
+      unarchiveIfNeeded: args.unarchiveTarget !== false
+    }
+  });
+
+  // 2. Schedule clean tail trim on current thread (applied automatically when this turn ends, resetting remote session)
+  let trimResult = null;
+  if (CURRENT_CHAT_ID) {
+    trimResult = await apiRequest(`/api/chats/${encodeURIComponent(CURRENT_CHAT_ID)}/trim`, {
+      method: 'POST',
+      body: { dropTurns }
+    });
+  }
+
+  return {
+    ok: true,
+    dispatched,
+    currentThreadTrim: trimResult
+  };
+}
+
 async function callTool(name, args) {
   switch (name) {
     case 'list_threads': return await handleListThreads(args);
@@ -489,6 +554,7 @@ async function callTool(name, args) {
     case 'archive_thread': return await handleSetArchived(args, true);
     case 'unarchive_thread': return await handleSetArchived(args, false);
     case 'update_thread': return await handleUpdateThread(args);
+    case 'reroute_mistaken_turn': return await handleRerouteMistakenTurn(args);
     default: throw new Error(`未知工具：${name}`);
   }
 }

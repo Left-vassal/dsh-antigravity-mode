@@ -59,23 +59,11 @@ function sha256File(filePath) {
 
 function findSystemPython3() {
   const candidates = [
-    process.env.WORKBENCH_PYTHON3,
-    '/opt/homebrew/bin/python3',
-    '/Library/Frameworks/Python.framework/Versions/Current/bin/python3',
     '/usr/local/bin/python3',
+    '/Library/Frameworks/Python.framework/Versions/Current/bin/python3',
+    '/opt/homebrew/bin/python3',
     '/usr/bin/python3'
-  ].filter(Boolean);
-  for (const candidate of candidates) {
-    if (!existsSync(candidate)) continue;
-    try {
-      const ver = execFileSync(candidate, ['-c', 'import sys; print(f"{sys.version_info.major}.{sys.version_info.minor}")'], {
-        encoding: 'utf8',
-        timeout: 3000
-      }).trim();
-      const [maj, min] = ver.split('.').map(Number);
-      if (maj > 3 || (maj === 3 && min >= 10)) return candidate;
-    } catch {}
-  }
+  ];
   for (const candidate of candidates) {
     if (existsSync(candidate)) return candidate;
   }

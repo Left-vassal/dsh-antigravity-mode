@@ -51,15 +51,7 @@
       <nav class="panel-list" aria-label="全局功能">
         <button type="button" id="nav-skills" class="panel-row">
           <span class="panel-glyph" id="nav-skills-icon"></span>
-          <span class="panel-title">技能与命令</span>
-        </button>
-        <button type="button" id="nav-mcp" class="panel-row">
-          <span class="panel-glyph" id="nav-mcp-icon"></span>
-          <span class="panel-title">MCP 与工具</span>
-        </button>
-        <button type="button" id="nav-rules" class="panel-row">
-          <span class="panel-glyph" id="nav-rules-icon"></span>
-          <span class="panel-title">指令与安全</span>
+          <span class="panel-title">技能与插件</span>
         </button>
         <button type="button" id="nav-automations" class="panel-row">
           <span class="panel-glyph" id="nav-automations-icon"></span>
@@ -220,6 +212,11 @@
                 <span id="plan-chip-icon" class="plan-chip-glyph"></span>
                 <span>规划模式</span>
               </button>
+              <div id="voice-refine-chip" class="voice-refine-chip" role="status" aria-live="polite" hidden>
+                <span id="voice-refine-chip-icon" class="voice-refine-chip-icon"></span>
+                <span id="voice-refine-chip-label" class="voice-refine-chip-label">AI 校对中…</span>
+                <button type="button" id="voice-refine-chip-cancel" class="voice-refine-chip-cancel" title="跳过本次校对" aria-label="跳过本次校对"></button>
+              </div>
             </div>
             <div class="composer-trailing">
               <button type="button" id="model" class="chip-trigger model-trigger" aria-haspopup="menu" aria-expanded="false">
@@ -288,36 +285,73 @@
 
   <!-- Toast Host -->
   <div id="toast-host" class="toast-host" aria-live="polite"></div>
+  <div id="session-hover-card" class="session-hover-card" hidden role="tooltip"></div>
 
   <!-- Modals / Dialogs -->
-  <dialog id="settings-dialog" class="modal-dialog modal-wide" aria-labelledby="settings-title">
-    <div class="modal-shell">
-      <header class="modal-head">
-        <div class="modal-head-title">
-          <h2 id="settings-title">设置与工作台</h2>
-          <span id="settings-version-wrap" class="settings-version-wrap" tabindex="0" aria-label="当前版本与更新说明">
-            <span id="settings-version-pill" class="settings-version-pill">v1.1.0</span>
-            <div id="settings-version-popover" class="settings-version-popover" role="tooltip"></div>
+  <dialog id="settings-dialog" class="modal-dialog settings-fullwindow" aria-labelledby="settings-title">
+    <div class="settings-shell">
+      <aside class="settings-sidebar" aria-label="设置分类导航">
+        <div class="settings-sidebar-head">
+          <div class="settings-brand-row">
+            <h2 id="settings-title">设置</h2>
+            <span id="settings-version-wrap" class="settings-version-wrap" tabindex="0" aria-label="当前版本与更新说明">
+              <span id="settings-version-pill" class="settings-version-pill">v2.3.0</span>
+              <div id="settings-version-popover" class="settings-version-popover" role="tooltip"></div>
+            </span>
+          </div>
+          <button type="button" id="close-settings" class="icon-btn settings-close-btn" title="返回对话 (Esc)" aria-label="关闭设置"></button>
+        </div>
+
+        <div class="settings-search-wrap">
+          <span class="settings-search-ico" aria-hidden="true">
+            <svg viewBox="0 0 16 16" width="13.5" height="13.5" fill="none" stroke="currentColor" stroke-width="1.55" stroke-linecap="round" stroke-linejoin="round"><circle cx="7.2" cy="7.2" r="4.8"/><path d="M10.9 10.9L14.2 14.2"/></svg>
           </span>
+          <input id="settings-search" class="settings-search-input" type="search" placeholder="搜索设置…" autocomplete="off" spellcheck="false" aria-label="搜索设置">
+        </div>
+
+        <nav class="settings-nav" id="settings-nav">
+          <div class="snav-group" data-sgroup="account">
+            <div class="snav-group-label">账户</div>
+            <button type="button" data-stab="quota"><span class="snav-ico" data-sico="quota"></span><span>账户与额度</span></button>
+          </div>
+
+          <div class="snav-group" data-sgroup="app">
+            <div class="snav-group-label">应用</div>
+            <button type="button" data-stab="general" aria-selected="true"><span class="snav-ico" data-sico="general"></span><span>常规</span></button>
+            <button type="button" data-stab="model"><span class="snav-ico" data-sico="model"></span><span>模型与权限</span></button>
+            <button type="button" data-stab="voice"><span class="snav-ico" data-sico="voice"></span><span>语音</span></button>
+            <button type="button" data-stab="automations"><span class="snav-ico" data-sico="automations"></span><span>定时任务</span></button>
+          </div>
+
+          <div class="snav-group" data-sgroup="extensions">
+            <div class="snav-group-label">扩展与集成</div>
+            <button type="button" data-stab="skills"><span class="snav-ico" data-sico="skills"></span><span>技能与命令</span></button>
+            <button type="button" data-stab="mcp"><span class="snav-ico" data-sico="mcp"></span><span>MCP 与工具</span></button>
+            <button type="button" data-stab="rules"><span class="snav-ico" data-sico="rules"></span><span>指令与规则</span></button>
+          </div>
+
+          <div class="snav-group" data-sgroup="data">
+            <div class="snav-group-label">数据与系统</div>
+            <button type="button" data-stab="data"><span class="snav-ico" data-sico="data"></span><span>数据管理</span></button>
+            <button type="button" data-stab="diagnostics"><span class="snav-ico" data-sico="diagnostics"></span><span>运行诊断</span></button>
+          </div>
+        </nav>
+
+        <div class="settings-sidebar-foot">
+          <button type="button" id="settings-back-btn" class="settings-back-btn">
+            <span class="settings-back-ico" id="settings-back-icon" aria-hidden="true"></span>
+            <span>返回对话</span>
+            <kbd class="shortcut-kbd">Esc</kbd>
+          </button>
+        </div>
+      </aside>
+
+      <main class="settings-main">
+        <div class="settings-main-topbar">
           <span id="settings-saved-badge" class="settings-saved-badge" aria-live="polite"></span>
         </div>
-        <button type="button" id="close-settings" class="icon-btn" aria-label="关闭设置"></button>
-      </header>
-      <div class="settings-layout">
-        <nav class="settings-nav" id="settings-nav">
-          <button type="button" data-stab="general" aria-selected="true"><span class="snav-ico" data-sico="general"></span><span>常规</span></button>
-          <button type="button" data-stab="data"><span class="snav-ico" data-sico="data"></span><span>数据管理</span></button>
-          <button type="button" data-stab="model"><span class="snav-ico" data-sico="model"></span><span>模型与权限</span></button>
-          <button type="button" data-stab="skills"><span class="snav-ico" data-sico="skills"></span><span>技能与命令</span></button>
-          <button type="button" data-stab="mcp"><span class="snav-ico" data-sico="mcp"></span><span>MCP 与工具</span></button>
-          <button type="button" data-stab="rules"><span class="snav-ico" data-sico="rules"></span><span>指令与规则</span></button>
-          <button type="button" data-stab="automations"><span class="snav-ico" data-sico="automations"></span><span>定时任务</span></button>
-          <button type="button" data-stab="voice"><span class="snav-ico" data-sico="voice"></span><span>语音</span></button>
-          <button type="button" data-stab="quota"><span class="snav-ico" data-sico="quota"></span><span>账户与额度</span></button>
-          <button type="button" data-stab="diagnostics"><span class="snav-ico" data-sico="diagnostics"></span><span>运行诊断</span></button>
-        </nav>
         <div class="settings-body" id="settings-body"></div>
-      </div>
+      </main>
     </div>
   </dialog>
 
@@ -343,6 +377,26 @@
         <button type="button" id="rename-auto-btn" class="pill-btn">智能重拟中文</button>
         <span class="dialog-actions-spacer"></span>
         <button type="button" id="close-rename" class="pill-btn">取消</button>
+        <button type="submit" class="pill-btn is-primary">保存</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="topics-dialog" class="modal-dialog modal-sm" aria-labelledby="topics-dialog-title">
+    <form id="topics-form" class="small-dialog">
+      <h2 id="topics-dialog-title">编辑对话概览</h2>
+      <label for="topics-summary-input">一句话点题（可用 - 注明单一方向）</label>
+      <input id="topics-summary-input" maxlength="28" placeholder="例：优化工作台界面 - 标题方向">
+      <label>具体干过哪些事</label>
+      <div id="topics-chip-list" class="topics-chip-list"></div>
+      <div class="topics-add-row">
+        <input id="topics-input" maxlength="20" placeholder="输入大白话（如：优化录音功能），回车添加">
+        <button type="button" id="topics-add-btn" class="pill-btn">添加</button>
+      </div>
+      <div class="dialog-actions">
+        <button type="button" id="topics-reset-btn" class="pill-btn" title="清除手动编辑并恢复系统自动汇总">恢复自动</button>
+        <span class="dialog-actions-spacer"></span>
+        <button type="button" id="close-topics" class="pill-btn">取消</button>
         <button type="submit" class="pill-btn is-primary">保存</button>
       </div>
     </form>

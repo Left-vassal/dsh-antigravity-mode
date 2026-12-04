@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>DSH Antigravity Mode v2.2.0 · 在线展示馆</title>
+  <title>DSH Antigravity Mode v2.3.0 · 在线展示馆</title>
   <style>
     :root {
       --bg: #0b0d12;
@@ -331,13 +331,13 @@
     <div class="nav-inner">
       <div class="brand">
         <span>✦ DSH Antigravity Mode</span>
-        <span class="pill">v2.2.0</span>
+        <span class="pill">v2.3.0</span>
       </div>
       <nav class="nav-links">
+        <a href="#management">低负担管理</a>
         <a href="#highlights">核心体验</a>
-        <a href="#museum">42 项细节</a>
+        <a href="#museum">44 项细节</a>
         <a href="#gallery">实机动图</a>
-        <a href="#benchmark">6.2 亿实测</a>
         <a href="#install">安装方式</a>
       </nav>
       <div class="nav-actions">
@@ -350,19 +350,51 @@
   <main class="wrap">
     <section class="hero">
       <span class="pill">macOS · DeepSeek Harness 无损新模式 · GPL-3.0 开源</span>
-      <h1>顺手、克制、可控<br />为 macOS 打造的桌面级 AI 工作台</h1>
-      <p>直连官方满血底层，0.01 秒冷启动、92.1% 真实缓存命中、42 项打磨到细节的日常体验。零 npm 依赖，不改 DSH 本体，所有对话与数据 100% 留在你自己的 Mac。</p>
+      <h1>替你理顺一切对话与数据<br />降低大脑负担的 macOS AI 工作台</h1>
+      <p>围绕「秩序与低认知负担」持续打磨：自动分类前缀与智能配色、悬停定位卡、双层置顶、0.01 秒冷启动与 92.1% 真实缓存命中。零 npm 依赖，不改 DSH 本体，数据 100% 留在本地。</p>
       <div style="display:flex;justify-content:center;gap:10px;flex-wrap:wrap;">
-        <a class="btn btn-primary" href="#highlights">✨ 体验核心交互</a>
-        <a class="btn" href="#museum">🧩 浏览 42 项细节</a>
-        <a class="btn" href="#gallery">🎬 查看实机动图</a>
+        <a class="btn btn-primary" href="#management">🧭 了解管理体系</a>
+        <a class="btn" href="#highlights">✨ 体验核心交互</a>
+        <a class="btn" href="#museum">🧩 浏览 44 项细节</a>
       </div>
 
       <div class="kpi-grid">
+        <div class="kpi"><div class="num">0 负担</div><div class="label">自动归类与低记忆管理</div><div class="sub">自动前缀、智能配色、悬停定位卡、双层置顶、错发一键转交</div></div>
         <div class="kpi"><div class="num">92.1%</div><div class="label">全库真实缓存命中率</div><div class="sub">6.20 亿输入中 5.71 亿走缓存；同轮调工具 97.1%</div></div>
-        <div class="kpi"><div class="num">&lt; 1%</div><div class="label">跨对话全局记忆开销</div><div class="sub">37.8% 提问自动带同项目参考（均值 ~700 Tokens）</div></div>
         <div class="kpi"><div class="num">-96%</div><div class="label">聊天库体积极致瘦身</div><div class="sub">650MB 压至 24MB，误删文件也能救回定稿</div></div>
         <div class="kpi"><div class="num">0.01s</div><div class="label">百兆长对话重启秒开</div><div class="sub">实测 ~14ms 冷启动，聊上百轮依然顺滑不转圈</div></div>
+      </div>
+    </section>
+
+    <!-- SECTION 0: Low-Cognitive-Load Management Architecture -->
+    <section id="management">
+      <div class="sec-head">
+        <div>
+          <h2>🧭 为什么更省心：一套替大脑减负的管理体系</h2>
+          <p>把找对话、记进度、分项目、清错发这些消耗注意力的琐事交给系统自动完成</p>
+        </div>
+      </div>
+      <div class="kpi-grid" style="margin:0;">
+        <div class="kpi">
+          <span class="pill" style="margin-bottom:8px;">01 · 自动归类</span>
+          <div class="label">前缀自动提炼 + 智能防抖配色</div>
+          <div class="sub">自动生成「界面 -」「性能 -」等领域前缀，并按内容自动打颜色条（65% 主导占比滞回防抖，临时插曲不乱跳色）。</div>
+        </div>
+        <div class="kpi">
+          <span class="pill pill-green" style="margin-bottom:8px;">02 · 零点开识别</span>
+          <div class="label">悬停定位卡 + 四色状态灯</div>
+          <div class="sub">鼠标停在标题上按倒序看清本会话做过的事（可随时编辑）；四色微光灯一眼分辨运行中、完成、待审批与异常。</div>
+        </div>
+        <div class="kpi">
+          <span class="pill" style="margin-bottom:8px;">03 · 井然有序</span>
+          <div class="label">多层目录 + 双层置顶 + 项目中枢</div>
+          <div class="sub">主线全局置顶、各项目内部独立置顶，支持无限嵌套文件夹拖拽搬家，归档记录与项目记忆同步跟随。</div>
+        </div>
+        <div class="kpi">
+          <span class="pill pill-green" style="margin-bottom:8px;">04 · 容错不焦虑</span>
+          <div class="label">错发一键转交 + 2ms 全局秒搜</div>
+          <div class="sub">发错对话一步转交并清理当前污染；所有历史正文与曾用旧标题 ⌘K 2 毫秒命中，每个会话独立草稿不丢失。</div>
+        </div>
       </div>
     </section>
 
@@ -643,7 +675,7 @@
     <section id="museum">
       <div class="sec-head">
         <div>
-          <h2>🧩 42 项产品细节一览</h2>
+          <h2>🧩 44 项产品细节一览</h2>
           <p>按分类筛选或搜索关键词，点击卡片可展开详细对比说明</p>
         </div>
         <div class="museum-tools">
@@ -672,7 +704,7 @@
             <span class="dot" style="background:#27c93f"></span>
           </div>
           <span id="stageTitle">实机演示</span>
-          <span>DSH Antigravity Mode v2.2.0</span>
+          <span>DSH Antigravity Mode v2.3.0</span>
         </div>
         <div class="stage-body">
           <img id="stageImg" src="./screenshots/demo-liquid-glass.gif" alt="工作台演示" />
@@ -716,7 +748,7 @@ cd ~/Tools/dsh-antigravity-mode
   </main>
 
   <footer>
-    DSH Antigravity Mode v2.2.0 · GNU GPL v3.0 · Local-First macOS AI Workbench
+    DSH Antigravity Mode v2.3.0 · GNU GPL v3.0 · Local-First macOS AI Workbench
   </footer>
 
   <script>
@@ -781,8 +813,8 @@ cd ~/Tools/dsh-antigravity-mode
 
     // 42 Crafts: [category, title, simpleDesc, detailDesc, uniqueFlag, microVisualHTML]
     const CRAFTS = [
-      ['视觉与状态','7 色会话颜色条与一键筛选','给每条对话左侧打上专属色条，上百个会话一眼分清轻重缓急','主流桌面端侧边栏清一色灰白文字。我们支持红/橙/黄/绿/蓝/紫/灰 7 色标签（如修复、文案、生图）与顶栏一键按色筛选，视觉分层极清晰。',true,
-        `<div class="mv-stack"><div class="mv-row mv-bar" style="--c:var(--tag-red)"><span>线上超时排查</span><span class="mv-pill red">修复</span></div><div class="mv-row mv-bar" style="--c:var(--tag-yellow)"><span>官网卖点文案</span><span class="mv-pill amber">文案</span></div></div>`],
+      ['视觉与状态','7 色会话颜色条 + 智能自动配色','左侧专属 7 色视觉条，支持按内容自动归类（65% 防抖不乱跳色）与顶栏一键筛选','主流桌面端侧边栏清一色灰白文字。我们支持红/橙/黄/绿/蓝/紫/灰 7 色自动/手动归类与顶栏一键按色筛选，视觉分层极清晰。',true,
+        `<div class="mv-stack"><div class="mv-row mv-bar" style="--c:var(--tag-red)"><span>性能 - 线上超时排查</span><span class="mv-pill red">修复</span></div><div class="mv-row mv-bar" style="--c:var(--tag-yellow)"><span>文档 - 版本发布说明</span><span class="mv-pill amber">文案</span></div></div>`],
       ['视觉与状态','四色微光状态灯（并发不盲猜）','蓝灯呼吸运行、绿灯完成、琥珀灯待审批、红灯异常，多开窗口一眼看全','同时跑五六个任务时，再也不用逐个点开看进度。侧边栏直接用克制的微光圆点标明实时状态，待审批和异常一眼定位。',true,
         `<div class="mv-pills"><span class="mv-pill"><span class="lamp lamp-run" style="margin-right:5px"></span>运行中</span><span class="mv-pill"><span class="lamp lamp-done" style="margin-right:5px"></span>已完成</span><span class="mv-pill"><span class="lamp lamp-wait" style="margin-right:5px"></span>待审批</span><span class="mv-pill"><span class="lamp lamp-err" style="margin-right:5px"></span>异常</span></div>`],
       ['视觉与状态','液态玻璃悬停定位卡','鼠标停在侧边栏标题上，立刻浮出本会话做过的事与快速跳转标签','不用点开对话就能看清全貌：展示轮次数、按时间演进的主题列表与曾用旧标题，点任意标签直接跳到对应轮次。',true,
@@ -807,6 +839,8 @@ cd ~/Tools/dsh-antigravity-mode
         `<div class="mv-pills"><span class="mv-pill green">✓ 余量校验 ≥ 5GB</span><span class="mv-pill">自动热备份</span></div>`],
       ['项目管理','全局 + 项目内双层置顶','最核心主线钉在全局最顶，每个项目文件夹里也有独立置顶区','从全局置顶降级为项目内置顶会自动退回所属项目顶部；移动会话到新文件夹时自动清理旧项目置顶。',true,
         `<div class="mv-stack"><div class="mv-row"><span>📌 主线总控</span><span class="mv-pill blue">全局置顶</span></div><div class="mv-row"><span>📍 本项目核心</span><span class="mv-pill green">项目内置顶</span></div></div>`],
+      ['项目管理','自动领域前缀（前缀 - 内容）','对话达到阈值后自动提炼「界面 -」「性能 -」等领域前缀，扫一眼即知归属','省去手动分类与记忆每个窗口用途的精力，侧边栏天然具备清晰的信息层级。',true,
+        `<div class="mv-pills"><span class="mv-pill blue">界面 - 定位卡优化</span><span class="mv-pill green">性能 - 缓存瘦身</span></div>`],
       ['项目管理','A → B → C 动态中文标题','同一窗口换做新任务时标题自动演进，不再死守第一句废话','当对话从讨论 A 迁移到执行 B、C，标题会自动提炼为最新准确中文主题，省去手动重命名。',true,
         `<div class="mv-pills"><span class="mv-pill">查报错</span><span>→</span><span class="mv-pill">修缓存</span><span>→</span><span class="mv-pill blue">发版 v2.2</span></div>`],
       ['项目管理','旧标题记忆永久可搜','历史曾用过的旧标题全部保留在检索索引中，⌘K 照样秒中','哪怕对话标题演进过三次，你只记得最初那件事的关键词，依然能 2 毫秒精准搜出来。',true,
@@ -835,8 +869,10 @@ cd ~/Tools/dsh-antigravity-mode
         `<div class="mv-pills"><span class="mv-pill blue">◯ 42% 安全区</span><span class="mv-pill amber">◔ 85% 建议压缩</span></div>`],
       ['交互体验','极简胶囊点阵思考深度滑块','Low / Med / High / Max 一键点选，轻任务快答、难任务深思','交互紧凑克制，不占屏幕空间，配合缓存边界提示让你花得明明白白。',true,
         `<div class="mv-pills"><span class="mv-pill">Low</span><span class="mv-pill">Med</span><span class="mv-pill blue">High</span><span class="mv-pill">Max</span></div>`],
-      ['交互体验','宽表格自动紧凑 + 全屏弹窗','5 列以上宽表格自动优化列宽不挤破版面，点一下全屏放大细看','告别窄栏里表格挤成竖条的尴尬，数据复盘与对比一目了然。',true,
-        `<div class="mv-row"><span>📊 6 列性能对比表</span><span class="mv-pill blue">⤢ 全屏展开</span></div>`],
+      ['交互体验','交互式 Mermaid 流程图 + 宽表全屏','流程图支持滚轮缩放、拖拽、全屏与导出 SVG；宽表自适应列宽并支持 TSV 复制','复杂架构图与多列数据表不再挤成一团，放大细看、导出分享或复制进表格一步完成。',true,
+        `<div class="mv-row"><span>📐 架构图 · 宽表</span><span class="mv-pill blue">缩放 / 全屏 / SVG</span></div>`],
+      ['交互体验','长回复自动定位开头 + 原地编辑代码块','首次查看长回复自动滚至开头不用手动往回翻；代码块支持原地微调后复制','看完长回答不再迷失在底部，想改两行参数再复制也能直接在代码块里原地完成。',true,
+        `<div class="mv-pills"><span class="mv-pill blue">↑ 跳至回复开头</span><span class="mv-pill green">✎ 代码块原地可改</span></div>`],
       ['交互体验','颜色编码文件卡片与图片灯箱','拖入代码/文档按类型分色展示清晰徽章，图片支持缩放灯箱预览','文件一眼分清类型，截图点开即放大细看，交互干净利落。',false,
         `<div class="mv-pills"><span class="mv-pill blue">TS</span><span class="mv-pill green">MD</span><span class="mv-pill amber">JSON</span><span class="mv-pill">🔍 灯箱</span></div>`],
       ['交互体验','底层纯文本、前端富渲染','前端精致渲染表格、代码块与 Mermaid 流程图，底层保持标准纯文本','既保证阅读赏心悦目，又确保 SQLite 检索与其他 AI 跨会话读取始终干净快速。',true,
@@ -887,7 +923,7 @@ cd ~/Tools/dsh-antigravity-mode
     selectDemo(DEMOS[0]);
 
     // Render 42 Crafts Museum
-    const cats = ['全部 (42)', ...new Set(CRAFTS.map(c => c[0]))];
+    const cats = ['全部 (44)', ...new Set(CRAFTS.map(c => c[0]))];
     let activeCat = cats[0];
     let uniqOnly = false;
     const catTabs = document.getElementById('catTabs');

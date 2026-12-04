@@ -542,7 +542,7 @@ if (speechMissing.length === 0) {
   }
 
   const domCorpus = indexHtml + '\n' + webFiles.map((f) => fs.readFileSync(path.join(webDir, f), 'utf8')).join('\n');
-  const requiredLiveAnchors = ['compose', 'timeline', 'messages', 'primary-action', 'conv-header', 'compose-area', 'ui-badge', 'pill-btn', 'session-row', 'ws-row'];
+  const requiredLiveAnchors = ['compose', 'timeline', 'messages', 'primary-action', 'conv-header', 'compose-area', 'ui-badge', 'pill-btn', 'session-row', 'ws-row', 'md-table-card'];
   for (const anchor of requiredLiveAnchors) {
     if (!uiCss.includes(anchor) || !domCorpus.includes(anchor)) {
       issues.push(`核心选择器契约缺失或脱节: ${anchor}`);

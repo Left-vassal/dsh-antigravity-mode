@@ -1,4 +1,11 @@
 import { SVG_NS } from './ui-kit.js';
+import {
+  applySpeechPatches,
+  shiftSelectionOffset,
+  computeSpeechRefineTimeoutMs,
+  extractCompletedSpeechClauses,
+  extractUnrefinedTail
+} from './speech-patch.js';
 
 const MAX_DURATION_SECONDS = 120;
 const WAVEFORM_BARS = 80;
@@ -222,6 +229,7 @@ export function createVoiceController({
   onUpdateDraft,
   getChatId,
   getTarget,
+  hasAttachments,
   onToast,
   onError,
   getPrefs,
@@ -229,13 +237,20 @@ export function createVoiceController({
 }) {
   const isEmbedded = Boolean(window.parent && window.parent !== window);
   const triggerBtn = document.getElementById('voice-trigger');
+  const composeCard = document.getElementById('compose');
   const controlsRow = document.querySelector('#compose .composer-controls');
   const captureRow = document.getElementById('voice-capture-row');
   const setupDock = document.getElementById('voice-setup-dock');
+  const refineChip = document.getElementById('voice-refine-chip');
+  const refineChipIcon = document.getElementById('voice-refine-chip-icon');
+  const refineChipLabel = document.getElementById('voice-refine-chip-label');
+  const refineChipCancel = document.getElementById('voice-refine-chip-cancel');
 
   let uiState = 'idle'; // idle | starting | recording | transcribing
   let transcribeLabel = '正在本地识别语音…';
   const pendingJobs = new Map(); // originKey -> status label
+  const activeRefines = new Map(); // originKey -> Set<{ controller, promise, waitingToSend, skipped }>
+  let streamingRefine = null; // { origin, cache: Map<clause, entry>, inFlight, doneCount, patchedCount, badgeEl }
   let recordingOrigin = null;
   let serverStatus = null;
   let setupDockOpen = false;
@@ -325,18 +340,21 @@ export function createVoiceController({
     timerLabel = timerEl;
     const bars = waveLines.slice().reverse().map(el => ({ el, level: 0 }));
     let previous = -Infinity;
+    let smoothed = 0;
     const draw = (now) => {
       if (uiState !== 'recording') return;
-      if (now - previous >= 50) {
+      if (now - previous >= 40) {
         previous = now;
-        let next = currentAmplitude();
+        const raw = currentAmplitude();
+        smoothed = raw > smoothed ? smoothed * 0.35 + raw * 0.65 : smoothed * 0.55 + raw * 0.45;
+        let next = smoothed;
         for (const bar of bars) {
           const prevLevel = bar.level;
           bar.level = next;
           next = prevLevel;
-          const halfH = 1 + Math.min(1, bar.level * 5) * 17;
-          bar.el.setAttribute('y1', String(20 - halfH));
-          bar.el.setAttribute('y2', String(20 + halfH));
+          const halfH = 1.2 + Math.min(1, Math.pow(bar.level * 5.2, 0.85)) * 16.5;
+          bar.el.setAttribute('y1', (20 - halfH).toFixed(2));
+          bar.el.setAttribute('y2', (20 + halfH).toFixed(2));
         }
       }
       waveRaf = requestAnimationFrame(draw);
@@ -371,12 +389,12 @@ export function createVoiceController({
       const x = String(i * 8 + 4);
       line.setAttribute('x1', x);
       line.setAttribute('x2', x);
-      line.setAttribute('y1', '19');
-      line.setAttribute('y2', '21');
+      line.setAttribute('y1', '18.8');
+      line.setAttribute('y2', '21.2');
       line.setAttribute('stroke', 'currentColor');
-      line.setAttribute('stroke-width', '3');
+      line.setAttribute('stroke-width', '2.2');
       line.setAttribute('stroke-linecap', 'round');
-      line.setAttribute('opacity', (0.25 + i / 120).toFixed(3));
+      line.setAttribute('opacity', (0.18 + (i / WAVEFORM_BARS) * 0.78).toFixed(3));
       svg.appendChild(line);
       lines.push(line);
     }
@@ -402,6 +420,160 @@ export function createVoiceController({
 
   function activeJobLabel() {
     return pendingJobs.get(targetKey(currentTarget())) || '';
+  }
+
+  function updateStreamingBadge(pulse = false) {
+    const sr = streamingRefine;
+    const el = sr?.badgeEl;
+    if (!sr || !el) return;
+    if (sr.doneCount > 0) {
+      el.textContent = sr.inFlight > 0 ? `已校 ${sr.doneCount} 句…` : `已校 ${sr.doneCount} 句`;
+      el.hidden = false;
+      if (pulse) {
+        el.classList.remove('is-pulse');
+        void el.offsetWidth;
+        el.classList.add('is-pulse');
+      }
+    } else if (sr.inFlight > 0) {
+      el.textContent = '边说边校…';
+      el.hidden = false;
+    } else {
+      el.hidden = true;
+    }
+  }
+
+  function applyStreamingPatchesToText(text, sr) {
+    if (!text || !sr?.cache?.size) return { text, applied: [], doneClauses: [] };
+    const allPatches = [];
+    const doneClauses = [];
+    for (const entry of sr.cache.values()) {
+      if (entry.state !== 'done') continue;
+      doneClauses.push({ original: entry.original, refined: entry.refined });
+      if (Array.isArray(entry.patches) && entry.patches.length) {
+        allPatches.push(...entry.patches);
+      }
+    }
+    if (!allPatches.length) return { text, applied: [], doneClauses };
+    const res = applySpeechPatches(text, allPatches);
+    return { text: res.text, applied: res.applied, doneClauses };
+  }
+
+  function abortStreamingRefine(sr = streamingRefine) {
+    if (!sr) return;
+    for (const entry of sr.cache.values()) {
+      if (entry.state === 'pending' && entry.controller) {
+        try { entry.controller.abort(); } catch {}
+      }
+    }
+  }
+
+  function isCloudAiRefineEnabled() {
+    return getPrefs?.()?.voiceAiRefine !== false;
+  }
+
+  function scheduleStreamingClauses(fullPartialText) {
+    const sr = streamingRefine;
+    if (!sr || uiState !== 'recording') return;
+    if (!isCloudAiRefineEnabled()) return;
+    const clauses = extractCompletedSpeechClauses(fullPartialText, { minClauseLen: 8 });
+    if (!clauses.length) return;
+    for (const clause of clauses) {
+      if (sr.cache.has(clause)) continue;
+      if (sr.inFlight >= 2) break;
+      const controller = new AbortController();
+      const entry = { original: clause, refined: clause, patches: [], state: 'pending', controller };
+      sr.cache.set(clause, entry);
+      sr.inFlight++;
+      updateStreamingBadge(false);
+      void refineText(clause, sr.origin?.chatId, {
+        draftBefore: live?.before || '',
+        draftAfter: live?.after || '',
+        controller
+      }).then(res => {
+        if (entry.controller.signal.aborted || res.aborted) {
+          sr.cache.delete(clause);
+          return;
+        }
+        entry.state = 'done';
+        entry.refined = res.text || clause;
+        entry.patches = res.patches || [];
+        sr.doneCount++;
+        if (entry.patches.length) {
+          sr.patchedCount++;
+          if (uiState === 'recording' && streamingRefine === sr && live && live.target) {
+            const patched = applySpeechPatches(live.target, entry.patches);
+            if (patched.applied.length) {
+              live.target = patched.text;
+              if (!live.timer) live.timer = setInterval(liveTick, 32);
+            }
+          }
+        }
+        if (streamingRefine === sr) updateStreamingBadge(true);
+      }).finally(() => {
+        sr.inFlight = Math.max(0, sr.inFlight - 1);
+        if (streamingRefine === sr) updateStreamingBadge(false);
+      });
+    }
+  }
+
+  function getRefineSet(originKey) {
+    if (!originKey) return null;
+    return activeRefines.get(originKey) || null;
+  }
+
+  function renderRefineChip() {
+    if (!refineChip) return;
+    const curKey = targetKey(currentTarget());
+    const set = getRefineSet(curKey);
+    const active = set && set.size > 0;
+    if (!active) {
+      refineChip.hidden = true;
+      return;
+    }
+    const waitingToSend = Array.from(set).some(task => task.waitingToSend);
+    if (refineChipIcon && !refineChipIcon.hasChildNodes()) {
+      refineChipIcon.append(spinnerIcon(13, 'spin-svg'));
+    }
+    if (refineChipLabel) {
+      refineChipLabel.textContent = waitingToSend ? '校对完即发…' : 'AI 校对中…';
+    }
+    if (refineChipCancel) {
+      if (!refineChipCancel.hasChildNodes()) {
+        refineChipCancel.append(icon('close-outline', { size: 12 }));
+      }
+      refineChipCancel.title = waitingToSend ? '跳过校对并立即发送' : '跳过本次校对';
+      refineChipCancel.setAttribute('aria-label', refineChipCancel.title);
+    }
+    refineChip.hidden = false;
+  }
+
+  function skipPendingRefines(originKey = targetKey(currentTarget())) {
+    const set = getRefineSet(originKey);
+    if (!set || !set.size) return;
+    for (const task of Array.from(set)) {
+      task.skipped = true;
+      try { task.controller.abort(); } catch {}
+    }
+    renderRefineChip();
+  }
+
+  if (refineChipCancel) {
+    refineChipCancel.onclick = () => skipPendingRefines();
+  }
+
+  function hasPendingRefine(originKey = targetKey(currentTarget())) {
+    const set = getRefineSet(originKey);
+    return Boolean(set && set.size > 0);
+  }
+
+  async function waitForPendingRefine(originKey = targetKey(currentTarget())) {
+    const set = getRefineSet(originKey);
+    if (!set || !set.size) return;
+    const tasks = Array.from(set);
+    for (const task of tasks) task.waitingToSend = true;
+    renderRefineChip();
+    await Promise.allSettled(tasks.map(t => t.promise));
+    renderRefineChip();
   }
 
   function renderCaptureBar() {
@@ -466,6 +638,14 @@ export function createVoiceController({
       timerEl.className = 'voice-timer';
       timerEl.textContent = formatTimer((Date.now() - captureStartedAt) / 1000);
 
+      const streamBadge = document.createElement('span');
+      streamBadge.className = 'voice-stream-refine-badge';
+      streamBadge.hidden = true;
+      if (streamingRefine) {
+        streamingRefine.badgeEl = streamBadge;
+        updateStreamingBadge(false);
+      }
+
       const stopBtn = document.createElement('button');
       stopBtn.type = 'button';
       stopBtn.id = 'voice-stop-btn';
@@ -484,7 +664,7 @@ export function createVoiceController({
       sendBtn.append(icon('paper-plane-outline', { size: 14 }));
       sendBtn.onclick = () => void stopAndTranscribe({ send: true });
 
-      captureRow.append(cancelBtn, svg, timerEl, stopBtn, sendBtn);
+      captureRow.append(cancelBtn, svg, streamBadge, timerEl, stopBtn, sendBtn);
       startWaveformLoop(lines, timerEl);
       return;
     }
@@ -722,11 +902,19 @@ export function createVoiceController({
 
       captureStartedAt = Date.now();
       uiState = 'recording';
+      streamingRefine = {
+        origin: recordingOrigin,
+        cache: new Map(),
+        inFlight: 0,
+        doneCount: 0,
+        patchedCount: 0,
+        badgeEl: null
+      };
       liveBegin();
       renderCaptureBar();
       updateTriggerButton();
       void partialLoop();
-      if (getPrefs?.()?.voiceAiRefine !== false) {
+      if (isCloudAiRefineEnabled()) {
         void fetch('/api/speech/refine', {
           method: 'POST',
           headers: { 'x-workbench-key': key, 'Content-Type': 'application/json' },
@@ -743,7 +931,7 @@ export function createVoiceController({
     }
   }
 
-  async function transcribeWav(wavBytes, { partial = false } = {}) {
+  async function transcribeWav(wavBytes, { partial = false, withMeta = false } = {}) {
     const lang = encodeURIComponent(getPrefs?.()?.voiceLanguage || 'auto');
     const response = await fetch(`/api/speech/transcribe?language=${lang}${partial ? '&partial=1' : ''}`, {
       method: 'POST',
@@ -765,7 +953,11 @@ export function createVoiceController({
       err.layer = 'speech';
       throw err;
     }
-    return String(data.text || '').trim();
+    const text = String(data.text || '').trim();
+    if (withMeta) {
+      return { text, rawText: String(data.rawText || data.text || '').trim() };
+    }
+    return text;
   }
 
   // --- Live typewriter rendering into #input (edit-preserving) ---
@@ -968,7 +1160,11 @@ export function createVoiceController({
           }
           if (!wav || wav.byteLength < 44 + 16000 * 2 * 0.4 || uiState !== 'recording') return;
           const text = await transcribeWav(wav, { partial: true }).catch(() => '');
-          if (text && uiState === 'recording') liveSetTarget(text);
+          if (text && uiState === 'recording') {
+            scheduleStreamingClauses(text);
+            const display = applyStreamingPatchesToText(text, streamingRefine).text;
+            liveSetTarget(display);
+          }
         })();
         partialInFlight = job;
         await job;
@@ -979,25 +1175,143 @@ export function createVoiceController({
     }
   }
 
-  async function refineText(text, targetChatId) {
+  async function refineText(text, targetChatId, { draftBefore = '', draftAfter = '', timeoutMs, controller } = {}) {
     const chatId = targetChatId !== undefined ? String(targetChatId || '') : (getChatId?.() || '');
-    const ctrl = new AbortController();
-    const timer = setTimeout(() => ctrl.abort(), 9000);
+    const stripFillers = getPrefs?.()?.voiceStripFillers !== false;
+    const ctrl = controller || new AbortController();
+    const effectiveTimeout = Number(timeoutMs) || computeSpeechRefineTimeoutMs(String(text || '').length, { isClient: true });
+    const timer = setTimeout(() => ctrl.abort(), effectiveTimeout);
     try {
       const response = await fetch('/api/speech/refine', {
         method: 'POST',
         headers: { 'x-workbench-key': key, 'Content-Type': 'application/json' },
-        body: JSON.stringify({ text, chatId }),
+        body: JSON.stringify({
+          text,
+          chatId,
+          stripFillers,
+          draftBefore: String(draftBefore || '').slice(-160),
+          draftAfter: String(draftAfter || '').slice(0, 160),
+          hasAttachments: Boolean(hasAttachments?.(chatId))
+        }),
         signal: ctrl.signal
       });
-      if (!response.ok) return text;
+      if (!response.ok) return { text, patches: [], aborted: false };
       const data = await response.json().catch(() => ({}));
-      return String(data.text || text).trim() || text;
+      const outText = String(data.text || text).trim() || text;
+      const patches = Array.isArray(data.patches)
+        ? data.patches.filter(p => p && typeof p.from === 'string' && typeof p.to === 'string' && p.from && p.from !== p.to)
+        : [];
+      return { text: outText, patches, aborted: false };
     } catch {
-      return text;
+      return { text, patches: [], aborted: Boolean(ctrl.signal.aborted) };
     } finally {
       clearTimeout(timer);
     }
+  }
+
+  function summarizePatchList(applied, before, after, prefix = 'AI 已校正语音') {
+    if (Array.isArray(applied) && applied.length === 1) {
+      const { from, to } = applied[0];
+      if (from.length <= 16 && to.length <= 16) {
+        return to ? `${prefix}：「${from}」→「${to}」` : `${prefix}：已去除「${from}」`;
+      }
+    }
+    if (Array.isArray(applied) && applied.length > 1) {
+      return `${prefix}（已修正 ${applied.length} 处）`;
+    }
+    return summarizeSpeechDiff(before, after, prefix);
+  }
+
+  function summarizeSpeechDiff(before, after, prefix = '已校正语音') {
+    const a = String(before || '');
+    const b = String(after || '');
+    let p = 0;
+    const minLen = Math.min(a.length, b.length);
+    while (p < minLen && a[p] === b[p]) p++;
+    let s = 0;
+    while (s < minLen - p && a[a.length - 1 - s] === b[b.length - 1 - s]) s++;
+    const removed = a.slice(p, a.length - s).trim();
+    const added = b.slice(p, b.length - s).trim();
+    if (removed && added && removed.length <= 16 && added.length <= 16) {
+      return `${prefix}：「${removed}」→「${added}」`;
+    }
+    const delta = a.length - b.length;
+    if (delta > 0 && (!added || added.length <= 4)) {
+      return `${prefix}（已精简 ${delta} 字）`;
+    }
+    return `${prefix}（原文 ${a.length} 字 → ${b.length} 字）`;
+  }
+
+  function applyPatchesToField(field, patches, { fallbackCommitted, fallbackRefined } = {}) {
+    if (!field) return { ok: false, applied: [] };
+    const val = field.value;
+    const prevSelStart = typeof field.selectionStart === 'number' ? field.selectionStart : val.length;
+    const prevSelEnd = typeof field.selectionEnd === 'number' ? field.selectionEnd : prevSelStart;
+
+    // If a new recording session is actively dictating into #input, only patch live.before
+    // and keep live.before / live.lastRendered synchronized so we never disturb live dictation.
+    if (live && live.field === field && Array.isArray(patches) && patches.length) {
+      const res = applySpeechPatches(live.before, patches, { rangeStart: 0, rangeEnd: live.before.length });
+      if (!res.applied.length) return { ok: false, applied: [] };
+      const oldBefore = live.before;
+      live.before = res.text;
+      if (val.startsWith(oldBefore)) {
+        const nextVal = res.text + val.slice(oldBefore.length);
+        field.value = nextVal;
+        live.lastRendered = nextVal;
+        const nextStart = shiftSelectionOffset(prevSelStart, res.deltas);
+        const nextEnd = shiftSelectionOffset(prevSelEnd, res.deltas);
+        try { field.setSelectionRange(nextStart, nextEnd); } catch {}
+        onInputChanged?.();
+        return { ok: true, applied: res.applied };
+      }
+      return { ok: false, applied: [] };
+    }
+
+    if (Array.isArray(patches) && patches.length) {
+      const res = applySpeechPatches(val, patches, { rangeStart: 0, rangeEnd: val.length });
+      if (res.applied.length) {
+        field.value = res.text;
+        const nextStart = shiftSelectionOffset(prevSelStart, res.deltas);
+        const nextEnd = shiftSelectionOffset(prevSelEnd, res.deltas);
+        try { field.setSelectionRange(nextStart, nextEnd); } catch {}
+        onInputChanged?.();
+        return { ok: true, applied: res.applied };
+      }
+    }
+
+    if (fallbackCommitted && fallbackRefined && replaceCommitted(fallbackCommitted, fallbackRefined)) {
+      return { ok: true, applied: [] };
+    }
+    return { ok: false, applied: [] };
+  }
+
+  function showSpeechRestoreToast(committed, currentText, restoreText, prefix, appliedPatches = []) {
+    if (!committed || (!restoreText && !appliedPatches.length)) return;
+    if (!appliedPatches.length && currentText === restoreText) return;
+    const summary = summarizePatchList(appliedPatches, restoreText, currentText, prefix);
+    onToast(summary, 'success', {
+      actionLabel: '还原原声',
+      onAction: () => {
+        let restored = false;
+        if (appliedPatches.length && committed.field) {
+          const reversePatches = appliedPatches
+            .slice()
+            .reverse()
+            .filter(p => p.to)
+            .map(p => ({ from: p.to, to: p.from }));
+          if (reversePatches.length === appliedPatches.length) {
+            restored = applyPatchesToField(committed.field, reversePatches).ok;
+          }
+        }
+        if (!restored && restoreText) {
+          restored = replaceCommitted({ field: committed.field, text: currentText }, restoreText);
+        }
+        if (restored) {
+          onToast('已还原为原始语音识别文本', 'info');
+        }
+      }
+    });
   }
 
   function replaceCommitted(committed, refined) {
@@ -1016,6 +1330,8 @@ export function createVoiceController({
     if (uiState !== 'recording') return;
     const origin = recordingOrigin || currentTarget();
     const originKey = targetKey(origin);
+    const sr = streamingRefine;
+    streamingRefine = null;
     if (live && isCurrentTarget(origin)) syncUserEditIfNeeded();
     recordingOrigin = null;
     const field = document.getElementById('input');
@@ -1065,7 +1381,7 @@ export function createVoiceController({
 
     try {
       if (partialInFlight) await partialInFlight.catch(() => {});
-      const text = await transcribeWav(wavBytes);
+      const { text, rawText } = await transcribeWav(wavBytes, { withMeta: true });
       if (!text) {
         if (originKey) pendingJobs.delete(originKey);
         if (isCurrentTarget(origin)) liveAbort();
@@ -1084,7 +1400,11 @@ export function createVoiceController({
         liveSnap.userEdited = live.userEdited;
       }
 
-      const effectiveSpeech = liveSnap.userEdited ? extractAsrSuffix(liveSnap.frozenAsr, text) : text;
+      const baseSpeech = liveSnap.userEdited ? extractAsrSuffix(liveSnap.frozenAsr, text) : text;
+      const effectiveRawSpeech = liveSnap.userEdited ? extractAsrSuffix(liveSnap.frozenAsr, rawText) : rawText;
+      const streamMerged = applyStreamingPatchesToText(baseSpeech, sr);
+      const effectiveSpeech = streamMerged.text;
+      const tailToRefine = extractUnrefinedTail(effectiveSpeech, streamMerged.doneClauses);
       const rawFullText = composeAround(liveSnap.before, effectiveSpeech, liveSnap.after);
       let committed = null;
       if (isCurrentTarget(origin)) {
@@ -1097,25 +1417,38 @@ export function createVoiceController({
         }
       }
 
-      const useAi = getPrefs?.()?.voiceAiRefine !== false && effectiveSpeech.length >= 2;
+      const useAi = isCloudAiRefineEnabled() && tailToRefine.length >= 2;
+      abortStreamingRefine(sr);
 
       if (send) {
         let finalSpeech = effectiveSpeech;
+        let finalPatches = [];
         if (useAi) {
-          if (originKey) pendingJobs.set(originKey, 'AI 正在根据上下文校正错字…');
+          if (originKey) pendingJobs.set(originKey, 'AI 正在结合上下文谨慎校验用词…');
           renderCaptureBar();
-          finalSpeech = await refineText(effectiveSpeech, origin.chatId);
+          const res = await refineText(tailToRefine, origin.chatId, {
+            draftBefore: liveSnap.before + effectiveSpeech.slice(0, Math.max(0, effectiveSpeech.length - tailToRefine.length)),
+            draftAfter: liveSnap.after
+          });
+          finalPatches = res.patches || [];
+          finalSpeech = finalPatches.length
+            ? applySpeechPatches(effectiveSpeech, finalPatches).text
+            : (tailToRefine === effectiveSpeech ? (res.text || effectiveSpeech) : effectiveSpeech.slice(0, effectiveSpeech.length - tailToRefine.length) + (res.text || tailToRefine));
         }
 
         let finalFullText = composeAround(liveSnap.before, finalSpeech, liveSnap.after).trim();
         if (isCurrentTarget(origin)) {
-          if (committed && finalSpeech !== effectiveSpeech) {
-            replaceCommitted(committed, finalSpeech);
-          } else if (field && effectiveSpeech && finalSpeech !== effectiveSpeech) {
-            const idx = field.value.lastIndexOf(effectiveSpeech);
-            if (idx >= 0) {
-              field.value = field.value.slice(0, idx) + finalSpeech + field.value.slice(idx + effectiveSpeech.length);
-              onInputChanged?.();
+          if (finalPatches.length || finalSpeech !== effectiveSpeech) {
+            const patched = applyPatchesToField(field, finalPatches, {
+              fallbackCommitted: committed,
+              fallbackRefined: finalSpeech
+            });
+            if (!patched.ok && field && effectiveSpeech && finalSpeech !== effectiveSpeech) {
+              const idx = field.value.lastIndexOf(effectiveSpeech);
+              if (idx >= 0) {
+                field.value = field.value.slice(0, idx) + finalSpeech + field.value.slice(idx + effectiveSpeech.length);
+                onInputChanged?.();
+              }
             }
           }
           if (field && field.value.trim()) finalFullText = field.value.trim();
@@ -1137,14 +1470,60 @@ export function createVoiceController({
       renderCaptureBar();
       updateTriggerButton();
       if (useAi) {
-        void refineText(effectiveSpeech, origin.chatId).then(refined => {
-          if (!refined || refined === effectiveSpeech) return;
-          if (isCurrentTarget(origin)) {
-            if (replaceCommitted(committed, refined)) onToast('AI 已根据上下文校正识别结果', 'success');
-          } else if (origin.chatId) {
-            onUpdateDraft?.(origin.chatId, effectiveSpeech, refined, composeAround(liveSnap.before, refined, liveSnap.after));
+        const controller = new AbortController();
+        const task = { controller, promise: null, waitingToSend: false, skipped: false };
+        if (originKey) {
+          let set = activeRefines.get(originKey);
+          if (!set) { set = new Set(); activeRefines.set(originKey, set); }
+          set.add(task);
+          renderRefineChip();
+        }
+        task.promise = refineText(tailToRefine, origin.chatId, {
+          draftBefore: liveSnap.before + effectiveSpeech.slice(0, Math.max(0, effectiveSpeech.length - tailToRefine.length)),
+          draftAfter: liveSnap.after,
+          controller
+        }).then(res => {
+          if (task.skipped || res.aborted) return;
+          const tailPatches = res.patches || [];
+          const tailOut = res.text || tailToRefine;
+          const finalText = tailPatches.length
+            ? applySpeechPatches(effectiveSpeech, tailPatches).text
+            : (tailToRefine === effectiveSpeech
+                ? tailOut
+                : effectiveSpeech.slice(0, effectiveSpeech.length - tailToRefine.length) + tailOut);
+          const allPatches = [...streamMerged.applied, ...tailPatches];
+          const restoreTarget = effectiveRawSpeech || baseSpeech;
+          if (tailPatches.length || finalText !== effectiveSpeech) {
+            if (isCurrentTarget(origin)) {
+              const applied = applyPatchesToField(committed?.field || field, tailPatches, {
+                fallbackCommitted: committed,
+                fallbackRefined: finalText
+              });
+              if (applied.ok) {
+                showSpeechRestoreToast(committed, finalText, restoreTarget, 'AI 已校正语音', [...streamMerged.applied, ...applied.applied]);
+              }
+            } else if (origin.chatId) {
+              onUpdateDraft?.(origin.chatId, effectiveSpeech, finalText, composeAround(liveSnap.before, finalText, liveSnap.after));
+            }
+          } else if (isCurrentTarget(origin) && streamMerged.applied.length) {
+            showSpeechRestoreToast(committed, effectiveSpeech, restoreTarget, 'AI 已校正语音', streamMerged.applied);
+          } else if (isCurrentTarget(origin) && restoreTarget !== effectiveSpeech) {
+            showSpeechRestoreToast(committed, effectiveSpeech, restoreTarget, '已清理语音语气词');
+          }
+        }).finally(() => {
+          if (originKey) {
+            const set = activeRefines.get(originKey);
+            if (set) {
+              set.delete(task);
+              if (!set.size) activeRefines.delete(originKey);
+            }
+            renderRefineChip();
           }
         });
+      } else if (isCurrentTarget(origin) && streamMerged.applied.length) {
+        showSpeechRestoreToast(committed, effectiveSpeech, effectiveRawSpeech || baseSpeech, 'AI 已校正语音', streamMerged.applied);
+      } else if (isCurrentTarget(origin) && effectiveRawSpeech && effectiveRawSpeech !== effectiveSpeech) {
+        showSpeechRestoreToast(committed, effectiveSpeech, effectiveRawSpeech, '已清理语音语气词');
       }
     } catch (err) {
       if (originKey) pendingJobs.delete(originKey);
@@ -1160,6 +1539,8 @@ export function createVoiceController({
   async function cancel() {
     if (uiState === 'idle' || uiState === 'transcribing') return;
     stopTimersAndAnimation();
+    abortStreamingRefine(streamingRefine);
+    streamingRefine = null;
     const origin = recordingOrigin;
     recordingOrigin = null;
     if (!origin || isCurrentTarget(origin)) liveAbort();
@@ -1343,7 +1724,7 @@ export function createVoiceController({
     const aiTitle = document.createElement('strong');
     aiTitle.textContent = 'AI 上下文纠错';
     const aiSub = document.createElement('small');
-    aiSub.textContent = '识别完成后由快速模型结合对话上下文修正同音错字与专有名词（不改写语义）';
+    aiSub.textContent = '识别完成后结合对话上下文谨慎校验用词合理性，修正错字、残缺术语与口述标点（0 本机内存占用）';
     aiInfo.append(aiTitle, aiSub);
     const aiSelect = document.createElement('select');
     aiSelect.id = 'voice-ai-refine-select';
@@ -1357,6 +1738,29 @@ export function createVoiceController({
     aiSelect.value = curPrefs.voiceAiRefine === false ? 'off' : 'on';
     aiSelect.onchange = () => void savePrefs({ voiceAiRefine: aiSelect.value === 'on' });
     aiRow.append(aiInfo, aiSelect);
+
+    // 1c. Default spoken filler-word stripping toggle
+    const fillerRow = document.createElement('div');
+    fillerRow.className = 'setting-row';
+    const fillerInfo = document.createElement('div');
+    fillerInfo.className = 'setting-info';
+    const fillerTitle = document.createElement('strong');
+    fillerTitle.textContent = '自动去除口语语气词';
+    const fillerSub = document.createElement('small');
+    fillerSub.textContent = '默认过滤「呃、啊、呀、嗯」等无实义口语垫词，减少 Token 消耗与信息污染';
+    fillerInfo.append(fillerTitle, fillerSub);
+    const fillerSelect = document.createElement('select');
+    fillerSelect.id = 'voice-strip-fillers-select';
+    fillerSelect.className = 'voice-select';
+    for (const [val, label] of [['on', '开启'], ['off', '关闭']]) {
+      const opt = document.createElement('option');
+      opt.value = val;
+      opt.textContent = label;
+      fillerSelect.append(opt);
+    }
+    fillerSelect.value = curPrefs.voiceStripFillers === false ? 'off' : 'on';
+    fillerSelect.onchange = () => void savePrefs({ voiceStripFillers: fillerSelect.value === 'on' });
+    fillerRow.append(fillerInfo, fillerSelect);
 
     // 2. Microphone Input Device
     const devRow = document.createElement('div');
@@ -1411,7 +1815,7 @@ export function createVoiceController({
     modelCardHost.id = 'voice-settings-model-card';
     modelCardHost.className = 'voice-settings-card';
 
-    container.append(langRow, aiRow, devRow, modelCardHost);
+    container.append(langRow, aiRow, fillerRow, devRow, modelCardHost);
     renderSettingsModelBlock();
 
     await Promise.all([fetchStatus(), listDevices().then(fillDevices)]);
@@ -1431,6 +1835,7 @@ export function createVoiceController({
 
   function onViewChanged() {
     renderCaptureBar();
+    renderRefineChip();
     updateTriggerButton();
   }
 
@@ -1441,6 +1846,9 @@ export function createVoiceController({
     renderSettingsSection,
     onViewChanged,
     cancel,
+    hasPendingRefine,
+    waitForPendingRefine,
+    skipPendingRefines,
     isActive: () => uiState !== 'idle'
   };
 }
