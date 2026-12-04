@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>DSH Antigravity Mode v2.2.0 · 痛点实测与 42 项细节展示馆</title>
+  <title>DSH Antigravity Mode v2.2.0 · 在线展示馆</title>
   <style>
     :root {
       --bg: #0b0d12;
@@ -334,11 +334,11 @@
         <span class="pill">v2.2.0</span>
       </div>
       <nav class="nav-links">
-        <a href="#painpoints">全网痛点对比</a>
+        <a href="#highlights">核心体验</a>
+        <a href="#museum">42 项细节</a>
         <a href="#gallery">实机动图</a>
-        <a href="#benchmark">6.2 亿账本</a>
-        <a href="#museum">42 项细节展窗</a>
-        <a href="#install">3 行安装</a>
+        <a href="#benchmark">6.2 亿实测</a>
+        <a href="#install">安装方式</a>
       </nav>
       <div class="nav-actions">
         <button class="btn" id="themeToggle" type="button">🌗 明/暗主题</button>
@@ -350,28 +350,28 @@
   <main class="wrap">
     <section class="hero">
       <span class="pill">macOS · DeepSeek Harness 无损新模式 · GPL-3.0 开源</span>
-      <h1>别人踩过的坑，这里全都填平了<br />用局部实景看懂 42 项顺手设计</h1>
-      <p>汇集全网 AI 桌面端用户最常吐槽的 8 大痛点，不靠吹概念，每一项优势都直接把真实组件与局部特写摆在你眼前。零 npm 依赖，不改 DSH 本体，所有记录 100% 留在你的 Mac。</p>
+      <h1>顺手、克制、可控<br />为 macOS 打造的桌面级 AI 工作台</h1>
+      <p>直连官方满血底层，0.01 秒冷启动、92.1% 真实缓存命中、42 项打磨到细节的日常体验。零 npm 依赖，不改 DSH 本体，所有对话与数据 100% 留在你自己的 Mac。</p>
       <div style="display:flex;justify-content:center;gap:10px;flex-wrap:wrap;">
-        <a class="btn btn-primary" href="#painpoints">🔥 看全网痛点逐条拆解</a>
-        <a class="btn" href="#museum">🧩 逛 42 项细节实景展窗</a>
-        <a class="btn" href="#gallery">🎬 看整机实录动图</a>
+        <a class="btn btn-primary" href="#highlights">✨ 体验核心交互</a>
+        <a class="btn" href="#museum">🧩 浏览 42 项细节</a>
+        <a class="btn" href="#gallery">🎬 查看实机动图</a>
       </div>
 
       <div class="kpi-grid">
         <div class="kpi"><div class="num">92.1%</div><div class="label">全库真实缓存命中率</div><div class="sub">6.20 亿输入中 5.71 亿走缓存；同轮调工具 97.1%</div></div>
         <div class="kpi"><div class="num">&lt; 1%</div><div class="label">跨对话全局记忆开销</div><div class="sub">37.8% 提问自动带同项目参考（均值 ~700 Tokens）</div></div>
         <div class="kpi"><div class="num">-96%</div><div class="label">聊天库体积极致瘦身</div><div class="sub">650MB 压至 24MB，误删文件也能救回定稿</div></div>
-        <div class="kpi"><div class="num">42 项</div><div class="label">带局部实景的独有巧思</div><div class="sub">颜色条、四色灯、定位卡、刻度尺、离线语音纠错</div></div>
+        <div class="kpi"><div class="num">0.01s</div><div class="label">百兆长对话重启秒开</div><div class="sub">实测 ~14ms 冷启动，聊上百轮依然顺滑不转圈</div></div>
       </div>
     </section>
 
-    <!-- SECTION 1: Pain Points vs Live Interactive Micro-Widgets -->
-    <section id="painpoints">
+    <!-- SECTION 1: Core Highlights & Live Interactive Micro-Widgets -->
+    <section id="highlights">
       <div class="sec-head">
         <div>
-          <h2>🔥 全网 AI 桌面端 8 大高频痛点 × 我们怎么一步解决</h2>
-          <p>每一条痛点均来自真实社区高频吐槽；下方均嵌入可交互微型组件或真实局部特写，直接点一点、滑一滑</p>
+          <h2>✨ 高频场景与真实交互对比</h2>
+          <p>针对日常使用桌面端 AI 时最常遇到的卡点，直接点击或滑动下方组件体验实际效果</p>
         </div>
       </div>
 
@@ -379,17 +379,17 @@
         <!-- Pain 1: Color Strip + 4-Color Status Lamp -->
         <article class="pain-card">
           <div class="pain-header">
-            <span class="pain-tag">全网痛点 #01 · 多开盲猜</span>
-            <span class="solve-tag">✦ 独有：7 色颜色条 + 四色呼吸灯</span>
+            <span class="pain-tag">01 · 多任务并行</span>
+            <span class="solve-tag">7 色颜色条 + 四色呼吸灯</span>
           </div>
           <h3 class="pain-title">同时开七八个对话，根本分不清谁在跑、谁完成了、哪个最重要</h3>
           <div class="pain-cols">
             <div class="pain-box">
-              <b>主流桌面端现状</b>
+              <b>常见桌面端</b>
               <p>侧边栏清一色灰白文字，没有视觉优先级标记；后台任务跑完了还是卡住等授权，必须一个个点进去看。</p>
             </div>
             <div class="solve-box">
-              <b>我们的解法</b>
+              <b>本工作台</b>
               <p>左侧 7 色会话颜色条 + 顶部一键按色筛选；右侧四色微光状态灯（蓝灯呼吸运行、绿灯完成、琥珀灯待审批、红灯异常）一眼看全。</p>
             </div>
           </div>
@@ -425,17 +425,17 @@
         <!-- Pain 2: Turn Ruler + Inline Edit -->
         <article class="pain-card">
           <div class="pain-header">
-            <span class="pain-tag">全网痛点 #02 · 长对话翻到崩溃</span>
-            <span class="solve-tag">✦ 独有：防误触进度刻度尺</span>
+            <span class="pain-tag">02 · 长对话导航</span>
+            <span class="solve-tag">防误触进度刻度尺</span>
           </div>
           <h3 class="pain-title">聊到五六十轮，想找前面某一句结论，鼠标滚轮搓到手酸</h3>
           <div class="pain-cols">
             <div class="pain-box">
-              <b>主流桌面端现状</b>
+              <b>常见桌面端</b>
               <p>长对话变成一堵无限拉长的文字墙，没有目录导航；切文件再回来滚动条还常丢位置。</p>
             </div>
             <div class="solve-box">
-              <b>我们的解法</b>
+              <b>本工作台</b>
               <p>对话区左侧内置防误触进度刻度尺，滑过哪一格立刻浮出该轮摘要，点一下 0 延迟秒跳。</p>
             </div>
           </div>
@@ -460,17 +460,17 @@
         <!-- Pain 3: Offline Voice + Clause Refine -->
         <article class="pain-card">
           <div class="pain-header">
-            <span class="pain-tag">全网痛点 #03 · 语音口语废话多还串台</span>
-            <span class="solve-tag">✦ 独有：离线识别 + 逐句去语气词</span>
+            <span class="pain-tag">03 · 离线语音输入</span>
+            <span class="solve-tag">本地识别 + 逐句去口语</span>
           </div>
           <h3 class="pain-title">语音转文字满屏“呃、那个”，长句还常中断，发完切窗甚至残留在旧框</h3>
           <div class="pain-cols">
             <div class="pain-box">
-              <b>主流桌面端现状</b>
+              <b>常见桌面端</b>
               <p>依赖云端转写、断网不可用；识别满屏口语词和中英错字；发完立刻切窗口还常把草稿串台或残留。</p>
             </div>
             <div class="solve-box">
-              <b>我们的解法</b>
+              <b>本工作台</b>
               <p>100% 本地 SenseVoice 离线识别，边说边逐句自动去掉“呃、那个”并纠正专业词；发出即切窗绝不串台，闲置 5 分钟零内存。</p>
             </div>
           </div>
@@ -492,17 +492,17 @@
         <!-- Pain 4: Quota + Context Ring + Effort Slider -->
         <article class="pain-card">
           <div class="pain-header">
-            <span class="pain-tag">全网痛点 #04 · 额度黑盒凭感觉</span>
-            <span class="solve-tag">✦ 独有：额度仪 + 水位环 + 点阵滑块</span>
+            <span class="pain-tag">04 · 用量与档位</span>
+            <span class="solve-tag">额度仪 + 水位环 + 点阵滑块</span>
           </div>
           <h3 class="pain-title">额度突然掉光却不知原因，上下文快满了也没预警，切档位全靠猜</h3>
           <div class="pain-cols">
             <div class="pain-box">
-              <b>主流桌面端现状</b>
+              <b>常见桌面端</b>
               <p>用量进度藏得很深甚至完全不透明；上下文塞满突然变笨；中途频繁乱切思考档位白白打碎缓存。</p>
             </div>
             <div class="solve-box">
-              <b>我们的解法</b>
+              <b>本工作台</b>
               <p>底栏直接集成实时账号额度、环形上下文水位计与极简点阵思考档位滑块，并透明提示缓存失效边界。</p>
             </div>
           </div>
@@ -538,17 +538,17 @@
         <!-- Pain 5: Hover Glass Locator Card + Dual Pin -->
         <article class="pain-card">
           <div class="pain-header">
-            <span class="pain-tag">全网痛点 #05 · 侧边栏一更新就散架</span>
-            <span class="solve-tag">✦ 独有：悬停定位卡 + 双层置顶</span>
+            <span class="pain-tag">05 · 多项目秩序</span>
+            <span class="solve-tag">悬停定位卡 + 双层置顶</span>
           </div>
           <h3 class="pain-title">文件夹一更新就打回扁平列表，历史对话多到根本记不清哪条聊了啥</h3>
           <div class="pain-cols">
             <div class="pain-box">
-              <b>主流桌面端现状</b>
+              <b>常见桌面端</b>
               <p>常见更新后项目归类散架或历史消失；光看单行截断标题，根本不知道点进去是不是要找的那次讨论。</p>
             </div>
             <div class="solve-box">
-              <b>我们的解法</b>
+              <b>本工作台</b>
               <p>多层嵌套项目文件夹 + 全局/项目内双层置顶；鼠标悬停立刻浮出液态玻璃定位卡，列出本会话做过的事，点标签直达轮次。</p>
             </div>
           </div>
@@ -560,17 +560,17 @@
         <!-- Pain 6: Mistaken Reroute + Draft Persistence -->
         <article class="pain-card">
           <div class="pain-header">
-            <span class="pain-tag">全网痛点 #06 · 发错窗口 / 草稿丢失</span>
-            <span class="solve-tag">✦ 独有：一键防污染转交 + 独立草稿</span>
+            <span class="pain-tag">06 · 防误发与草稿</span>
+            <span class="solve-tag">一键转交 + 独立草稿</span>
           </div>
           <h3 class="pain-title">一不小心把需求发错对话污染了上下文，或者切个窗口回来草稿没了</h3>
           <div class="pain-cols">
             <div class="pain-box">
-              <b>主流桌面端现状</b>
+              <b>常见桌面端</b>
               <p>发错对话只能手忙脚乱复制去别处，旧窗口上下文已被污染；切出几分钟回来，写好的草稿还可能被旧内容顶掉。</p>
             </div>
             <div class="solve-box">
-              <b>我们的解法</b>
+              <b>本工作台</b>
               <p>自动识别错发对话，确认后一键转发到正确会话并裁掉当前错发轮次；每个会话独立草稿落盘 SQLite，重启崩溃都不丢。</p>
             </div>
           </div>
@@ -582,17 +582,17 @@
         <!-- Pain 7: 0.01s Cold Start & -96% Compaction -->
         <article class="pain-card">
           <div class="pain-header">
-            <span class="pain-tag">全网痛点 #07 · 官方端卡死 15 秒 / 越聊越重</span>
-            <span class="solve-tag">✦ 独有：0.01s 秒开 + 瘦身 96%</span>
+            <span class="pain-tag">07 · 启动与体积</span>
+            <span class="solve-tag">0.01s 秒开 + 瘦身 96%</span>
           </div>
           <h3 class="pain-title">聊久了动辄卡死转圈十几秒，内存暴涨，甚至不小心删了文件找不回</h3>
           <div class="pain-cols">
             <div class="pain-box">
-              <b>主流桌面端现状</b>
-              <p>官方桌面端常被吐槽输入延迟、UI 卡顿 15~20 秒，全量加载长记录吃光内存，本地记录损坏难以找回。</p>
+              <b>常见桌面端</b>
+              <p>输入延迟与 UI 卡顿频发，全量加载长记录占用大量内存，本地记录损坏后难以找回。</p>
             </div>
             <div class="solve-box">
-              <b>我们的解法</b>
+              <b>本工作台</b>
               <p>直连官方底层 CLI 引擎 + 尾部窗口分页，百兆长对话 ~14ms 秒开；差异补丁 + zstd 压掉 96% 体积，原文件误删也能从对话救回定稿。</p>
             </div>
           </div>
@@ -612,17 +612,17 @@
         <!-- Pain 8: Isolated Cross-chat Memory + 92.1% Cache -->
         <article class="pain-card">
           <div class="pain-header">
-            <span class="pain-tag">全网痛点 #08 · 换窗失忆或跨项目串台</span>
-            <span class="solve-tag">✦ 独有：按项目隔离记忆（&lt;1% 开销）</span>
+            <span class="pain-tag">08 · 跨对话记忆</span>
+            <span class="solve-tag">按项目隔离（&lt;1% 开销）</span>
           </div>
           <h3 class="pain-title">开新窗口就要重新交待背景，开了全局记忆又把 A 项目的规矩串到 B 项目</h3>
           <div class="pain-cols">
             <div class="pain-box">
-              <b>主流桌面端现状</b>
+              <b>常见桌面端</b>
               <p>要么每个窗口是彻底孤岛、换窗即失忆；要么全局记忆不区分项目边界，导致不同代码库的上下文互相污染。</p>
             </div>
             <div class="solve-box">
-              <b>我们的解法</b>
+              <b>本工作台</b>
               <p>严格按项目文件夹隔离记忆：首轮自动附本项目目录，后续 37.8% 提问精准附 ~700 Tokens 参考（开销不到 1%），不串台、不烧额度。</p>
             </div>
           </div>
@@ -643,11 +643,11 @@
     <section id="museum">
       <div class="sec-head">
         <div>
-          <h2>🧩 42 项产品细节实景展窗</h2>
-          <p>不再只用干文字介绍——每一项细节顶部都配有对应的局部 UI 切片或视觉微图，点「展开详情」可看对比说明</p>
+          <h2>🧩 42 项产品细节一览</h2>
+          <p>按分类筛选或搜索关键词，点击卡片可展开详细对比说明</p>
         </div>
         <div class="museum-tools">
-          <button class="tab" id="uniqOnlyBtn" type="button">✦ 只看别人没有的独有项</button>
+          <button class="tab" id="uniqOnlyBtn" type="button">✦ 仅看特色设计</button>
           <input class="search-box" id="craftSearch" type="search" placeholder="搜索细节：颜色条、灯、刻度尺、语音、转交..." />
         </div>
       </div>
