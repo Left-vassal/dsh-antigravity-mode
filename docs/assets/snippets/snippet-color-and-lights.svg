@@ -44,7 +44,7 @@
   <g transform="translate(26, 110)">
     <rect class="row" x="0" y="0" width="252" height="36" rx="8"/>
     <rect x="0" y="5" width="3.5" height="26" rx="2" fill="#d9b24c"/>
-    <text class="t-main" x="14" y="22">开源仓库卖点与官网文案</text>
+    <text class="t-main" x="14" y="22">版本发布说明与用户文档</text>
     <circle cx="222" cy="18" r="6" fill="rgba(16,185,129,0.2)"/>
     <circle cx="222" cy="18" r="3.5" fill="#10b981"/>
   </g>

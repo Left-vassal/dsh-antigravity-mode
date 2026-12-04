@@ -17,7 +17,7 @@
   <!-- Left: Mistaken turn reroute -->
   <text class="t-head" x="22" y="28">错发对话识别与一键防污染转交</text>
   <rect class="warn" x="18" y="38" width="290" height="152" rx="12"/>
-  <text class="t-amber" x="32" y="62">⚠️ 检测到这条需求更属于《开源仓库整理》</text>
+  <text class="t-amber" x="32" y="62">⚠️ 检测到这条需求更属于《支付链路重构》</text>
   <text class="t-body" x="32" y="84">留在当前对话会污染上下文并拉低缓存命中。</text>
   <text class="t-sub" x="32" y="104">确认后一步完成：</text>
   <text class="t-sub" x="32" y="122">1. 原文精准投递到正确对话继续执行</text>
@@ -35,8 +35,8 @@
   <text class="t-green" x="342" y="88">草稿：把超时改成 15s…</text>
 
   <rect x="332" y="104" width="198" height="44" rx="8" fill="rgba(255,255,255,0.04)"/>
-  <text class="t-main" x="342" y="122">对话 B：官网改版</text>
-  <text class="t-green" x="342" y="140">草稿：补充颜色条特写…</text>
+  <text class="t-main" x="342" y="122">对话 B：移动端适配</text>
+  <text class="t-green" x="342" y="140">草稿：调整窄屏侧栏断点…</text>
 
   <text class="t-sub" x="334" y="174">切窗 / 崩溃重启 100% 不丢、不串台</text>
 </svg>

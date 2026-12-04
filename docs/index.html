@@ -411,7 +411,7 @@
                 <div class="w-row-left"><span style="font-size:11px;color:var(--accent)">运行中</span><span class="lamp lamp-run"></span></div>
               </div>
               <div class="w-row" data-c="yellow" style="--row-color:var(--tag-yellow)">
-                <div class="w-row-left"><span class="w-row-title">开源仓库卖点与官网改版</span><span class="w-row-tag">文案</span></div>
+                <div class="w-row-left"><span class="w-row-title">版本发布说明与用户文档</span><span class="w-row-tag">文案</span></div>
                 <div class="w-row-left"><span style="font-size:11px;color:var(--green)">已完成</span><span class="lamp lamp-done"></span></div>
               </div>
               <div class="w-row" data-c="purple" style="--row-color:var(--tag-purple)">
@@ -447,7 +447,7 @@
                 <div class="w-tick" data-t="第 08 轮" data-s="排查 650MB SQLite 膨胀，落盘差异补丁 + zstd 压缩至 24MB"></div>
                 <div class="w-tick active" data-t="第 18 轮" data-s="统计全库 6.20 亿输入 Token，验证 92.1% 真实缓存命中率"></div>
                 <div class="w-tick" data-t="第 26 轮" data-s="接入离线 SenseVoice 与逐句 AI 去语气词纠错"></div>
-                <div class="w-tick" data-t="第 34 轮" data-s="给 42 项细节全部配齐局部特写与交互展示窗"></div>
+                <div class="w-tick" data-t="第 34 轮" data-s="完成全链路压测与上线前自动检查清单"></div>
               </div>
               <div class="w-ruler-pop">
                 <div class="w-ruler-turn" id="rulerTurn">第 18 轮 · 点击直达</div>
@@ -786,7 +786,7 @@ cd ~/Tools/dsh-antigravity-mode
       ['视觉与状态','四色微光状态灯（并发不盲猜）','蓝灯呼吸运行、绿灯完成、琥珀灯待审批、红灯异常，多开窗口一眼看全','同时跑五六个任务时，再也不用逐个点开看进度。侧边栏直接用克制的微光圆点标明实时状态，待审批和异常一眼定位。',true,
         `<div class="mv-pills"><span class="mv-pill"><span class="lamp lamp-run" style="margin-right:5px"></span>运行中</span><span class="mv-pill"><span class="lamp lamp-done" style="margin-right:5px"></span>已完成</span><span class="mv-pill"><span class="lamp lamp-wait" style="margin-right:5px"></span>待审批</span><span class="mv-pill"><span class="lamp lamp-err" style="margin-right:5px"></span>异常</span></div>`],
       ['视觉与状态','液态玻璃悬停定位卡','鼠标停在侧边栏标题上，立刻浮出本会话做过的事与快速跳转标签','不用点开对话就能看清全貌：展示轮次数、按时间演进的主题列表与曾用旧标题，点任意标签直接跳到对应轮次。',true,
-        `<div class="mv-row" style="flex-direction:column;align-items:flex-start;gap:4px;"><div style="display:flex;width:100%;justify-content:space-between;"><b>开源仓库整理</b><span style="color:var(--green);font-size:10.5px;">24 轮</span></div><div class="mv-pills" style="justify-content:flex-start;"><span class="mv-pill">1. 痛点调研</span><span class="mv-pill blue">2. 官网改版</span></div></div>`],
+        `<div class="mv-row" style="flex-direction:column;align-items:flex-start;gap:4px;"><div style="display:flex;width:100%;justify-content:space-between;"><b>支付链路性能优化</b><span style="color:var(--green);font-size:10.5px;">24 轮</span></div><div class="mv-pills" style="justify-content:flex-start;"><span class="mv-pill">1. 瓶颈排查</span><span class="mv-pill blue">2. 压测验收</span></div></div>`],
       ['视觉与状态','曜石黑 ↔ 冰霜白双套独立调光','不是粗暴反色，两套独立光学阶梯与滚动毛玻璃顶栏，昼夜都舒服','白天高对比冰霜白，夜间柔和曜石黑，顶栏随内容滚动自动呈现柔和磨砂过渡，无花哨晃动或彩虹杂边。',false,
         `<div class="mv-pills"><span class="mv-pill" style="background:#0f131d;color:#eef2ff;border-color:#2b354b;">🌙 曜石黑</span><span style="color:var(--muted)">↔</span><span class="mv-pill" style="background:#ffffff;color:#0f172a;border-color:#cbd5e1;">☀️ 冰霜白</span></div>`],
       ['视觉与状态','395 令牌全站统一设计系统','三层 Design Tokens 管理配色、圆角与间距，改一处全站同步一致','告别不同弹窗像拼凑出来的割裂感，所有按钮、菜单、卡片与宿主界面共享一套设计变量。',true,
@@ -814,13 +814,13 @@ cd ~/Tools/dsh-antigravity-mode
       ['项目管理','历史英文标题静默汉化','后台低优先级队列自动将生硬英文会话标题润色为清晰中文','不抢占前台算力、不打断输入，让早年积累的英文标题列表逐步变得一眼好读。',true,
         `<div class="mv-pills"><span class="mv-pill">Fix auth bug</span><span>→</span><span class="mv-pill blue">登录鉴权修复</span></div>`],
       ['项目管理','多层嵌套文件夹 + 拖拽搬家','像桌面文件管理器一样自由建子目录，拖走时归档与记忆一起搬家','主流桌面端更新常把目录打散；这里支持无限嵌套分区，跨目录拖拽同步迁移底层归档文件。',true,
-        `<div class="mv-pills"><span class="mv-pill">📁 系统核心</span><span>/</span><span class="mv-pill blue">📁 开源发版</span><span class="mv-pill green">拖入搬家</span></div>`],
+        `<div class="mv-pills"><span class="mv-pill">📁 01-全栈演示</span><span>/</span><span class="mv-pill blue">📁 支付模块</span><span class="mv-pill green">拖入搬家</span></div>`],
       ['项目管理','⌘K 2 毫秒全局全文秒搜','正文、旧标题、活跃/归档状态与时间范围四维秒搜，键盘流直达','基于 SQLite FTS5 全文索引，无需联网等待，按 ⌘K 边敲边出结果并高亮命中片段。',false,
         `<div class="mv-row"><span>⌘K 关键词检索…</span><span class="mv-pill blue">2 ms · 活跃/归档</span></div>`],
       ['项目管理','项目总览中枢页（Project Hub）','点开任意项目文件夹，直接总览该项目下的置顶会话、近期动态与规则','像项目仪表盘一样管理所有相关对话，一眼掌握整个项目的推进全貌。',true,
         `<div class="mv-pills"><span class="mv-pill blue">项目规则</span><span class="mv-pill">置顶会话</span><span class="mv-pill green">近期进度</span></div>`],
       ['项目管理','错发对话识别与一键防污染转交','发错窗口时自动提醒，确认后一步转交正确对话并清理当前错发轮次','既保住目标对话的上下文与缓存命中，又彻底消除当前对话的信息污染。',true,
-        `<div class="mv-row"><span>⚠️ 更属于《开源整理》</span><span class="mv-pill blue">一键转交清理</span></div>`],
+        `<div class="mv-row"><span>⚠️ 更属于《支付重构》</span><span class="mv-pill blue">一键转交清理</span></div>`],
       ['交互体验','防误触左侧进度刻度尺','带慢启缓动延迟，滑过预览百轮对话摘要，点一下精准秒跳','不怕鼠标路过误触发，停顿展开后每一轮都有独立刻度，超长复盘效率翻倍。',true,
         `<div class="mv-row"><div style="display:flex;gap:4px;align-items:center;"><span style="width:10px;height:3px;background:var(--border-strong);border-radius:2px"></span><span style="width:20px;height:4px;background:var(--accent);border-radius:2px"></span><span style="width:10px;height:3px;background:var(--border-strong);border-radius:2px"></span></div><span class="mv-pill blue">第 18 轮预览</span></div>`],
       ['交互体验','原地无跳动编辑重发','锁定原气泡宽度、右下锚定舒展，全圆形图标，重发自动重灌上下文','改一句历史提问不会让整个页面乱跳，且自动重灌最多 3.8 万字历史上下文，AI 依然精准不失忆。',true,

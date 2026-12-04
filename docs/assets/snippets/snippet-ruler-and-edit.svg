@@ -29,15 +29,15 @@
   </g>
   <rect class="glass" x="72" y="76" width="168" height="66" rx="10"/>
   <text class="t-blue" x="84" y="96">第 18 轮 · 点击直达</text>
-  <text class="t-body" x="84" y="116">把 6.20 亿 Token 实测</text>
-  <text class="t-body" x="84" y="132">对比数据写进官网…</text>
+  <text class="t-body" x="84" y="116">重构订单超时重试与</text>
+  <text class="t-body" x="84" y="132">熔断降级中间件…</text>
 
   <!-- Right: In-place Edit -->
   <text class="t-head" x="272" y="28">锁宽原位编辑重发 · 页面纹丝不动</text>
   <rect class="panel" x="268" y="38" width="274" height="152" rx="12"/>
   <rect class="glass" x="284" y="54" width="242" height="84" rx="14"/>
-  <text class="t-body" x="298" y="78">帮我给每个巧思都配一个小图，</text>
-  <text class="t-body" x="298" y="98">不要整窗截图，单独特写出来。</text>
+  <text class="t-body" x="298" y="78">帮我把这里的接口鉴权逻辑，</text>
+  <text class="t-body" x="298" y="98">拆成一个独立的中间件模块。</text>
   <circle cx="480" cy="118" r="12" fill="rgba(255,255,255,0.08)" stroke="rgba(255,255,255,0.16)"/>
   <text x="476" y="122" fill="#cbd5e1" font-size="11" font-family="-apple-system, sans-serif">✕</text>
   <circle cx="510" cy="118" r="12" fill="#4f8cff"/>

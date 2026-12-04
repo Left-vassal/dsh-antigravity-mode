@@ -141,7 +141,7 @@ NODE="$HOME/.dsh/dsh-runtimes/dsh-primary-runtime/dependencies/node/bin/node"
 终端首行输出的 JSON 中的 `url`（`http://127.0.0.1:<port>/#<token>`）可直接在浏览器访问，数据与 DSH 内完全互通。
 
 ### 修改与测试安全红线（所有维护 AI 必读）
-1. **严禁修改 `/Applications/DeepSeek Harness.app` 内部任何文件**：只读检查 `app.asar` 即可，所有适配改在 `antigravity-workbench/harness-plugin/` 或 `~/.dsh/profiles/desktop/cordis.patch.yml`。
+1. **严禁修改 `/Applications/DeepSeek Harness.app` 内部任何文件**：只读检查 `app.asar` 即可，所有适配改在 `dsh-antigravity-mode/harness-plugin/` 或 `~/.dsh/profiles/desktop/cordis.patch.yml`。
 2. **严禁删除或破坏 `history.sqlite`**：操作前先保留或做只读检查。
 3. **禁止随意查杀正在运行本会话的 `agy` 或 `server.mjs` 父进程**：自动化端到端测试必须传入临时隔离数据目录 `WORKBENCH_DATA=<tmpDir>`，并在 `finally` 阶段等待子进程关闭后再清理临时目录。
 4. **前端安全规范**：`web/*.js` 严格禁止使用 `innerHTML`，全部使用原生 DOM API 构建；修改 `server.mjs` / `acp.mjs` / `harness-plugin/*` 后，必须明确提醒用户 **重启 DeepSeek Harness** 使变更生效。

@@ -281,8 +281,8 @@ export function createErrorCenter({
     }
     lines.push(
       '## 6. 维护入口',
-      '- 源码目录：`~/Tools/antigravity-workbench`',
-      '- 维护手册：`~/Tools/antigravity-workbench/RECOVERY_AND_MAINTENANCE.md`',
+      '- 源码目录：`~/Tools/dsh-antigravity-mode`',
+      '- 维护手册：`~/Tools/dsh-antigravity-mode/RECOVERY_AND_MAINTENANCE.md`',
       '- 最新交接文件：`~/Library/Application Support/AI Workbench/logs/LATEST_AI_HANDOFF.md`'
     );
     return lines.join('\n');
