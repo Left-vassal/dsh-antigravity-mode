@@ -152,15 +152,14 @@ export function countValidUserTurns(chat) {
 
 // Unified passive metadata thresholds shared by:
 // 1) Division prefix (`前缀 - 内容`)
-// 2) Holistic summary + sub-direction (`总括 / 细方向`)
+// 2) Holistic summary + single direction (`大类 - XX方向`)
 // 3) Reverse-chronological plain-language topics (`TOPICS`)
-// 4) 3-color auto-classification (`red` / `yellow` / `purple`)
 export const CHAT_META_THRESHOLDS = Object.freeze({
-  initUsagePct: 3,         // Establish prefix / direction / auto-color once context reaches >= 3%
+  initUsagePct: 3,         // Establish prefix / direction once context reaches >= 3%
   initEstTokens: 2500,     // Fallback when chat.usage is unavailable
   recheckDeltaPct: 8,      // Passively re-check all metadata together every +8% context growth
   recheckDeltaTokens: 12000,
-  pivotRatio: 0.65         // Shared hysteresis threshold before switching prefix or auto-color
+  pivotRatio: 0.65         // Hysteresis threshold before switching division prefix
 });
 
 export function measureChatTokenProgress(chat) {
@@ -229,12 +228,6 @@ export function evaluateTitleRefreshNeed(chat, { force = false } = {}) {
 
   return { shouldRun: false, reason: 'below_token_threshold' };
 }
-
-const AUTO_COLOR_PATTERNS = {
-  red: /修复|修一下|修好|修理|报错|故障|失败|崩溃|闪退|卡死|不显示|打不开|失灵|排查|排障|异常|抖一下|错位|不见了|断了|丢了|坏了|连不上|没反应|无法(?:启动|打开|加载|使用|显示)|bug|error|fix|crash|broken/i,
-  yellow: /文案|改稿|润色|宣发|推文|标题党|脚本|话术|公众号|小红书|抖音|朋友圈|宣传|软文|公关|写一篇|起草|演讲稿|简介|口播|新闻稿|发版说明|更新日志|开头设计|钩子|改写/i,
-  purple: /生图|生成图|画一张|画个|配图|参考图|海报|封面图|logo|图标设计|插画|效果图|渲染图|出图|修图|做图|演示图|绘图|画图|image-generator/i
-};
 
 export function normalizeTopicTags(rawList) {
   if (!Array.isArray(rawList)) return [];
@@ -397,89 +390,31 @@ export function deriveReadableTopicsFallback(chat) {
   return deduped;
 }
 
-/**
- * 3-color hysteresis auto-classifier:
- * - Only auto-assigns red (修复), yellow (文案), purple (生图); everything else stays uncolored.
- * - Never touches user-locked colors (`chat.colorTagLocked`) or manual `aurora`.
- * - Waits until >= 3 valid user turns before assigning.
- * - Ignores short confirmation turns (<10 chars like "好的/继续") when computing dominance ratio,
- *   and incorporates title/history lineage as high-signal context.
- * - Prevents flip-flopping on temporary topic detours (requires >= 65% overall majority + >= 2 of last 3 substantive turns to switch).
- */
-export function evaluateAutoColorTag(chat) {
-  if (!chat || chat.colorTagLocked || chat.colorTag === 'aurora') return null;
-  const msgs = Array.isArray(chat.messages) ? chat.messages : [];
-  const userMsgs = msgs.filter(m => m?.role === 'user' && String(m.text || '').trim());
-  if (userMsgs.length < 3) return null;
-
-  const scores = { red: 0, yellow: 0, purple: 0 };
-  const turnCats = [];
-  let substantiveTurns = 0;
-
-  for (const m of userMsgs) {
-    const txt = stripInjectedContextNoise(m.text || '').replace(/\s+/g, ' ').trim().slice(0, 600);
-    if (txt.length < 8 && !AUTO_COLOR_PATTERNS.red.test(txt) && !AUTO_COLOR_PATTERNS.yellow.test(txt) && !AUTO_COLOR_PATTERNS.purple.test(txt)) {
-      continue;
-    }
-    substantiveTurns++;
-    const matched = [];
-    for (const [cat, re] of Object.entries(AUTO_COLOR_PATTERNS)) {
-      if (re.test(txt)) {
-        scores[cat]++;
-        matched.push(cat);
-      }
-    }
-    turnCats.push(matched);
-  }
-
-  // Title & titleHistory carry strong holistic intent signal
-  const titleText = [chat.title || '', ...(Array.isArray(chat.titleHistory) ? chat.titleHistory : [])].join(' ');
-  for (const [cat, re] of Object.entries(AUTO_COLOR_PATTERNS)) {
-    if (re.test(titleText)) {
-      scores[cat] += 1.5;
-    }
-  }
-
-  const ranked = Object.entries(scores).sort((a, b) => b[1] - a[1]);
-  const [bestCat, bestCount] = ranked[0];
-  const matchedTotal = scores.red + scores.yellow + scores.purple;
-  if (bestCount < 2.5 || matchedTotal === 0 || substantiveTurns === 0) return null;
-
-  const denom = substantiveTurns + 1.5;
-  const bestRatio = bestCount / denom;
-  const classifiedRatio = bestCount / matchedTotal;
-  const curColor = String(chat.colorTag || '');
-
-  if (!curColor) {
-    if (bestRatio >= 0.30 && classifiedRatio >= 0.65) return bestCat;
-    return null;
-  }
-
-  if (curColor === bestCat) return null;
-
-  // Already auto-colored: share unified pivotRatio (>= 65%) + recent 2/3 substantive turns before switching
-  const recent3 = turnCats.slice(-3);
-  const recentBest = recent3.filter(cats => cats.includes(bestCat)).length;
-  if (bestRatio >= CHAT_META_THRESHOLDS.pivotRatio && recentBest >= 2) {
-    return bestCat;
-  }
-  return null;
-}
-
 const DIVISION_PREFIX_RULES = [
-  [/语音|录音|麦克风|听写|纠错/, '语音'],
+  [/语音|录音|麦克风|听写|纠错/, '语音识别'],
   [/Skill|技能|软链接/i, 'Skill'],
   [/MCP|插件/i, '插件'],
   [/文案|口播|脚本|改稿|宣发|推文/, '文案'],
   [/生图|海报|封面|配图|参考图|演示图/, '生图'],
   [/版本发布|开源发版|开源仓库|发版/, '开源'],
-  [/Obsidian|知识库|归档|总库|管理体系|文档整理/i, '整理'],
-  [/虚拟机|U盾|Win10|Win11|联网屏蔽/i, '软件'],
+  [/恢复码|账号|凭证|密码/, '账号凭证'],
+  [/Obsidian|知识库|归档|总库|管理体系/i, '知识管理'],
+  [/虚拟机|U盾|Win10|Win11/i, '虚拟机'],
+  [/联网屏蔽/, '软件设置'],
   [/Token|性能|瘦身|卡顿|存储|蜂群/i, '性能'],
-  [/代理|故障|排查|异常|报错|崩溃|错误管理|诊断/, '排查'],
-  [/对话管理|错发对话|转交|分区|文件夹/, '对话'],
-  [/设置|置顶|颜色|定位卡|富文本|界面|液态玻璃|代码块|悬停|输入框|美化|额度展示/, '界面'],
-  [/模型|调研|对比|原理|解析|学习/, '调研']
+  [/代理/, '代理排查'],
+  [/错误管理|诊断日志/, '错误诊断'],
+  [/故障|排查|异常|报错|崩溃/, '故障排查'],
+  [/项目分区|嵌套文件夹/, '项目分区'],
+  [/对话管理|错发对话|转交/, '对话管理'],
+  [/自动标题|定位卡|三色/, '自动标题'],
+  [/额度展示/, '额度展示'],
+  [/输入框.*缓存|草稿/, '草稿缓存'],
+  [/设置|置顶|颜色|富文本|界面|液态玻璃|代码块|悬停/, '界面交互'],
+  [/模型.*对比|Gemini/i, '模型对比'],
+  [/原理|解析/, '原理解析'],
+  [/视频/, '视频工具'],
+  [/贴图/, '贴图设计']
 ];
 
 export function extractExistingPrefix(title) {
@@ -566,11 +501,13 @@ export function buildDynamicTitlePrompt(chat, { cliHint = '' } = {}) {
     '',
     '【硬性要求】',
     '1. 标题必须采用固定两段式：`分工前缀 - 当前具体内容`（中间用空格+短横杠 ` - ` 连接，总长 8～22 字，不要句号、引号、书名号或“标题：”前缀）。',
-    '2. 左侧【分工前缀】（2～4 字自然中文词，不硬凑字数，怎么顺口怎么写）：',
-    '   - 优先复用自然顺口的常用词：语音 / 改语音 / 界面 / 设置 / Skill / 插件 / 对话 / 排查 / 修复 / 文案 / 生图 / 整理 / 性能 / 开源 / 软件 / 调研（严禁生硬造词如「做发版」「理知识」）。',
-    '   - 若当前对话已有明确的分工前缀（如「语音 - ...」「开源 - ...」），后续演进必须保持左侧分工前缀不变，只更新右侧内容！',
+    '2. 左侧【分工前缀】（2～4 字，唯一标准是「单独看这个词就能一眼明白分工、不歧义」，核心目的是提醒用户不跑题）：',
+    '   - 不执着字数：2 字本身已经清晰无歧义的就用 2 字（如：开源 / 性能 / 文案 / 生图 / Skill / 插件）；',
+    '   - 若 2 字太泛看不懂（如单独写「对话」「软件」「整理」），必须用 3～4 字说清具体职能（如：对话管理 / 语音识别 / 界面交互 / 自动标题 / 代理排查 / 虚拟机 / 项目分区 / 错误诊断 / 账号凭证）；',
+    '   - 严禁加「优化 / 改进 / 提升」等废字（用「性能」不用「性能优化」），严禁硬凑不自然造词（如「做发版」）。',
+    '   - 若当前对话已有明确的分工前缀，后续演进必须保持左侧分工前缀不变，只更新右侧内容！',
     '3. 右侧【当前具体内容】（4～14 字）：',
-    '   - 写清楚最近正在做的具体事项（例：`语音 - 纠错提速与交互优化`、`界面 - 悬停定位卡与颜色筛选`、`开源 - 仓库整理与版本发布`、`文案 - 短视频开头钩子规则`）。',
+    '   - 写清楚最近正在做的具体事项（例：`语音识别 - 纠错提速与模型回退`、`界面交互 - 首次查看跳开头与修复`、`开源 - 仓库整理与版本发布`、`文案 - 短视频开头钩子规则`）。',
     '   - 严禁使用「工作台多项优化」「反重力多项优化」「多项修复」等空泛套话。'
   ] : [
     '你是专业对话标题提炼器。当前对话还处于前 1～2 轮，请先拟定一个直白、干练的中文短标题（暂不强行加前缀，等满 3 轮稳定后再归入固定分工前缀）。',
@@ -840,11 +777,6 @@ export function createTitleRuntime({
         freshChat.topicTags = topics;
         metaChanged = true;
       }
-    }
-    const autoColor = evaluateAutoColorTag(freshChat);
-    if (autoColor && autoColor !== freshChat.colorTag) {
-      freshChat.colorTag = autoColor;
-      metaChanged = true;
     }
 
     if (keep) {

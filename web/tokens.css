@@ -597,12 +597,13 @@ body[data-ds-dark-theme] {
   --shiki-token-link: #74c0fc;
 }
 
-@supports (corner-shape: superellipse(1.5)) {
+:root {
+  --dsw-corner-shape: round;
+}
+
+@supports (corner-shape: squircle) {
   :root {
-    --dsw-corner-shape: superellipse(1.5);
-  }
-  *, *::before, *::after {
-    corner-shape: var(--dsw-corner-shape);
+    --ag-corner-squircle: squircle;
   }
 }
 
@@ -631,7 +632,6 @@ body[data-ds-dark-theme] {
 ::-webkit-scrollbar-thumb {
   border: var(--dsh-scrollbar-thumb-border) solid transparent;
   border-radius: 999px;
-  corner-shape: round;
   background: var(--dsh-scrollbar-thumb);
   background-clip: content-box;
 }
@@ -703,8 +703,8 @@ body[data-ds-dark-theme] {
   --ag-pad-dialog-sub: 4px;
   --ag-r-dialog-subitem: calc(var(--ag-r-dialog-item) - var(--ag-pad-dialog-sub)); /* 8px */
 
-  --ag-r-composer: 24px;
-  --ag-pad-composer: 10px;
+  --ag-r-composer: 26px;
+  --ag-pad-composer: 12px;
   --ag-r-composer-inner: calc(var(--ag-r-composer) - var(--ag-pad-composer)); /* 14px */
 
   --ag-r-menu: 16px;
@@ -712,9 +712,9 @@ body[data-ds-dark-theme] {
   --ag-pad-menu: 6px;
   --ag-r-menu-item: calc(var(--ag-r-menu) - var(--ag-pad-menu)); /* 10px */
 
-  --ag-r-seg: 10px;
+  --ag-r-seg: 999px;
   --ag-pad-seg: 3px;
-  --ag-r-seg-item: calc(var(--ag-r-seg) - var(--ag-pad-seg)); /* 7px */
+  --ag-r-seg-item: 999px;
 
   --ag-r-card: 12px;
   --ag-r-row: 10px;
@@ -727,19 +727,26 @@ body[data-ds-dark-theme] {
   --ui-badge-radius: 999px;
   --ui-badge-font-size: 10.5px;
   --ui-badge-font-weight: 600;
-  --ui-badge-line-height: 1.3;
-  --ui-badge-padding: 1px 6px;
-  --ui-badge-gap: 3px;
+  --ui-badge-line-height: 1.35;
+  --ui-badge-padding: 2.5px 9px;
+  --ui-badge-gap: 4px;
 
   /* Component Contract Tokens: Code / Keyboard / Sequence Micro-Tags */
   --ui-kbd-radius: 5px;
   --ui-kbd-font-size: 10.5px;
   --ui-kbd-padding: 1px 5px;
 
-  /* Component Contract Tokens: Buttons & Cards */
+  /* Component Contract Tokens: Buttons, Header, Composer & Spatial Light Physics */
   --ui-btn-radius: 999px;
   --ui-btn-height-sm: 26px;
   --ui-btn-height-md: 30px;
+  --ui-header-h: 50px;
+  --ui-header-pill-h: 28px;
+  --ui-header-pill-pad-x: 10px;
+  --ag-composer-max-w: 820px;
+  --ag-light-radius: 340px;
+  --ag-light-pill-radius: 200px;
+  --ag-light-trigger-r: 360;
   --ui-border-hairline: 0.5px solid var(--dsw-alias-border-l2);
 
   /* Component Contract Tokens: Adaptive Markdown Tables */
@@ -802,6 +809,12 @@ body {
   --ag-surface-hover: rgba(0, 0, 0, 0.055);
   --ag-hairline: rgba(0, 0, 0, 0.075);
 
+  /* Spatial Proximity Light Field Intensity (Light) */
+  --ag-light-surface: rgba(0, 0, 0, 0.045);
+  --ag-light-pill: rgba(0, 0, 0, 0.06);
+  --ag-light-rim: rgba(0, 0, 0, 0.20);
+  --ag-light-press-ring: rgba(0, 0, 0, 0.14);
+
   /* Badge Semantic Tones (Light) */
   --ui-badge-neutral-bg: color-mix(in srgb, var(--dsw-alias-label-primary) 9%, transparent);
   --ui-badge-neutral-fg: var(--dsw-alias-label-secondary);
@@ -813,6 +826,21 @@ body {
   --ui-badge-warn-fg: #b45309;
   --ui-badge-danger-bg: color-mix(in srgb, var(--dsw-static-red-500) 13%, transparent);
   --ui-badge-danger-fg: var(--dsw-alias-state-error-primary);
+
+  /* Elevated Settings & Memory Surface Contract (Light) */
+  --ui-elevated-card: #ffffff;
+  --ui-surface-panel: #f9fafb;
+  --ui-card-border: rgba(0, 0, 0, 0.09);
+  --ui-card-shadow: 0 1px 3px rgba(15, 23, 42, 0.045);
+  --ui-seg-track: #f2f3f5;
+  --ui-seg-thumb: #ffffff;
+  --ui-seg-thumb-shadow: 0 1px 4px rgba(0, 0, 0, 0.10), 0 0 0 0.5px rgba(0, 0, 0, 0.04);
+  --ui-nav-active-bg: #ffffff;
+  --ui-nav-active-shadow: 0 2px 8px rgba(0, 0, 0, 0.06), 0 0 0 0.5px rgba(0, 0, 0, 0.05);
+  --ui-btn-border: rgba(0, 0, 0, 0.14);
+  --ui-btn-danger-border: rgba(220, 38, 38, 0.28);
+  --ui-btn-danger-fg: #dc2626;
+  --ui-input-recessed: #f5f5f7;
 }
 
 body[data-ds-dark-theme] {
@@ -851,6 +879,12 @@ body[data-ds-dark-theme] {
   --ag-surface-hover: rgba(255, 255, 255, 0.08);
   --ag-hairline: rgba(255, 255, 255, 0.085);
 
+  /* Spatial Proximity Light Field Intensity (OLED Dark) */
+  --ag-light-surface: rgba(255, 255, 255, 0.095);
+  --ag-light-pill: rgba(255, 255, 255, 0.15);
+  --ag-light-rim: rgba(255, 255, 255, 0.36);
+  --ag-light-press-ring: rgba(255, 255, 255, 0.22);
+
   /* Badge Semantic Tones (Dark — matches Swarm badge aesthetic) */
   --ui-badge-neutral-bg: color-mix(in srgb, var(--dsw-alias-label-primary) 11%, transparent);
   --ui-badge-neutral-fg: var(--dsw-alias-label-secondary);
@@ -862,6 +896,21 @@ body[data-ds-dark-theme] {
   --ui-badge-warn-fg: var(--dsw-static-amber-500);
   --ui-badge-danger-bg: color-mix(in srgb, var(--dsw-static-red-500) 16%, transparent);
   --ui-badge-danger-fg: var(--dsw-static-red-500);
+
+  /* Elevated Settings & Memory Surface Contract (OLED Dark — lighter = higher elevation) */
+  --ui-elevated-card: #16161a;
+  --ui-surface-panel: #0d0d10;
+  --ui-card-border: rgba(255, 255, 255, 0.10);
+  --ui-card-shadow: 0 2px 8px rgba(0, 0, 0, 0.36), inset 0 0.5px 0 rgba(255, 255, 255, 0.06);
+  --ui-seg-track: rgba(255, 255, 255, 0.075);
+  --ui-seg-thumb: #27272e;
+  --ui-seg-thumb-shadow: 0 2px 6px rgba(0, 0, 0, 0.45), inset 0 0.5px 0 rgba(255, 255, 255, 0.14);
+  --ui-nav-active-bg: #1c1c21;
+  --ui-nav-active-shadow: 0 2px 8px rgba(0, 0, 0, 0.42), inset 0 0.5px 0 rgba(255, 255, 255, 0.10);
+  --ui-btn-border: rgba(255, 255, 255, 0.16);
+  --ui-btn-danger-border: rgba(248, 113, 113, 0.36);
+  --ui-btn-danger-fg: #f87171;
+  --ui-input-recessed: #0e0e11;
 }
 
 /* ============================================================================
@@ -879,4 +928,53 @@ body[data-ds-dark-theme] {
   --ag-accent-hover: #5b92ff;
   --ag-accent-fg: #ffffff;
   --ag-accent-glow: rgba(70, 131, 255, 0.36);
+}
+
+/* ============================================================================
+   4D Dual-Mode Spatial Scene Semantic Tokens (Light Architectural / Dark Glass)
+   ============================================================================ */
+:root {
+  --s4d-canvas-bg: #f6f7f9;
+  --s4d-canvas-dot: rgba(15, 23, 42, 0.08);
+  --s4d-plane-bg: rgba(255, 255, 255, 0.86);
+  --s4d-plane-border: rgba(15, 23, 42, 0.11);
+  --s4d-plane-shadow: 0 14px 32px rgba(15, 23, 42, 0.07), 0 2px 6px rgba(15, 23, 42, 0.04);
+  --s4d-node-bg: #ffffff;
+  --s4d-node-border: rgba(15, 23, 42, 0.12);
+  --s4d-node-shadow: 0 6px 16px rgba(15, 23, 42, 0.08), 0 1px 2px rgba(15, 23, 42, 0.05);
+  --s4d-slice-bg: rgba(255, 255, 255, 0.88);
+  --s4d-slice-border: rgba(15, 23, 42, 0.12);
+  --s4d-tl-bg: rgba(255, 255, 255, 0.92);
+  --s4d-tl-border: rgba(15, 23, 42, 0.09);
+
+  /* Semantic Role Palette (High Clarity, Restrained) */
+  --s4d-amber: #d97706;
+  --s4d-cyan: #0284c7;
+  --s4d-emerald: #059669;
+  --s4d-violet: #6d28d9;
+  --s4d-coral: #dc2626;
+  --s4d-slate: #64748b;
+}
+
+body[data-ds-dark-theme] {
+  --s4d-canvas-bg: #0c0d11;
+  --s4d-canvas-dot: rgba(255, 255, 255, 0.065);
+  --s4d-plane-bg: rgba(22, 25, 34, 0.66);
+  --s4d-plane-border: rgba(255, 255, 255, 0.13);
+  --s4d-plane-shadow: 0 18px 42px rgba(0, 0, 0, 0.48), inset 0 1px 0 rgba(255, 255, 255, 0.08);
+  --s4d-node-bg: rgba(28, 32, 43, 0.94);
+  --s4d-node-border: rgba(255, 255, 255, 0.16);
+  --s4d-node-shadow: 0 10px 24px rgba(0, 0, 0, 0.48), inset 0 1px 0 rgba(255, 255, 255, 0.10);
+  --s4d-slice-bg: rgba(20, 23, 31, 0.78);
+  --s4d-slice-border: rgba(255, 255, 255, 0.13);
+  --s4d-tl-bg: rgba(16, 18, 24, 0.88);
+  --s4d-tl-border: rgba(255, 255, 255, 0.10);
+
+  /* Semantic Role Palette (Luminous Dark Precision) */
+  --s4d-amber: #f59e0b;
+  --s4d-cyan: #38bdf8;
+  --s4d-emerald: #34d399;
+  --s4d-violet: #a78bfa;
+  --s4d-coral: #fb7185;
+  --s4d-slate: #94a3b8;
 }

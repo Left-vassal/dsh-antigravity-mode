@@ -14,6 +14,7 @@ export const DRAFTS_DIR = join(DATA_DIR, 'drafts');
 export const ATTACHMENTS_DIR = join(DATA_DIR, 'attachments');
 export const STATE_FILE = join(DATA_DIR, 'conversations.json');
 export const HISTORY_DB = join(DATA_DIR, 'history.sqlite');
+export const GLOBAL_MEMORY_FILE = join(DATA_DIR, 'memory', 'global-cards.md');
 export const CLI_STATE_DIR = join(DATA_DIR, 'CLI');
 export const CLI_APP_DIR = join(CLI_STATE_DIR, 'antigravity-cli');
 export const PROJECT_ROOT = process.env.WORKBENCH_PROJECTS || join(HOME_DIR, 'Antigravity');

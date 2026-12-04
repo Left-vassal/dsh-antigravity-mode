@@ -1,3 +1,6 @@
+import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { homedir } from 'node:os';
+import { dirname, join } from 'node:path';
 import {
   applySpeechPatches,
   countOccurrences,
@@ -18,17 +21,171 @@ export { applySpeechPatches, computeSpeechRefineTimeoutMs };
 const OBVIOUS_TERM_RULES = [
   // Broken "token" transcriptions (e.g. "tken", "tokn", "toekn")
   [/(?<![A-Za-z0-9])(t(?:ken|okn|oekn|okenn))(?![A-Za-z0-9])/gi, (m) => (m[0] === 'T' ? 'Token' : 'token')],
-  [/(?<![A-Za-z0-9])ant[iy]?\s+gravity(?![A-Za-z0-9])/gi, 'Antigravity'],
+  [/(?<![A-Za-z0-9])ant[iy]?g?\s+gravity(?:vity|ity)?(?![A-Za-z0-9])/gi, 'Antigravity'],
   [/(?<![A-Za-z0-9])antigravtiy(?![A-Za-z0-9])/gi, 'Antigravity'],
-  [/(?<![A-Za-z0-9])deep\s*seek(?![A-Za-z0-9])/gi, 'DeepSeek'],
+  [/(?<![A-Za-z0-9])deep\s*(?:seek|seq|secret)(?![A-Za-z0-9])/gi, 'DeepSeek'],
   [/(?<![A-Za-z0-9])deepc(?![A-Za-z0-9])/gi, 'DeepSeek'],
+  [/(?<![A-Za-z0-9])(?:a\s+gent|ajent|ejent|agnet)(?![A-Za-z0-9])/gi, 'Agent'],
   [/(?<![A-Za-z0-9])chat\s+g\s*p\s*t(?![A-Za-z0-9])/gi, 'ChatGPT'],
   [/(?<![A-Za-z0-9])git\s+hub(?![A-Za-z0-9])/gi, 'GitHub'],
   [/(?<![A-Za-z0-9])mark\s+down(?![A-Za-z0-9])/gi, 'Markdown'],
   [/(?<![A-Za-z0-9])type\s+script(?![A-Za-z0-9])/gi, 'TypeScript'],
   [/(?<![A-Za-z0-9])java\s+script(?![A-Za-z0-9])/gi, 'JavaScript'],
-  [/(?<![A-Za-z0-9])m\s+c\s+p(?![A-Za-z0-9])/gi, 'MCP']
+  [/(?<![A-Za-z0-9])m\s+c\s+p(?![A-Za-z0-9])/gi, 'MCP'],
+  [/(?<![A-Za-z0-9])c\s+l\s+i(?![A-Za-z0-9])/gi, 'CLI'],
+  [/(?<![A-Za-z0-9])j\s+s\s+o\s+n(?![A-Za-z0-9])/gi, 'JSON'],
+  [/(?<![A-Za-z0-9])planlan(?![A-Za-z0-9])/gi, 'plan']
 ];
+
+export const DEFAULT_SPEECH_VOCAB = {
+  terms: [
+    'Antigravity',
+    'Agent',
+    'Token',
+    'DeepSeek',
+    'MCP',
+    'JSON',
+    'Markdown',
+    'CLI',
+    'SQLite',
+    'Obsidian',
+    'GitHub'
+  ],
+  fixes: {}
+};
+
+export function getSpeechVocabPath() {
+  if (process.env.WORKBENCH_SPEECH_VOCAB) return process.env.WORKBENCH_SPEECH_VOCAB;
+  const speechDir = process.env.WORKBENCH_SPEECH_DIR || join(homedir(), 'Library/Application Support/AI Workbench/speech');
+  return join(speechDir, 'vocab.json');
+}
+
+function escapeRegExp(str) {
+  return String(str).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+let vocabCache = { path: '', mtimeMs: -1, terms: DEFAULT_SPEECH_VOCAB.terms, fixRules: [] };
+
+export function loadSpeechVocab() {
+  const vocabPath = getSpeechVocabPath();
+  let mtimeMs = 0;
+  if (existsSync(vocabPath)) {
+    try {
+      mtimeMs = statSync(vocabPath).mtimeMs;
+    } catch {
+      mtimeMs = 0;
+    }
+  }
+  if (vocabCache.path === vocabPath && vocabCache.mtimeMs === mtimeMs) {
+    return vocabCache;
+  }
+
+  let termSet = new Set(DEFAULT_SPEECH_VOCAB.terms);
+  const fixRules = [];
+  if (mtimeMs > 0) {
+    try {
+      const parsed = JSON.parse(readFileSync(vocabPath, 'utf8'));
+      if (Array.isArray(parsed?.terms)) {
+        termSet = new Set();
+        for (const t of parsed.terms) {
+          const clean = String(t || '').trim();
+          if (clean && clean.length <= 40) termSet.add(clean);
+        }
+      }
+      if (parsed?.fixes && typeof parsed.fixes === 'object' && !Array.isArray(parsed.fixes)) {
+        for (const [wrongRaw, rightRaw] of Object.entries(parsed.fixes)) {
+          const wrong = String(wrongRaw || '').trim();
+          const right = String(rightRaw || '').trim();
+          if (!wrong || !right || wrong === right) continue;
+          const isAscii = /^[A-Za-z0-9._\-\s]+$/.test(wrong);
+          const re = isAscii
+            ? new RegExp(`(?<![A-Za-z0-9])${escapeRegExp(wrong)}(?![A-Za-z0-9])`, 'gi')
+            : new RegExp(escapeRegExp(wrong), 'g');
+          fixRules.push([re, right]);
+        }
+      }
+    } catch {}
+  }
+
+  vocabCache = { path: vocabPath, mtimeMs, terms: Array.from(termSet).slice(0, 32), fixRules };
+  return vocabCache;
+}
+
+export function getSpeechVocabTerms(limit = 20) {
+  return loadSpeechVocab().terms.slice(0, limit);
+}
+
+export function sanitizeSpeechVocabInput(input = {}) {
+  const terms = [];
+  const seenTerms = new Set();
+  if (Array.isArray(input?.terms)) {
+    for (const raw of input.terms) {
+      const clean = String(raw || '').trim();
+      if (!clean || clean.length > 40) continue;
+      const key = clean.toLowerCase();
+      if (seenTerms.has(key)) continue;
+      seenTerms.add(key);
+      terms.push(clean);
+      if (terms.length >= 64) break;
+    }
+  }
+  const fixes = {};
+  if (input?.fixes && typeof input.fixes === 'object' && !Array.isArray(input.fixes)) {
+    let count = 0;
+    for (const [wrongRaw, rightRaw] of Object.entries(input.fixes)) {
+      const wrong = String(wrongRaw || '').trim();
+      const right = String(rightRaw || '').trim();
+      if (!wrong || !right || wrong === right || wrong.length > 40 || right.length > 40) continue;
+      fixes[wrong] = right;
+      count++;
+      if (count >= 120) break;
+    }
+  }
+  return { terms, fixes };
+}
+
+export function readSpeechVocabData() {
+  const vocabPath = getSpeechVocabPath();
+  if (!existsSync(vocabPath)) {
+    return {
+      path: vocabPath,
+      terms: [...DEFAULT_SPEECH_VOCAB.terms],
+      fixes: { ...DEFAULT_SPEECH_VOCAB.fixes }
+    };
+  }
+  try {
+    const parsed = JSON.parse(readFileSync(vocabPath, 'utf8'));
+    const sanitized = sanitizeSpeechVocabInput({
+      terms: Array.isArray(parsed?.terms) ? parsed.terms : DEFAULT_SPEECH_VOCAB.terms,
+      fixes: parsed?.fixes && typeof parsed.fixes === 'object' ? parsed.fixes : {}
+    });
+    return { path: vocabPath, ...sanitized };
+  } catch {
+    return {
+      path: vocabPath,
+      terms: [...DEFAULT_SPEECH_VOCAB.terms],
+      fixes: { ...DEFAULT_SPEECH_VOCAB.fixes }
+    };
+  }
+}
+
+export function saveSpeechVocabData(input = {}) {
+  const vocabPath = getSpeechVocabPath();
+  const sanitized = sanitizeSpeechVocabInput(input);
+  mkdirSync(dirname(vocabPath), { recursive: true, mode: 0o700 });
+  writeFileSync(vocabPath, JSON.stringify(sanitized, null, 2) + '\n', { encoding: 'utf8', mode: 0o600 });
+  // Invalidate cache so changes take effect immediately without restart
+  vocabCache = { path: '', mtimeMs: -1, terms: DEFAULT_SPEECH_VOCAB.terms, fixRules: [] };
+  loadSpeechVocab();
+  return { path: vocabPath, ...sanitized };
+}
+
+const FILE_EXT_PATTERN = 'json|jsonl|md|mdx|mjs|cjs|jsx|tsx|js|ts|py|css|scss|html|htm|yml|yaml|toml|xml|sql|sqlite|txt|log|sh|zsh|env|csv|pdf|png|jpg|jpeg|webp|svg|gif|mp3|wav|mp4|zip|tar|gz|dmg|app';
+const SPOKEN_DOT_EXT_RE = new RegExp(
+  `(?<![重有一这那几优缺特热焦难痛亮要节站网地起终顶极零满差快慢早晚多少高低大小「“"'‘（(])\\s*点\\s*(?=(?:${FILE_EXT_PATTERN})(?![A-Za-z0-9]))`,
+  'gi'
+);
+const SPOKEN_DOT_SPELLED_EXT_RE = /(?<![重有一这那几优缺特热焦难痛亮要节站网地起终顶极零满差快慢早晚多少高低大小「“"'‘（(])\s*点\s*(m\s+d|j\s+s|t\s+s|p\s+y)(?![A-Za-z0-9])/gi;
 
 const QUESTION_CLAUSE_RE = /(?:什么|怎么|怎样|为啥|为什么|哪[里儿个些边]|几[个次天点]|谁|多少|如何|是否|要不要|是不是|能不能|可不可以|好不好|对不对|行不行|有没有|那你|你呢|呢$)/;
 
@@ -56,12 +213,19 @@ function convertUnambiguousSpokenSymbols(text) {
   while (/(?<=[A-Za-z0-9])\s*下划线\s*(?=[A-Za-z0-9])/.test(out)) {
     out = out.replace(/(?<=[A-Za-z0-9])\s*下划线\s*(?=[A-Za-z0-9])/g, '_');
   }
+  // 5. Spoken file extension dot: "点json" -> ".json", "package点json" -> "package.json", "点MD文件" -> ".MD文件", "点 m d" -> ".md"
+  out = out.replace(SPOKEN_DOT_SPELLED_EXT_RE, (_, letters) => '.' + letters.replace(/\s+/g, ''));
+  out = out.replace(SPOKEN_DOT_EXT_RE, '.');
   return out;
 }
 
 function fixObviousTerms(text) {
   let out = text;
   for (const [pattern, replacement] of OBVIOUS_TERM_RULES) {
+    out = out.replace(pattern, replacement);
+  }
+  const { fixRules } = loadSpeechVocab();
+  for (const [pattern, replacement] of fixRules) {
     out = out.replace(pattern, replacement);
   }
   return out;

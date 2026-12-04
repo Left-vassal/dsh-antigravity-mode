@@ -300,6 +300,89 @@ const TOOLS = [
         }
       }
     }
+  },
+  {
+    name: 'list_pending_memory_threads',
+    description: '列出当前项目下尚未整理或自上次整理后有新更新（updatedAt > lastCuratedAt）的对话，用于增量记忆整理。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        cwd: { type: 'string', description: '可选项目文件夹绝对路径；默认使用当前对话所在项目。' },
+        limit: { type: 'number', description: '最多返回条数，默认 20。' }
+      }
+    }
+  },
+  {
+    name: 'list_memory_cards',
+    description: '读取当前项目作用域的记忆卡片（含上级红线与可选全局红线/口味）。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        cwd: { type: 'string', description: '可选项目文件夹绝对路径；默认使用当前对话所在项目。' },
+        includeGlobal: { type: 'boolean', description: '是否包含全局卡片，默认 true。' },
+        includeSuperseded: { type: 'boolean', description: '是否包含已失效的历史卡片，默认 false。' }
+      }
+    }
+  },
+  {
+    name: 'save_memory_card',
+    description:
+      '写入/更新或标记失效一张记忆卡片（单张正文上限 80 字，子级红线禁止改写上级红线）。' +
+      '注意：写全局卡（scope="global"）必须先经用户明确人工确认后才能传 humanConfirmed=true，严禁擅自写入全局。',
+    inputSchema: {
+      type: 'object',
+      required: ['topic'],
+      properties: {
+        action: { type: 'string', enum: ['upsert', 'supersede'], description: '默认 upsert；标记失效传 supersede。' },
+        cwd: { type: 'string', description: '项目目录路径（写项目卡时使用，默认当前项目）。' },
+        scope: { type: 'string', description: '写全局卡时传 "global"；写项目卡时可省略。' },
+        kind: { type: 'string', enum: ['guardrail', 'preference'], description: 'upsert 时必填：guardrail（红线）或 preference（口味）。' },
+        topic: { type: 'string', description: '稳定的主题键（1–48 字，如 output-mermaid）。' },
+        body: { type: 'string', description: 'upsert 时必填：极简正文，最多 80 字。' },
+        sourceChatId: { type: 'string', description: '可选，来源对话 ID。' },
+        humanConfirmed: { type: 'boolean', description: '仅当用户本轮明确确认允许写入全局卡时传 true。' }
+      }
+    }
+  },
+  {
+    name: 'preview_memory_curation',
+    description: '对当前项目内的 1–3 个对话生成记忆整理 Diff 预览（新增/替代/保留/建议上提全局/拦截），绝不落盘；模型调用或解析失败直接报错不伪装空 Diff。',
+    inputSchema: {
+      type: 'object',
+      required: ['chatIds'],
+      properties: {
+        cwd: { type: 'string', description: '可选项目文件夹绝对路径；默认使用当前对话所在项目。' },
+        chatIds: { type: 'array', items: { type: 'string' }, description: '1–3 个待整理对话 ID。' }
+      }
+    }
+  },
+  {
+    name: 'apply_memory_curation',
+    description: '将用户确认后的记忆整理操作落盘，并推进对应对话的 lastCuratedAt。任何全局操作仍须显式带 humanConfirmed=true。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        cwd: { type: 'string', description: '可选项目文件夹绝对路径；默认使用当前对话所在项目。' },
+        chatIds: { type: 'array', items: { type: 'string' }, description: '本次要标记已整理的对话 ID 列表。' },
+        operations: {
+          type: 'array',
+          description: '经用户确认后的写入/失效操作数组。',
+          items: {
+            type: 'object',
+            properties: {
+              action: { type: 'string', enum: ['upsert', 'supersede'] },
+              scope: { type: 'string' },
+              kind: { type: 'string', enum: ['guardrail', 'preference'] },
+              topic: { type: 'string' },
+              body: { type: 'string' },
+              sourceChatId: { type: 'string' },
+              humanConfirmed: { type: 'boolean' }
+            }
+          }
+        },
+        markCurated: { type: 'boolean', description: '是否推进 chatIds 的 lastCuratedAt，默认 true。' }
+      }
+    }
   }
 ];
 
@@ -545,6 +628,64 @@ async function handleRerouteMistakenTurn(args = {}) {
   };
 }
 
+async function handleListPendingMemoryThreads(args = {}) {
+  const cwd = String(args.cwd || CURRENT_CHAT_CWD || '').trim();
+  const limit = Math.max(1, Math.min(100, Number(args.limit) || 20));
+  const qs = new URLSearchParams({ limit: String(limit) });
+  if (cwd) qs.set('cwd', cwd);
+  return await apiRequest(`/api/memory/pending?${qs.toString()}`);
+}
+
+async function handleListMemoryCards(args = {}) {
+  const cwd = String(args.cwd || CURRENT_CHAT_CWD || '').trim();
+  const qs = new URLSearchParams({
+    includeGlobal: args.includeGlobal === false ? '0' : '1',
+    includeSuperseded: args.includeSuperseded === true ? '1' : '0'
+  });
+  if (cwd) qs.set('cwd', cwd);
+  return await apiRequest(`/api/memory/cards?${qs.toString()}`);
+}
+
+async function handleSaveMemoryCard(args = {}) {
+  const isGlobal = args.scope === 'global';
+  const cwd = isGlobal ? undefined : String(args.cwd || CURRENT_CHAT_CWD || '').trim();
+  return await apiRequest('/api/memory/cards', {
+    method: 'POST',
+    body: {
+      action: args.action || 'upsert',
+      cwd,
+      scope: isGlobal ? 'global' : undefined,
+      kind: args.kind,
+      topic: args.topic,
+      body: args.body,
+      sourceChatId: args.sourceChatId || CURRENT_CHAT_ID || '',
+      humanConfirmed: args.humanConfirmed === true
+    }
+  });
+}
+
+async function handlePreviewMemoryCuration(args = {}) {
+  const cwd = String(args.cwd || CURRENT_CHAT_CWD || '').trim();
+  const chatIds = Array.isArray(args.chatIds) ? args.chatIds : [];
+  return await apiRequest('/api/memory/curate/preview', {
+    method: 'POST',
+    body: { cwd, chatIds }
+  });
+}
+
+async function handleApplyMemoryCuration(args = {}) {
+  const cwd = String(args.cwd || CURRENT_CHAT_CWD || '').trim();
+  return await apiRequest('/api/memory/curate/apply', {
+    method: 'POST',
+    body: {
+      cwd,
+      chatIds: Array.isArray(args.chatIds) ? args.chatIds : [],
+      operations: Array.isArray(args.operations) ? args.operations : [],
+      markCurated: args.markCurated !== false
+    }
+  });
+}
+
 async function callTool(name, args) {
   switch (name) {
     case 'list_threads': return await handleListThreads(args);
@@ -555,6 +696,11 @@ async function callTool(name, args) {
     case 'unarchive_thread': return await handleSetArchived(args, false);
     case 'update_thread': return await handleUpdateThread(args);
     case 'reroute_mistaken_turn': return await handleRerouteMistakenTurn(args);
+    case 'list_pending_memory_threads': return await handleListPendingMemoryThreads(args);
+    case 'list_memory_cards': return await handleListMemoryCards(args);
+    case 'save_memory_card': return await handleSaveMemoryCard(args);
+    case 'preview_memory_curation': return await handlePreviewMemoryCuration(args);
+    case 'apply_memory_curation': return await handleApplyMemoryCuration(args);
     default: throw new Error(`未知工具：${name}`);
   }
 }

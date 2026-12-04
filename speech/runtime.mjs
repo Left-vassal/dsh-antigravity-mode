@@ -540,9 +540,7 @@ export function createSpeechRuntime({ root, diagnostics = () => {}, onStatus = (
   }
 
   async function transcribe(wavBuffer, language = 'auto') {
-    if (!SUPPORTED_LANG_SET.has(language)) {
-      throw makeError(`不支持的语音语言：${language}`, 400, 'INVALID_LANGUAGE');
-    }
+    const normalizedLanguage = SUPPORTED_LANG_SET.has(language) ? language : 'auto';
     if (!(wavBuffer instanceof Uint8Array)) {
       throw makeError('请求缺少 WAV 音频数据。', 400, 'INVALID_AUDIO');
     }
@@ -582,7 +580,7 @@ export function createSpeechRuntime({ root, diagnostics = () => {}, onStatus = (
       timer.unref();
       inFlight = { id, resolve, reject, timer };
       try {
-        child.stdin.write(JSON.stringify({ type: 'transcribe', id, audioBase64, language }) + '\n');
+        child.stdin.write(JSON.stringify({ type: 'transcribe', id, audioBase64, language: normalizedLanguage }) + '\n');
       } catch (err) {
         clearTimeout(timer);
         if (inFlight && inFlight.id === id) inFlight = null;

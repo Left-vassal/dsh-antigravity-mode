@@ -593,7 +593,7 @@ export function createIncidentLogger({
     if (rootDir) {
       lines.push(`- 工作台源码目录：\`${rootDir}\``);
       lines.push(`- 完整维护手册：\`${join(rootDir, 'RECOVERY_AND_MAINTENANCE.md')}\``);
-      lines.push(`- 一键只读体检命令：\`"$HOME/.dsh/dsh-runtimes/dsh-primary-runtime/dependencies/node/bin/node" "${join(rootDir, 'scripts/doctor.mjs')}" --online\``);
+      lines.push(`- 一键只读体检命令：\`"${process.execPath}" "${join(rootDir, 'scripts/doctor.mjs')}" --online\``);
     }
     lines.push(`- 结构化异常流：\`${incidentsPath}\``);
     lines.push(`- 崩溃快照目录：\`${crashesDir}\``);

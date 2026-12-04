@@ -24,10 +24,21 @@ const PROXIMITY_SELECTOR = [
   '.ws-row'
 ].join(', ');
 
+const DEFAULT_TRIGGER_RADIUS = 360;
+let cachedTriggerRadius = DEFAULT_TRIGGER_RADIUS;
+
+function readTriggerRadiusToken() {
+  if (typeof window === 'undefined' || !document?.documentElement) return DEFAULT_TRIGGER_RADIUS;
+  const raw = getComputedStyle(document.documentElement).getPropertyValue('--ag-light-trigger-r').trim();
+  const parsed = Number.parseFloat(raw);
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : DEFAULT_TRIGGER_RADIUS;
+}
+
 function radiusForElement(el) {
-  if (el.classList.contains('composer-card')) return 400;
-  if (el.classList.contains('gsearch-card') || el.classList.contains('mcp-card')) return 240;
-  return 190;
+  if (el.classList.contains('gsearch-card') || el.classList.contains('mcp-card')) {
+    return Math.round(cachedTriggerRadius * 0.92);
+  }
+  return cachedTriggerRadius;
 }
 
 function distanceToRect(px, py, rect) {
@@ -40,6 +51,7 @@ export function initLiquidGlass() {
   if (typeof window === 'undefined' || !document?.documentElement) return () => {};
   const reducedMotion = window.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches;
   if (reducedMotion) return () => {};
+  cachedTriggerRadius = readTriggerRadiusToken();
 
   const litElements = new Set();
   let lastX = -9999;

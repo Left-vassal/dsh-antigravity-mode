@@ -361,14 +361,21 @@ window.__ModuleLoader__.load({id:'dsh-antigravity-mode-local',factory:(require)=
             silentSink.gain.value=0;
             analyser.connect(silentSink);
             silentSink.connect(ctx.destination);
-            const recorder=new MediaRecorder(stream);
-            session.recorder=recorder;
-            recorder.ondataavailable=(ev)=>{if(!session.aborted&&ev.data&&ev.data.size>0)session.chunks.push(ev.data);};
-            recorder.onerror=()=>{
-              if(session.aborted)return;
-              cleanupVoice();
-              frame.current?.contentWindow?.postMessage({type:'harness-voice-error',kind:'interrupted',message:'录音过程意外中断。'},expectedOrigin);
+            const bindRecorder=(streamRef)=>{
+              const segChunks=[];
+              const rec=new MediaRecorder(streamRef);
+              rec.ondataavailable=(ev)=>{if(!session.aborted&&ev.data&&ev.data.size>0)segChunks.push(ev.data);};
+              rec.onerror=()=>{
+                if(session.aborted||session.recorder!==rec)return;
+                cleanupVoice();
+                frame.current?.contentWindow?.postMessage({type:'harness-voice-error',kind:'interrupted',message:'录音过程意外中断。'},expectedOrigin);
+              };
+              return {rec,segChunks};
             };
+            const first=bindRecorder(stream);
+            session.bindRecorder=bindRecorder;
+            session.recorder=first.rec;
+            session.chunks=first.segChunks;
             for(const track of stream.getTracks()){
               track.addEventListener('ended',()=>{
                 if(session.aborted)return;
@@ -384,13 +391,71 @@ window.__ModuleLoader__.load({id:'dsh-antigravity-mode-local',factory:(require)=
               const level=Math.sqrt(sum/session.samples.length);
               frame.current?.contentWindow?.postMessage({type:'harness-voice-level',level},expectedOrigin);
             },50);
-            recorder.start();
+            first.rec.start();
             const label=stream.getAudioTracks()[0]?.label||'';
             event.source?.postMessage({type:'harness-voice-started',requestId,deviceLabel:label},expectedOrigin);
           },err=>{
             if(voiceRef.current===session)voiceRef.current=null;
             const mapped=mapMicError(err);
             event.source?.postMessage({type:'harness-voice-error',requestId,...mapped},expectedOrigin);
+          });
+          return;
+        }
+        if(data.type==='workbench-voice-rollover'){
+          const requestId=data.requestId;
+          const maxSec=Math.max(1,Math.min(125,Number(data.maxDurationSeconds)||120));
+          const session=voiceRef.current;
+          const reply=(payload,transfer)=>event.source?.postMessage({type:'harness-voice-rollover-result',requestId,...payload},expectedOrigin,transfer||[]);
+          if(!session||!session.recorder||!session.context||!session.stream||session.recorder.state!=='recording'||typeof session.bindRecorder!=='function'){
+            reply({wavBuffer:null,durationSeconds:0,ok:false});
+            return;
+          }
+          const oldRec=session.recorder;
+          const oldChunks=session.chunks;
+          const ctx=session.context;
+          const next=session.bindRecorder(session.stream);
+          let startedEarly=false;
+          try{
+            next.rec.start();
+            startedEarly=true;
+            session.recorder=next.rec;
+            session.chunks=next.segChunks;
+          }catch{}
+          new Promise((resolve,reject)=>{
+            oldRec.onstop=()=>resolve();
+            oldRec.onerror=()=>reject(new Error('empty'));
+            oldRec.stop();
+          }).then(async()=>{
+            if(!startedEarly&&!session.aborted&&voiceRef.current===session){
+              next.rec.start();
+              session.recorder=next.rec;
+              session.chunks=next.segChunks;
+            }
+            if(session.aborted)return reply({wavBuffer:null,durationSeconds:0,ok:false});
+            const blob=new Blob(oldChunks,{type:oldRec.mimeType});
+            if(blob.size===0)return reply({wavBuffer:null,durationSeconds:0,ok:true});
+            const decoded=await ctx.decodeAudioData(await blob.arrayBuffer());
+            if(session.aborted)return reply({wavBuffer:null,durationSeconds:0,ok:false});
+            const frameCount=Math.max(1,Math.floor(Math.min(decoded.duration,maxSec)*16000));
+            const offline=new OfflineAudioContext(1,frameCount,16000);
+            const src=offline.createBufferSource();
+            src.buffer=decoded;
+            src.connect(offline.destination);
+            src.start();
+            const resampled=await offline.startRendering();
+            if(session.aborted)return reply({wavBuffer:null,durationSeconds:0,ok:false});
+            const wav=encodeWav16k(resampled.getChannelData(0));
+            const durationSeconds=resampled.length/16000;
+            reply({wavBuffer:wav.buffer,durationSeconds,ok:true},[wav.buffer]);
+          }).catch(()=>{
+            if(!startedEarly&&!session.aborted&&voiceRef.current===session&&session.recorder===oldRec){
+              try{
+                next.rec.start();
+                session.recorder=next.rec;
+                session.chunks=next.segChunks;
+              }catch{}
+            }
+            reply({wavBuffer:null,durationSeconds:0,ok:false});
           });
           return;
         }

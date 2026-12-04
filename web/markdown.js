@@ -1,5 +1,6 @@
 import { chatLink, chatLinks } from './chat-links.mjs';
 import { icon } from './icons.js';
+import { createScene4dBlock } from './scene4d.js';
 
 const KEYWORDS = new Set([
   'async', 'await', 'break', 'case', 'catch', 'class', 'const', 'continue', 'debugger', 'default',
@@ -2623,7 +2624,10 @@ function parseBlocks(container, lines, opts) {
       }
       const codeStr = codeLines.join('\n');
       const lowerLang = lang.toLowerCase();
-      if (lowerLang === 'mermaid') {
+      if (lowerLang === 'scene4d' || lowerLang === 'scene') {
+        const s4d = createScene4dBlock(codeStr, opts);
+        container.append(s4d || createCodeBlock(codeStr, lang, opts));
+      } else if (lowerLang === 'mermaid') {
         container.append(createMermaidBlock(codeStr, opts));
       } else if (!opts.streaming && (lowerLang === 'math' || lowerLang === 'latex' || lowerLang === 'tex')) {
         container.append(createMathBlock(codeStr, opts));

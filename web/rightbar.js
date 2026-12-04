@@ -1,6 +1,7 @@
 import { icon } from './icons.js';
 import { highlightCode, renderMarkdown } from './markdown.js';
 import { createSwarmView } from './swarm-view.js';
+import { createParkingView, createVehicleSprite } from './parking-view.js';
 import { domEl, uiBadge } from './ui-kit.js';
 
 function formatBytes(bytes) {
@@ -339,7 +340,7 @@ function renderJsonTreePreview(container, parsedValue, state, { onCopyText }) {
   container.append(wrap);
 }
 
-export function createRightbar({ root, api, getKey, status, onInsertReference, onInsertPrompt, onPreviewImage, onOpenCli, onAddWorkspace, onCopyFile, onCopyPath, onCopyText, onFileContextMenu, onLayoutChange }) {
+export function createRightbar({ root, api, getKey, status, onInsertReference, onInsertPrompt, onPreviewImage, onOpenCli, onAddWorkspace, onCopyFile, onCopyPath, onCopyText, onFileContextMenu, onLayoutChange, onStartAiTidy, onRecycleChat, onOpenChat, onParkingStateChange }) {
   let chat = null;
   let open = false;
   let fullscreen = false;
@@ -374,6 +375,7 @@ export function createRightbar({ root, api, getKey, status, onInsertReference, o
   const tabDefs = [
     { id: 'overview', label: '总览', ico: 'layers-outline' },
     { id: 'swarm', label: '蜂群', ico: 'agent-preset-outline' },
+    { id: 'parking', label: '停车场', ico: 'archive-outline' },
     { id: 'files', label: '文件', ico: 'folder-open-outline' },
     { id: 'changes', label: '改动', ico: 'compare-split-outline' },
     { id: 'preview', label: '预览', ico: 'deliver-doc' },
@@ -382,14 +384,24 @@ export function createRightbar({ root, api, getKey, status, onInsertReference, o
 
   let overviewBadge = null;
   let swarmBadge = null;
+  let parkingBadge = null;
+  let parkingTabIconHost = null;
   let changesBadge = null;
   let previewTabLabel = null;
+  let parkingManaged = false;
   for (const def of tabDefs) {
     const btn = document.createElement('button');
     btn.type = 'button';
     btn.className = 'rb-tab';
     btn.dataset.tab = def.id;
-    btn.append(icon(def.ico, { size: 14 }));
+    if (def.id === 'parking') {
+      parkingTabIconHost = document.createElement('span');
+      parkingTabIconHost.className = 'rb-tab-pixel-ico';
+      parkingTabIconHost.append(createVehicleSprite('sedan', 'calm', { size: 'xs', tintByHeat: true }));
+      btn.append(parkingTabIconHost);
+    } else {
+      btn.append(icon(def.ico, { size: 14 }));
+    }
     const lbl = document.createElement('span');
     lbl.className = 'rb-tab-label';
     lbl.textContent = def.label;
@@ -406,6 +418,12 @@ export function createRightbar({ root, api, getKey, status, onInsertReference, o
       swarmBadge.className = 'rb-badge';
       swarmBadge.hidden = true;
       btn.append(swarmBadge);
+    }
+    if (def.id === 'parking') {
+      parkingBadge = document.createElement('span');
+      parkingBadge.className = 'rb-badge';
+      parkingBadge.hidden = true;
+      btn.append(parkingBadge);
     }
     if (def.id === 'changes') {
       changesBadge = document.createElement('span');
@@ -446,6 +464,7 @@ export function createRightbar({ root, api, getKey, status, onInsertReference, o
   const panes = {
     overview: document.createElement('div'),
     swarm: document.createElement('div'),
+    parking: document.createElement('div'),
     files: document.createElement('div'),
     changes: document.createElement('div'),
     preview: document.createElement('div'),
@@ -465,6 +484,7 @@ export function createRightbar({ root, api, getKey, status, onInsertReference, o
     const hasPreview = Boolean(previewState) || previewLoading;
     tabButtons.overview.hidden = !hasOverview;
     tabButtons.swarm.hidden = !swarmActive;
+    tabButtons.parking.hidden = !parkingManaged;
     tabButtons.changes.hidden = !hasChanges;
     tabButtons.preview.hidden = !hasPreview;
     tabButtons.files.hidden = false;
@@ -490,6 +510,34 @@ export function createRightbar({ root, api, getKey, status, onInsertReference, o
     swarmBadge.classList.toggle('is-live', working > 0);
     syncTabVisibility();
   }
+
+  function updateParkingBadge(summary) {
+    parkingManaged = Boolean(summary?.managed);
+    if (parkingTabIconHost) {
+      parkingTabIconHost.replaceChildren(createVehicleSprite('sedan', summary?.heat || 'calm', { size: 'xs', tintByHeat: true }));
+    }
+    if (parkingBadge) {
+      const total = Number(summary?.total) || 0;
+      parkingBadge.hidden = !parkingManaged || total <= 0;
+      parkingBadge.textContent = total > 0 ? String(total) : '';
+      parkingBadge.classList.toggle('is-live', summary?.heat === 'overheat');
+    }
+    syncTabVisibility();
+  }
+
+  const parkingView = createParkingView({
+    container: panes.parking,
+    api,
+    status,
+    onStartAiTidy,
+    onRecycleChat,
+    onOpenChat,
+    onCopyText,
+    onStateChange: (st) => {
+      updateParkingBadge(st);
+      onParkingStateChange?.(st);
+    }
+  });
 
   const swarmView = createSwarmView({
     container: panes.swarm,
@@ -1678,6 +1726,7 @@ export function createRightbar({ root, api, getKey, status, onInsertReference, o
       el.hidden = id !== tab;
     }
     swarmView.setVisible(open && tab === 'swarm');
+    parkingView.setVisible(open && tab === 'parking');
     if (tab === 'overview') void refreshOverview(false);
     else if (tab === 'files') void renderFilesPane(false);
     else if (tab === 'changes') void refreshChanges();
@@ -1693,6 +1742,7 @@ export function createRightbar({ root, api, getKey, status, onInsertReference, o
     if (!open) fullscreen = false;
     onLayoutChange?.({ open, fullscreen });
     swarmView.setVisible(open && activeTab === 'swarm');
+    parkingView.setVisible(open && activeTab === 'parking');
     if (open) setTab(activeTab);
   }
 
@@ -1702,6 +1752,7 @@ export function createRightbar({ root, api, getKey, status, onInsertReference, o
     fsBtn.setAttribute('aria-pressed', String(fullscreen));
     onLayoutChange?.({ open, fullscreen });
     swarmView.setVisible(open && activeTab === 'swarm');
+    parkingView.setVisible(open && activeTab === 'parking');
   }
 
   function setChat(nextChat) {
@@ -1724,7 +1775,9 @@ export function createRightbar({ root, api, getKey, status, onInsertReference, o
       }
     }
     updateSwarmBadge(nextChat?.swarm || null);
+    updateParkingBadge(nextChat?.parking || null);
     swarmView.setChat(nextChat);
+    parkingView.setProject(nextChat?.cwd || '', '');
     syncTabVisibility();
     if (open) {
       setTab(activeTab);
@@ -1743,6 +1796,15 @@ export function createRightbar({ root, api, getKey, status, onInsertReference, o
     if (subTab) swarmView.openSubTab(subTab);
   }
 
+  function openParking(cwd, title = '') {
+    parkingManaged = true;
+    if (cwd) parkingView.setProject(cwd, title);
+    syncTabVisibility();
+    if (!open) toggle(true);
+    setTab('parking');
+    void parkingView.refresh();
+  }
+
   function notifySwarmUpdate(summary) {
     updateSwarmBadge(summary || null);
     swarmView.notifyUpdate();
@@ -1756,6 +1818,10 @@ export function createRightbar({ root, api, getKey, status, onInsertReference, o
     openFile,
     openArtifact,
     openSwarm,
+    openParking,
+    refreshParking: () => parkingView.refresh(),
+    markParkingTidyStarted: (cwd, chatId, snapshotKeys) => parkingView.markTidyStarted(cwd, chatId, snapshotKeys),
+    notifyParkingChatDone: (chatId, hasError) => parkingView.notifyChatTurnDone(chatId, hasError),
     notifySwarmUpdate,
     refreshChanges,
     refreshOverview,

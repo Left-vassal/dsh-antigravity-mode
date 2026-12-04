@@ -1,12 +1,9 @@
 export const MODEL_ID = 'sensevoice-zh-en-ja-ko-yue-2024-07-17';
 
 export const SUPPORTED_LANGUAGES = [
-  { id: 'auto', label: '自动（中英混说）' },
-  { id: 'zh', label: '中文' },
-  { id: 'en', label: 'English' },
-  { id: 'yue', label: '粤语' },
-  { id: 'ja', label: '日本語' },
-  { id: 'ko', label: '한국어' }
+  { id: 'auto', label: '自动（普通话 + English）' },
+  { id: 'zh', label: '普通话' },
+  { id: 'en', label: 'English' }
 ];
 
 export const MIRROR_ORIGINS = ['https://huggingface.co', 'https://hf-mirror.com'];

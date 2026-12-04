@@ -105,17 +105,19 @@
             </button>
           </div>
           <div class="conv-header-actions">
+            <button type="button" id="parking-header-btn" class="header-pill-btn parking-pill-btn" hidden title="整理当前项目停车场（_inbox/ 与新归档对话）" aria-label="停车场整理">
+              <span id="parking-header-icon" class="parking-header-icon"></span>
+              <span id="parking-header-label" class="header-btn-text">停车场</span>
+            </button>
             <button type="button" id="swarm-header-btn" class="header-pill-btn swarm-pill-btn" title="打开蜂群实时看板 (/swarm)" aria-label="蜂群实时看板">
               <span id="swarm-header-icon" class="swarm-header-icon"></span>
               <span id="swarm-header-label" class="header-btn-text">蜂群</span>
             </button>
             <button type="button" id="open-in-btn" class="header-pill-btn" title="在外部应用中打开" aria-haspopup="menu" aria-expanded="false">
-              <span id="open-in-icon"></span>
               <span class="header-btn-text">打开</span>
               <span id="open-in-chev"></span>
             </button>
             <button type="button" id="transcript-mode-btn" class="header-pill-btn" title="切换过程显示（精简 / 标准 / 详细）" aria-label="切换过程显示" aria-haspopup="menu" aria-expanded="false">
-              <span id="transcript-mode-icon"></span>
               <span id="transcript-mode-label" class="header-btn-text">标准</span>
               <span id="transcript-mode-chev"></span>
             </button>
@@ -169,8 +171,8 @@
         <div id="memory" class="memory-banner" role="status" hidden>
           <span id="notes" class="memory-text"></span>
           <div class="memory-actions">
-            <button type="button" id="compact-now" class="pill-btn">压缩上下文 (/compact)</button>
-            <button type="button" id="summarize" class="pill-btn is-primary">生成摘要并接续</button>
+            <button type="button" id="summarize" class="pill-btn is-primary">交接到新对话</button>
+            <button type="button" id="dismiss-memory" class="icon-btn memory-dismiss-btn" title="暂时收起" aria-label="暂时收起提示">×</button>
           </div>
         </div>
 
@@ -295,7 +297,7 @@
           <div class="settings-brand-row">
             <h2 id="settings-title">设置</h2>
             <span id="settings-version-wrap" class="settings-version-wrap" tabindex="0" aria-label="当前版本与更新说明">
-              <span id="settings-version-pill" class="settings-version-pill">v2.3.0</span>
+              <span id="settings-version-pill" class="settings-version-pill">v3.0.0</span>
               <div id="settings-version-popover" class="settings-version-popover" role="tooltip"></div>
             </span>
           </div>
@@ -318,6 +320,7 @@
           <div class="snav-group" data-sgroup="app">
             <div class="snav-group-label">应用</div>
             <button type="button" data-stab="general" aria-selected="true"><span class="snav-ico" data-sico="general"></span><span>常规</span></button>
+            <button type="button" data-stab="memory"><span class="snav-ico" data-sico="memory"></span><span>记忆与个性化</span></button>
             <button type="button" data-stab="model"><span class="snav-ico" data-sico="model"></span><span>模型与权限</span></button>
             <button type="button" data-stab="voice"><span class="snav-ico" data-sico="voice"></span><span>语音</span></button>
             <button type="button" data-stab="automations"><span class="snav-ico" data-sico="automations"></span><span>定时任务</span></button>
@@ -435,6 +438,63 @@
         <button type="submit" class="pill-btn is-primary">保存指令</button>
       </div>
     </form>
+  </dialog>
+
+  <dialog id="memory-cards-dialog" class="modal-dialog modal-md" aria-labelledby="memory-cards-dialog-title">
+    <div class="small-dialog mem-dialog-body">
+      <div class="mem-dialog-head">
+        <div>
+          <h2 id="memory-cards-dialog-title">项目记忆与整理</h2>
+          <div id="memory-cards-scope" class="project-parent-banner"></div>
+        </div>
+        <button type="button" id="close-memory-cards" class="pill-btn">关闭</button>
+      </div>
+
+      <section class="mem-section">
+        <div class="mem-section-title">当前生效的记忆（通用底线 → 上级与本项目底线 → 近期习惯）</div>
+        <div id="memory-cards-list" class="mem-list"></div>
+      </section>
+
+      <section class="mem-section">
+        <div class="mem-section-title">新增或更新一条记忆（最多 80 字，子项目不能改写上级底线）</div>
+        <form id="memory-card-form" class="mem-form">
+          <div class="mem-form-row">
+            <select id="memory-card-target" aria-label="生效范围">
+              <option value="project">仅当前项目</option>
+              <option value="global">通用（跨项目，需确认）</option>
+            </select>
+            <select id="memory-card-kind" aria-label="记忆类型">
+              <option value="preference">我的习惯</option>
+              <option value="guardrail">我的底线（必须遵守）</option>
+            </select>
+            <input id="memory-card-topic" type="text" maxlength="48" placeholder="简短标签（可留空自动命名）" />
+          </div>
+          <textarea id="memory-card-body" rows="2" maxlength="80" placeholder="用一句话写下希望 AI 记住的习惯或底线（最多 80 字）" required></textarea>
+          <div class="mem-form-foot">
+            <label id="memory-global-confirm-wrap" class="mem-check-inline" hidden>
+              <input id="memory-global-confirm" type="checkbox" />
+              <span>确认不含项目资料、客户信息或账号凭证，允许跨项目生效</span>
+            </label>
+            <span id="memory-body-count" class="mem-char-count">0 / 80</span>
+            <button type="submit" id="memory-card-submit" class="pill-btn is-primary">记住</button>
+          </div>
+        </form>
+      </section>
+
+      <section class="mem-section">
+        <div class="mem-section-head">
+          <span class="mem-section-title">从最近对话提炼记忆（勾选 1–3 条有更新的对话 → 预览变更 → 确认保存）</span>
+          <button type="button" id="memory-refresh-pending" class="pill-btn">刷新列表</button>
+        </div>
+        <div id="memory-pending-list" class="mem-list"></div>
+        <div class="mem-curate-actions">
+          <button type="button" id="memory-preview-btn" class="pill-btn is-primary" disabled>预览可提炼记忆</button>
+          <button type="button" id="memory-mark-only-btn" class="pill-btn" disabled>标记无需提炼</button>
+        </div>
+        <div id="memory-curate-error" class="mem-error-banner" hidden></div>
+        <div id="memory-diff-box" class="mem-diff-box" hidden></div>
+      </section>
+    </div>
   </dialog>
 
   <dialog id="move-chat-dialog" class="modal-dialog modal-sm" aria-labelledby="move-chat-title">

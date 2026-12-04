@@ -47,6 +47,7 @@ export function classifyMcpSource(id = '', cfg = {}) {
     name === 'workbench_fast' ||
     name === 'workbench_chats' ||
     joined.includes('/antigravity-cli/builtin/') ||
+    joined.includes('/dsh-antigravity-mode/') ||
     joined.includes('/antigravity-workbench/')
   ) {
     return { source: 'antigravity', sourceLabel: SOURCE_LABELS.antigravity };
@@ -337,8 +338,18 @@ export async function resolveInsideWorkspace(cwd, relPath = '', allowRoot = fals
   return { root, target, rel };
 }
 
+function tryDecodePercentPath(p) {
+  if (!p || !/%[0-9a-fA-F]{2}/.test(p)) return p;
+  try {
+    return decodeURIComponent(p);
+  } catch {
+    return p;
+  }
+}
+
 export async function resolvePreviewOrOpenPath(cwd, rawPath, allowRoot = false) {
-  const input = String(rawPath || '').trim();
+  let input = String(rawPath || '').trim();
+  if (/^file:\/\//i.test(input)) input = input.replace(/^file:\/\//i, '');
   if (!input) {
     if (allowRoot) {
       const r = await resolveInsideWorkspace(cwd, '', true);
@@ -349,7 +360,17 @@ export async function resolvePreviewOrOpenPath(cwd, rawPath, allowRoot = false) 
   const expanded = expandHome(input);
   if (isAbsolute(expanded)) {
     const root = await realpath(cwd);
-    const target = await realpath(expanded);
+    let target;
+    try {
+      target = await realpath(expanded);
+    } catch (err) {
+      const decoded = tryDecodePercentPath(expanded);
+      if (err?.code === 'ENOENT' && decoded !== expanded) {
+        target = await realpath(decoded);
+      } else {
+        throw err;
+      }
+    }
     const rel = relative(root, target);
     const inside = !rel.startsWith('..') && !isAbsolute(rel);
     return {
@@ -360,7 +381,17 @@ export async function resolvePreviewOrOpenPath(cwd, rawPath, allowRoot = false) 
       outsideWorkspace: !inside
     };
   }
-  const r = await resolveInsideWorkspace(cwd, input, allowRoot);
+  let r;
+  try {
+    r = await resolveInsideWorkspace(cwd, input, allowRoot);
+  } catch (err) {
+    const decoded = tryDecodePercentPath(input);
+    if (err?.code === 'ENOENT' && decoded !== input) {
+      r = await resolveInsideWorkspace(cwd, decoded, allowRoot);
+    } else {
+      throw err;
+    }
+  }
   return { ...r, absPath: r.target, outsideWorkspace: false };
 }
 

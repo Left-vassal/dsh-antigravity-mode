@@ -8,12 +8,15 @@ import time
 import numpy as np
 import sherpa_onnx
 
-SUPPORTED_LANGUAGES = {'auto', 'zh', 'en', 'yue', 'ja', 'ko'}
+SUPPORTED_LANGUAGES = {'auto', 'zh', 'en'}
+DISALLOWED_LANG_RE = re.compile(r'<\|\s*(?:ja|ko|yue)\s*\|>|^(?:ja|ko|yue)$', re.IGNORECASE)
+DISALLOWED_SCRIPT_RE = re.compile(r'[\u3040-\u30ff\u31f0-\u31ff\uac00-\ud7af\u1100-\u11ff]')
 SPECIAL_TAG_RE = re.compile(r'<\|[^|]+\|>')
 CJK_SPACE_RE = re.compile(r'(?<=[\u4e00-\u9fff\u3000-\u303f\uff00-\uffef])\s+(?=[\u4e00-\u9fff\u3000-\u303f\uff00-\uffef])')
 SHORT_MID_PERIOD_RE = re.compile(r'([\u4e00-\u9fffA-Za-z0-9]{1,8})。(?=[\u4e00-\u9fffA-Za-z0-9])')
 
 recognizer = None
+zh_fallback_recognizer = None
 detector = None
 config_state = None
 current_language = 'auto'
@@ -116,10 +119,11 @@ def build_recognizer(language):
 
 
 def init_engine(msg):
-    global recognizer, detector, config_state, current_language
+    global recognizer, zh_fallback_recognizer, detector, config_state, current_language
     config_state = msg
     current_language = 'auto'
     recognizer = build_recognizer(current_language)
+    zh_fallback_recognizer = None
 
     silero = sherpa_onnx.SileroVadModelConfig(
         model=msg['vad'],
@@ -138,6 +142,24 @@ def init_engine(msg):
     )
     buf_secs = float(msg.get('segmentSeconds', 30)) + float(msg.get('minSilenceSeconds', 0.4)) + 1.0
     detector = sherpa_onnx.VoiceActivityDetector(vad_cfg, buffer_size_in_seconds=buf_secs)
+
+
+def is_disallowed_language(result, raw_text, cleaned_text):
+    detected_lang = str(getattr(result, 'lang', '') or '').strip()
+    if detected_lang and DISALLOWED_LANG_RE.search(detected_lang):
+        return True
+    if raw_text and DISALLOWED_LANG_RE.search(raw_text):
+        return True
+    if cleaned_text and DISALLOWED_SCRIPT_RE.search(cleaned_text):
+        return True
+    return False
+
+
+def get_zh_fallback_recognizer():
+    global zh_fallback_recognizer
+    if zh_fallback_recognizer is None:
+        zh_fallback_recognizer = build_recognizer('zh')
+    return zh_fallback_recognizer
 
 
 def run_transcribe(audio_b64, language):
@@ -166,7 +188,15 @@ def run_transcribe(audio_b64, language):
         stream = recognizer.create_stream()
         stream.accept_waveform(16000, chunk)
         recognizer.decode_stream(stream)
-        piece = clean_text(stream.result.text)
+        raw_text = str(stream.result.text or '')
+        piece = clean_text(raw_text)
+        # Restrict auto mode to Mandarin + English: re-decode with Mandarin if SenseVoice drifts to ja/ko/yue
+        if lang == 'auto' and is_disallowed_language(stream.result, raw_text, piece):
+            zh_rec = get_zh_fallback_recognizer()
+            zh_stream = zh_rec.create_stream()
+            zh_stream.accept_waveform(16000, chunk)
+            zh_rec.decode_stream(zh_stream)
+            piece = clean_text(zh_stream.result.text)
         if piece:
             texts.append(piece)
 

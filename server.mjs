@@ -9,7 +9,7 @@ import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { execFile, spawn } from 'node:child_process';
 import { promisify } from 'node:util';
 import { createInterface } from 'node:readline';
-import { createReadStream, createWriteStream, appendFileSync, readFileSync, writeFileSync, renameSync, mkdirSync, realpathSync, statSync, readdirSync, unlinkSync } from 'node:fs';
+import { createReadStream, createWriteStream, appendFileSync, readFileSync, writeFileSync, renameSync, mkdirSync, realpathSync, statSync, readdirSync, unlinkSync, cpSync, rmSync } from 'node:fs';
 import { mkdtemp, mkdir, readFile, writeFile, copyFile, cp, rename, realpath, stat, unlink, rmdir, rm, readdir } from 'node:fs/promises';
 import { pipeline } from 'node:stream/promises';
 import { Readable } from 'node:stream';
@@ -22,13 +22,12 @@ import {
 } from './context.mjs';
 import { Antigravity } from './acp.mjs';
 import { createSpeechRuntime } from './speech/runtime.mjs';
-import { cleanSpeechTranscript, parseRefinePatchResponse, computeSpeechRefineTimeoutMs } from './speech/postprocess.mjs';
+import { cleanSpeechTranscript, getSpeechVocabTerms, readSpeechVocabData, saveSpeechVocabData, parseRefinePatchResponse, computeSpeechRefineTimeoutMs } from './speech/postprocess.mjs';
 import { createSwarmRuntime } from './swarm/runtime.mjs';
 import {
   createTitleRuntime,
   buildInstantFallbackTitle,
   hasChineseChars,
-  evaluateAutoColorTag,
   normalizeTopicSummary,
   deriveTopicSummaryFallback,
   normalizeTopicTags,
@@ -41,6 +40,23 @@ import {
   readGlobalSecurityPolicy, writeGlobalSecurityPolicy, setMcpServerEnabled
 } from './policy-runtime.mjs';
 import {
+  MemoryValidationError,
+  buildCurationLlmPrompt,
+  buildCurationPreview,
+  buildMemoryCardPromptBlocks,
+  buildMemoryCardPromptResult,
+  collectAncestorGuardrails,
+  computeScopeForDir,
+  generateAutoTopic,
+  getFolderMemoryFile,
+  parseCurationLlmResponse,
+  readMemoryCardsFile,
+  recomputeMovedMemoryScopes,
+  supersedeMemoryCard,
+  upsertMemoryCard,
+  validateCardDraft
+} from './memory-runtime.mjs';
+import {
   AGY_BIN,
   ATTACHMENTS_DIR,
   CLI_APP_DIR,
@@ -48,7 +64,9 @@ import {
   CLI_STATE_DIR,
   DATA_DIR,
   DRAFTS_DIR,
+  GLOBAL_MEMORY_FILE,
   HISTORY_DB,
+  HOME_DIR,
   LOCAL_WORKSPACE,
   PROJECT_ROOT,
   ROOT_DIR,
@@ -93,6 +111,7 @@ db.exec(`
     archived INTEGER NOT NULL DEFAULT 0,
     pinned INTEGER NOT NULL DEFAULT 0,
     updatedAt INTEGER NOT NULL DEFAULT 0,
+    lastCuratedAt INTEGER NOT NULL DEFAULT 0,
     messageCount INTEGER NOT NULL DEFAULT 0,
     lastPreview TEXT NOT NULL DEFAULT '',
     remote TEXT NOT NULL DEFAULT '',
@@ -102,6 +121,12 @@ db.exec(`
   CREATE INDEX IF NOT EXISTS idx_chat_meta_remote ON chat_meta(remote);
   CREATE INDEX IF NOT EXISTS idx_chat_meta_order ON chat_meta(rowOrder DESC);
 `);
+try {
+  const metaCols = db.prepare('PRAGMA table_info(chat_meta)').all();
+  if (!metaCols.some(c => c.name === 'lastCuratedAt')) {
+    db.exec('ALTER TABLE chat_meta ADD COLUMN lastCuratedAt INTEGER NOT NULL DEFAULT 0');
+  }
+} catch {}
 const payloadStore = createPayloadStore(db);
 
 let ftsEnabled = false;
@@ -166,7 +191,8 @@ const upsertChatMetaStmt = db.prepare(`
     summaryJson=excluded.summaryJson
 `);
 const deleteChatMetaStmt = db.prepare('DELETE FROM chat_meta WHERE id=?');
-const listChatMetaStmt = db.prepare('SELECT id, rev, ftsRev, rowOrder, cwd, title, notes, archived, pinned, updatedAt, messageCount, lastPreview, remote, summaryJson FROM chat_meta ORDER BY rowOrder DESC');
+const listChatMetaStmt = db.prepare('SELECT id, rev, ftsRev, rowOrder, cwd, title, notes, archived, pinned, updatedAt, lastCuratedAt, messageCount, lastPreview, remote, summaryJson FROM chat_meta ORDER BY rowOrder DESC');
+const markChatCuratedStmt = db.prepare('UPDATE chat_meta SET lastCuratedAt = MAX(lastCuratedAt, ?) WHERE id=?');
 const listChatMetaHeadersStmt = db.prepare('SELECT id, rev, ftsRev, rowOrder FROM chat_meta');
 const findChatIdByRemoteStmt = db.prepare('SELECT id FROM chat_meta WHERE remote=? LIMIT 1');
 const listDistinctMetaCwdsStmt = db.prepare("SELECT DISTINCT cwd FROM chat_meta WHERE cwd != ''");
@@ -191,8 +217,40 @@ const deleteDraftStmt = db.prepare('DELETE FROM drafts WHERE chatId=?');
 const hasDraftStmt = db.prepare("SELECT 1 FROM drafts WHERE chatId=? AND (length(text) > 0 OR (attachments != '[]' AND length(attachments) > 2)) LIMIT 1");
 
 const permissionMode = chat => chat.permissionMode ?? 'turbo';
+const HANDOFF_CONTEXT_LIMIT_RATIO = 0.85;
+const HANDOFF_BLOAT_TURNS = 20;
+const HANDOFF_BLOAT_MESSAGES = 40;
+const HANDOFF_COMBO_RATIO = 0.65;
+const HANDOFF_COMBO_TURNS = 12;
+
+function computeHandoffState(chat) {
+  const msgs = Array.isArray(chat?.messages) ? chat.messages : [];
+  const messageCount = msgs.length || Number(chat?.messageCount) || 0;
+  if (!messageCount || chat?.successor) {
+    return { needed: false, reason: '', turnCount: 0, messageCount, pct: 0 };
+  }
+  const turnCount = msgs.length
+    ? msgs.filter(m => m?.role === 'user').length
+    : Math.floor(messageCount / 2);
+  const used = Number(chat?.usage?.used) || 0;
+  const size = Number(chat?.usage?.size) || 0;
+  const ratio = size > 0 ? used / size : 0;
+  const pct = size > 0 ? Math.min(100, Math.max(0, Math.round(ratio * 100))) : 0;
+  if (ratio >= HANDOFF_CONTEXT_LIMIT_RATIO) {
+    return { needed: true, reason: 'context_limit', turnCount, messageCount, pct };
+  }
+  if (
+    turnCount >= HANDOFF_BLOAT_TURNS ||
+    messageCount >= HANDOFF_BLOAT_MESSAGES ||
+    (ratio >= HANDOFF_COMBO_RATIO && turnCount >= HANDOFF_COMBO_TURNS)
+  ) {
+    return { needed: true, reason: 'bloated_thread', turnCount, messageCount, pct };
+  }
+  return { needed: false, reason: '', turnCount, messageCount, pct };
+}
+
 function nearLimit(chat) {
-  return !!(chat.messages?.length && !chat.successor && chat.usage?.size > 0 && chat.usage.used / chat.usage.size >= 0.97);
+  return computeHandoffState(chat).needed;
 }
 
 const CJK_CHAR_RE = /([\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}])/gu;
@@ -228,7 +286,6 @@ function buildChatMetaSummary(chat) {
     pinned: !!chat.pinned,
     projectPinned: !!chat.projectPinned,
     colorTag: normalizeChatColorTag(chat.colorTag),
-    colorTagLocked: !!chat.colorTagLocked,
     topicSummary: String(chat.topicSummary || '').trim() || deriveTopicSummaryFallback(chat),
     customTopicSummary: !!chat.customTopicSummary,
     topicTags: Array.isArray(chat.topicTags) && chat.topicTags.length ? chat.topicTags.slice(0, 16) : deriveReadableTopicsFallback(chat),
@@ -240,6 +297,7 @@ function buildChatMetaSummary(chat) {
     managed: !!chat.managed,
     notes: chat.notes || '',
     successor: chat.successor,
+    handoff: computeHandoffState(chat),
     nearLimit: nearLimit(chat),
     usage: chat.usage,
     plan: chat.plan || [],
@@ -397,7 +455,6 @@ function save(chat, { updateFts = true, touchUpdatedAt = false } = {}) {
     if (latest.pinned !== undefined && chat.pinned === undefined) chat.pinned = latest.pinned;
     if (latest.projectPinned !== undefined && chat.projectPinned === undefined) chat.projectPinned = latest.projectPinned;
     if (latest.colorTag !== undefined && chat.colorTag === undefined) chat.colorTag = latest.colorTag;
-    if (latest.colorTagLocked && !chat.colorTagLocked) chat.colorTagLocked = true;
     if (latest.topicSummary && !chat.topicSummary) chat.topicSummary = latest.topicSummary;
     if (latest.customTopicSummary && !chat.customTopicSummary) chat.customTopicSummary = true;
     if (Array.isArray(latest.topicTags) && latest.topicTags.length && !chat.topicTags?.length) {
@@ -561,8 +618,105 @@ const diagnostics = line => incidentLogger.logRuntime('INFO', 'server', line);
 diagnostics('本机工作台启动');
 
 const projectRoot = PROJECT_ROOT;
+const globalMemoryFile = GLOBAL_MEMORY_FILE;
 const PROJECT_COLORS = new Set(['blue', 'purple', 'green', 'amber', 'rose', 'teal', 'slate']);
-const IGNORED_SUBDIRS = new Set(['对话记录', 'node_modules', '.git', '.venv', 'venv', 'dist', 'build', '__pycache__']);
+const IGNORED_SUBDIRS = new Set(['对话记录', '_inbox', 'docs', 'assets', 'archive', 'memory', 'node_modules', '.git', '.venv', 'venv', 'dist', 'build', '__pycache__']);
+const INBOX_SYSTEM_FILES = new Set(['tidy-log.md', 'curation-draft.json']);
+
+function movePathSafe(src, dst) {
+  try {
+    renameSync(src, dst);
+  } catch (err) {
+    if (err?.code !== 'EXDEV') throw err;
+    cpSync(src, dst, { recursive: true });
+    rmSync(src, { recursive: true, force: true });
+  }
+}
+
+function pruneCurationDraftEntries(folderPath, chatIds = []) {
+  if (!folderPath || !Array.isArray(chatIds) || !chatIds.length) return;
+  const draftPath = join(folderPath, '_inbox', 'curation-draft.json');
+  if (!statSync(draftPath, { throwIfNoEntry: false })?.isFile()) return;
+  try {
+    const parsed = JSON.parse(readFileSync(draftPath, 'utf8'));
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return;
+    let changed = false;
+    for (const id of chatIds) {
+      const full = String(id || '').trim();
+      if (!full) continue;
+      const shortId = full.slice(0, 8);
+      if (Object.prototype.hasOwnProperty.call(parsed, full)) { delete parsed[full]; changed = true; }
+      if (shortId && Object.prototype.hasOwnProperty.call(parsed, shortId)) { delete parsed[shortId]; changed = true; }
+    }
+    if (!changed) return;
+    if (Object.keys(parsed).length === 0) {
+      unlinkSync(draftPath);
+    } else {
+      const tmp = draftPath + '.' + randomUUID();
+      writeFileSync(tmp, JSON.stringify(parsed, null, 2) + '\n', { mode: 0o600, flag: 'wx' });
+      renameSync(tmp, draftPath);
+    }
+  } catch {}
+}
+
+function isSafeProjectScaffoldDir(dirPath) {
+  if (!dirPath || !isAbsolute(dirPath)) return false;
+  let real;
+  try { real = realpathSync(dirPath); } catch { return false; }
+  if (!statSync(real, { throwIfNoEntry: false })?.isDirectory()) return false;
+  if (
+    dirname(real) === real ||
+    real === '/' || real === '/Users' || real === '/home' || real === '/root' ||
+    real === '/tmp' || real === '/var' || real === '/etc' ||
+    real === HOME_DIR || real === canonicalLocalWorkspace() || real === canonicalProjectRoot()
+  ) {
+    return false;
+  }
+  return true;
+}
+
+function buildDefaultProjectRules(name, { isSubfolder = false, parentPath = null, customRules = '' } = {}) {
+  const custom = String(customRules || '').trim();
+  const header = '# ' + name + (isSubfolder ? ' 子文件夹规则' : ' 项目规则');
+  if (custom) return `${header}\n\n${custom}\n`;
+  if (isSubfolder) {
+    const parentName = parentPath ? basename(parentPath) : '上级项目';
+    return `${header}\n\n本目录是「${parentName}」的子文件夹，自动继承上级项目规则与上级 \`docs/contracts/\` 契约。可在此补充本子模块专属要求。\n\n## 停车场与契约同步\n- 非代码杂物与临时素材统一先放本目录 \`_inbox/\`，对话归档后通过「整理停车场」归位并更新 \`_INDEX.md\`。\n- 凡变更对外接口、共享数据结构或全局状态，收尾前必须同步更新上级 \`docs/contracts/\`。\n`;
+  }
+  return `${header}\n\n在此填写本项目的工作要求。\n\n## 停车场与跨模块契约\n- 非代码杂物、下载资料与临时素材统一先放本目录 \`_inbox/\`，对话归档后通过「整理停车场」归位到 \`docs/\`、\`assets/\`、\`archive/\` 并更新 \`_INDEX.md\`。\n- 跨子模块共享的接口、数据结构与全局状态统一维护在 \`docs/contracts/\`，作为全项目唯一真相源。\n`;
+}
+
+function ensureProjectScaffold(dirPath, { isSubfolder = false, parentPath = null, customRules = '' } = {}) {
+  if (!isSafeProjectScaffoldDir(dirPath)) {
+    return { ok: false, created: [], depth: 0, depthWarning: '' };
+  }
+  const real = realpathSync(dirPath);
+  const created = [];
+  const ensureDir = (rel) => {
+    const full = join(real, rel);
+    if (!statSync(full, { throwIfNoEntry: false })) {
+      mkdirSync(full, { recursive: true, mode: 0o700 });
+      created.push(rel);
+    }
+  };
+  ensureDir('对话记录');
+  ensureDir('_inbox');
+  if (!isSubfolder) {
+    ensureDir(join('docs', 'contracts'));
+  }
+  const agentsFile = join(real, 'AGENTS.md');
+  if (!statSync(agentsFile, { throwIfNoEntry: false })) {
+    const rulesContent = buildDefaultProjectRules(basename(real) || '项目', { isSubfolder, parentPath, customRules });
+    writeFileSync(agentsFile, rulesContent, { mode: 0o600, flag: 'wx' });
+    created.push('AGENTS.md');
+  }
+  const chain = getFolderBreadcrumbs(real);
+  const depth = Math.max(0, chain.length - 1);
+  const depthWarning = depth >= 3
+    ? `当前嵌套已达 ${depth + 1} 层，建议控制在 2–3 层（总部 / 部门）内以保持清晰。`
+    : '';
+  return { ok: true, created, depth, depthWarning };
+}
 
 function canonicalProjectRoot() {
   try {
@@ -699,6 +853,10 @@ function listWorkspacesWithHierarchy() {
   const allPaths = Array.from(byPath.keys()).filter(p => p !== local);
   const result = [];
 
+  const pendingChats = listChatMetaStmt.all().filter(
+    m => m && m.messageCount > 0 && (m.updatedAt || 0) > (m.lastCuratedAt || 0) && m.cwd
+  );
+
   for (const ws of byPath.values()) {
     const isDefault = ws.path === local;
     let parentPath = null;
@@ -743,6 +901,10 @@ function listWorkspacesWithHierarchy() {
       ? meta.memoryEnabled !== false
       : rootMeta.memoryEnabled !== false;
 
+    const pendingMemoryCount = isDefault
+      ? 0
+      : pendingChats.reduce((n, m) => n + (isSameOrSubpathOf(m.cwd, ws.path) ? 1 : 0), 0);
+
     result.push({
       path: ws.path,
       title: ws.title,
@@ -754,6 +916,7 @@ function listWorkspacesWithHierarchy() {
       isProject: !isDefault && isProjectManagedDir(ws.path),
       color,
       memoryEnabled,
+      pendingMemoryCount,
       description: typeof meta.description === 'string' ? meta.description : ''
     });
   }
@@ -842,6 +1005,68 @@ function updateFolderArchiveIndex(folder) {
     writeFileSync(tmp, lines.join('\n') + '\n', { mode: 0o600, flag: 'wx' });
     renameSync(tmp, target);
   } catch {}
+}
+
+const VAULT_DIR = join(DATA_DIR, 'vault');
+const VAULT_LOG_FILE = join(VAULT_DIR, 'sensitive-archive.jsonl');
+const SENSITIVE_ARCHIVE_PATTERNS = [
+  { kind: 'PrivateKey', re: /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]{16,4000}?-----END [A-Z0-9 ]*PRIVATE KEY-----/g },
+  { kind: 'OpenAI/AnthropicKey', re: /\bsk-(?:proj-|ant-api\d+-)?[A-Za-z0-9_-]{20,}\b/g },
+  { kind: 'GoogleAPIKey', re: /\bAIza[0-9A-Za-z_-]{30,}\b/g },
+  { kind: 'GitHubToken', re: /\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{24,}\b|\bgithub_pat_[A-Za-z0-9_]{30,}\b/g },
+  { kind: 'AWSKey', re: /\bAKIA[0-9A-Z]{16}\b/g },
+  { kind: 'SlackToken', re: /\bxox[baprs]-[0-9A-Za-z-]{16,}\b/g },
+  { kind: 'BearerToken', re: /\bBearer\s+[A-Za-z0-9._-]{28,}\b/g },
+  { kind: 'Password/Recovery', re: /(?:恢复码|recovery[\s_-]*codes?|password|passwd|api[\s_-]*secret|client[\s_-]*secret)\s*[:：=]\s*['"`]?([A-Za-z0-9!@#$%^&*_+\-=]{10,})['"`]?/gi }
+];
+
+function quarantineSensitiveOnArchive(chat) {
+  if (!chat || !Array.isArray(chat.messages)) return { vaultCount: 0, refs: [] };
+  const extracted = [];
+  const stamp = new Date().toISOString().slice(0, 10).replace(/-/g, '');
+
+  const redactText = (text) => {
+    if (typeof text !== 'string' || text.length < 12) return text;
+    let out = text;
+    for (const rule of SENSITIVE_ARCHIVE_PATTERNS) {
+      rule.re.lastIndex = 0;
+      out = out.replace(rule.re, (match) => {
+        if (match.includes('[已转存安全保险箱')) return match;
+        const refId = `VAULT-${stamp}-${randomBytes(3).toString('hex').toUpperCase()}`;
+        extracted.push({
+          refId,
+          kind: rule.kind,
+          secret: match,
+          chatId: chat.id,
+          chatTitle: chat.title || '新对话',
+          cwd: chat.cwd || '',
+          extractedAt: new Date().toISOString()
+        });
+        return `[已转存安全保险箱 · ${refId} · ${rule.kind}]`;
+      });
+    }
+    return out;
+  };
+
+  for (const m of chat.messages) {
+    if (m && typeof m.text === 'string') {
+      m.text = redactText(m.text);
+    }
+  }
+  if (typeof chat.notes === 'string' && chat.notes) {
+    chat.notes = redactText(chat.notes);
+  }
+
+  if (extracted.length) {
+    try {
+      mkdirSync(VAULT_DIR, { recursive: true, mode: 0o700 });
+      const lines = extracted.map(e => JSON.stringify(e)).join('\n') + '\n';
+      writeFileSync(VAULT_LOG_FILE, lines, { flag: 'a', mode: 0o600 });
+    } catch (err) {
+      diagnostics('写入安全保险箱失败：' + (err?.message || err));
+    }
+  }
+  return { vaultCount: extracted.length, refs: extracted.map(e => ({ refId: e.refId, kind: e.kind })) };
 }
 
 function archiveChat(chat) {
@@ -1272,17 +1497,71 @@ function searchChatsEngine({
   };
 }
 
-function buildProjectMemoryBlocks(chat, userText) {
-  const local = canonicalLocalWorkspace();
-  if (!chat?.cwd || chat.cwd === local) return [];
-  const allWs = listWorkspacesWithHierarchy();
-  const wsNode = allWs.find(w => w.path === chat.cwd);
-  if (wsNode && wsNode.memoryEnabled === false) return [];
+function readStoredPreferences() {
+  try {
+    const row = getKv.get('preferences');
+    return row ? JSON.parse(row.value) : {};
+  } catch {
+    return {};
+  }
+}
 
-  const rootProj = getRootProjectPath(chat.cwd);
-  if (!rootProj || rootProj === local) return [];
+function buildProjectMemoryBlocks(chat, userText, traceOut = null) {
+  const storedPrefs = readStoredPreferences();
+  const globalMemoryEnabled = storedPrefs.memoryGlobalEnabled !== false;
+  const projectMemoryGlobalToggle = storedPrefs.memoryProjectEnabled !== false;
+
+  const local = canonicalLocalWorkspace();
+  const isProjectChat = Boolean(chat?.cwd && chat.cwd !== local);
+  const allWs = isProjectChat ? listWorkspacesWithHierarchy() : [];
+  const wsNode = isProjectChat ? allWs.find(w => w.path === chat.cwd) : null;
+  const projectMemoryDisabled = !projectMemoryGlobalToggle || Boolean(wsNode && wsNode.memoryEnabled === false);
+
+  const rootProj = (isProjectChat && !projectMemoryDisabled) ? getRootProjectPath(chat.cwd) : null;
+  const hasProjectTree = Boolean(rootProj && rootProj !== local);
+  const chain = hasProjectTree ? getFolderBreadcrumbs(chat.cwd, allWs) : [];
 
   const blocks = [];
+  if (traceOut && typeof traceOut === 'object') {
+    traceOut.cards = [];
+    traceOut.ancestorRules = [];
+    traceOut.historySnippets = [];
+  }
+
+  // 0. Deterministic memory cards injection: Global guardrails -> Project guardrails -> Nearest preferences (<=3 cards / <=600 chars)
+  const cardResult = buildMemoryCardPromptResult({
+    globalMemoryFile,
+    chain,
+    rootProjectPath: hasProjectTree ? rootProj : '',
+    includeGlobal: globalMemoryEnabled,
+    includeProject: hasProjectTree
+  });
+  if (cardResult.blocks.length) blocks.push(...cardResult.blocks);
+  if (traceOut && cardResult.trace?.cards?.length) {
+    traceOut.cards.push(...cardResult.trace.cards);
+  }
+
+  if (!hasProjectTree) return blocks;
+
+  let canonicalChatCwd = chat.cwd;
+  try { canonicalChatCwd = realpathSync(chat.cwd); } catch {}
+  let canonicalRootProj = rootProj;
+  try { canonicalRootProj = realpathSync(rootProj); } catch {}
+  const isSubDepartment = canonicalChatCwd !== canonicalRootProj;
+  const ancestorPathSet = new Set(
+    chain.slice(0, -1).map(node => {
+      try { return realpathSync(node.path); } catch { return node.path; }
+    })
+  );
+  const isInDepartmentMemoryScope = (candidateCwd) => {
+    if (!candidateCwd) return false;
+    let cand = candidateCwd;
+    try { cand = realpathSync(candidateCwd); } catch {}
+    if (!isSubDepartment) return isSameOrSubpathOf(cand, canonicalRootProj);
+    // Sub-department sees its own subtree + direct ancestor HQ folders, isolated from sibling departments
+    return isSameOrSubpathOf(cand, canonicalChatCwd) || ancestorPathSet.has(cand);
+  };
+
   const isFirstTurn = !chat.messages || chat.messages.length === 0;
 
   // 1. On first turn in a nested subfolder, inject ancestor project AGENTS.md rules
@@ -1294,17 +1573,73 @@ function buildProjectMemoryBlocks(chat, userText) {
         .join('\n\n');
       blocks.push({
         type: 'text',
-        text: '以下是当前子文件夹继承的上级项目规则，请一并遵守（若与当前目录 AGENTS.md 冲突，以当前目录为准）：\n\n' + combined
+        text: '以下是当前子文件夹继承的上级项目规则（硬约束/红线只能新增不得改写上级；局部约定与口味以当前目录为准）：\n\n' + combined
       });
+      if (traceOut) {
+        traceOut.ancestorRules.push(...ancestorRules.map(r => ({ title: r.title, file: r.file })));
+      }
     }
 
-    // 2. Provide compact project conversation directory from lightweight chat_meta
+    // 1.5 Auto-inject shared HQ contracts (docs/contracts/, docs/status.md) & unified _INDEX.md pointers
+    const contractLines = [];
+    const indexLines = [];
+    for (const node of chain) {
+      const nodeDir = node.path;
+      const isAncestor = nodeDir !== canonicalChatCwd;
+      const label = isAncestor ? `上级「${node.title}」` : `当前「${node.title}」`;
+      const contractsDir = join(nodeDir, 'docs', 'contracts');
+      if (statSync(contractsDir, { throwIfNoEntry: false })?.isDirectory()) {
+        try {
+          for (const e of readdirSync(contractsDir, { withFileTypes: true })) {
+            if (!e.isFile() || e.name.startsWith('.') || !/\.(md|ya?ml|json)$/i.test(e.name)) continue;
+            const full = join(contractsDir, e.name);
+            const st = statSync(full, { throwIfNoEntry: false });
+            const mtime = st ? new Date(st.mtimeMs).toISOString().slice(0, 16).replace('T', ' ') : '';
+            let headline = '';
+            try {
+              const firstLine = readFileSync(full, 'utf8').split(/\r?\n/).find(l => l.trim()) || '';
+              headline = firstLine.replace(/^#+\s*/, '').trim().slice(0, 80);
+            } catch {}
+            contractLines.push(`- [${label}] ${e.name}（更新：${mtime}，路径：${full}）${headline ? ' — ' + headline : ''}`);
+          }
+        } catch {}
+      }
+      const statusFile = join(nodeDir, 'docs', 'status.md');
+      if (statSync(statusFile, { throwIfNoEntry: false })?.isFile()) {
+        const st = statSync(statusFile, { throwIfNoEntry: false });
+        const mtime = st ? new Date(st.mtimeMs).toISOString().slice(0, 16).replace('T', ' ') : '';
+        contractLines.push(`- [${label}] status.md（更新：${mtime}，路径：${statusFile}）`);
+      }
+      const idxFile = join(nodeDir, '_INDEX.md');
+      if (statSync(idxFile, { throwIfNoEntry: false })?.isFile()) {
+        const st = statSync(idxFile, { throwIfNoEntry: false });
+        if (st && st.size > 0) {
+          const mtime = new Date(st.mtimeMs).toISOString().slice(0, 16).replace('T', ' ');
+          indexLines.push(`- [${label}] _INDEX.md（更新：${mtime}，路径：${idxFile}）`);
+        }
+      }
+    }
+    if (contractLines.length || indexLines.length) {
+      const parts = [];
+      if (contractLines.length) {
+        parts.push(
+          '【跨部门共享契约（唯一接口/状态真相源，开工先对齐；变更对外接口收尾必同步）】\n' +
+          contractLines.slice(0, 20).join('\n')
+        );
+      }
+      if (indexLines.length) {
+        parts.push('【项目统一资产索引（按需读取检索文档与素材）】\n' + indexLines.slice(0, 6).join('\n'));
+      }
+      blocks.push({ type: 'text', text: parts.join('\n\n').slice(0, 2600) });
+    }
+
+    // 2. Provide compact project conversation directory from lightweight chat_meta (scoped to department + ancestor HQ)
     const siblings = [];
     for (const m of listChatMetaStmt.all()) {
       if (!m || m.id === chat.id || m.archived) continue;
-      if (!isSameOrSubpathOf(m.cwd || '', rootProj)) continue;
+      if (!isInDepartmentMemoryScope(m.cwd || '')) continue;
       if (!m.messageCount) continue;
-      const relDir = relative(rootProj, m.cwd);
+      const relDir = relative(canonicalRootProj, m.cwd);
       const dateStr = m.updatedAt ? new Date(m.updatedAt).toISOString().slice(0, 10) : '';
       siblings.push({
         id: m.id,
@@ -1318,41 +1653,48 @@ function buildProjectMemoryBlocks(chat, userText) {
     siblings.sort((a, b) => b.updatedAt - a.updatedAt);
     if (siblings.length) {
       const crumbs = getFolderBreadcrumbs(chat.cwd, allWs).map(b => b.title).join(' / ');
+      const scopeHint = isSubDepartment ? '（已按本部门 + 上级总部隔离，屏蔽平行兄弟部门噪音）' : '';
       const listLines = siblings.slice(0, 15).map(s =>
         `- 「${s.title}」（目录：${s.relDir}，日期：${s.dateStr}，归档文件：${s.archivePath}）`
       ).join('\n');
       blocks.push({
         type: 'text',
-        text: `【项目分区上下文】当前对话位于项目「${crumbs}」。本项目内已有以下历史对话（完整记录均保存在对应目录的「对话记录/」中，如需深入了解可按需读取）：\n${listLines}`
+        text: `【项目分区上下文】当前对话位于项目「${crumbs}」${scopeHint}。当前作用域内已有以下活跃对话（完整记录均保存在对应目录的「对话记录/」中，如需深入了解可按需读取）：\n${listLines}`
       });
     }
   }
 
-  // 3. Dynamic cross-conversation retrieval for the current user message
+  // 3. Dynamic cross-conversation retrieval for the current user message (isolated to department + ancestor HQ)
   if (userText && userText.trim().length >= 2) {
     const { results } = searchChatsEngine({
       q: userText,
-      scopeCwd: rootProj,
+      scopeCwd: canonicalRootProj,
       includeSubfolders: true,
       excludeChatId: chat.id,
-      limit: 4,
+      limit: 12,
       forMemory: true
     });
-    if (results.length) {
+    const scopedResults = results.filter(r => isInDepartmentMemoryScope(r.cwd)).slice(0, 4);
+    if (scopedResults.length) {
       let budget = 2600;
       const snippets = [];
-      for (const r of results) {
+      const usedResults = [];
+      for (const r of scopedResults) {
         if (!r.snippet && !r.title) continue;
         const entry = `- 会话「${r.title}」（位于 ${r.folderLabel}，归档：${join(r.cwd, '对话记录', r.id + '.md')}）：\n  ${r.snippet || '（标题匹配）'}`;
         if (entry.length > budget) break;
         budget -= entry.length;
         snippets.push(entry);
+        usedResults.push({ id: r.id, title: r.title || '历史对话', folderLabel: r.folderLabel || '' });
       }
       if (snippets.length) {
         blocks.push({
           type: 'text',
-          text: '以下是从本项目其他历史对话中自动检索到的相关参考片段（以当前用户最新消息为准，如需完整上下文可读取对应归档文件）：\n' + snippets.join('\n')
+          text: '以下是从当前作用域历史对话中自动检索到的相关参考片段（以当前用户最新消息为准，如需完整上下文可读取对应归档文件）：\n' + snippets.join('\n')
         });
+        if (traceOut) {
+          traceOut.historySnippets.push(...usedResults);
+        }
       }
     }
   }
@@ -2113,6 +2455,44 @@ function buildChatTurnOutline(msgs) {
   return outline;
 }
 
+const parkingStatusCache = new Map();
+function computeParkingStatus(cwd) {
+  if (!cwd || !isSafeProjectScaffoldDir(cwd)) {
+    return { inboxCount: 0, pendingArchivedCount: 0, total: 0, heat: 'calm', managed: false };
+  }
+  let target = cwd;
+  try { target = realpathSync(cwd); } catch {}
+  const now = Date.now();
+  const cached = parkingStatusCache.get(target);
+  if (cached && now - cached.at < 2000) return cached.value;
+
+  let inboxCount = 0;
+  const inboxDir = join(target, '_inbox');
+  if (statSync(inboxDir, { throwIfNoEntry: false })?.isDirectory()) {
+    try {
+      for (const e of readdirSync(inboxDir, { withFileTypes: true })) {
+        if (e.name.startsWith('.') || INBOX_SYSTEM_FILES.has(e.name)) continue;
+        inboxCount++;
+      }
+    } catch {}
+  }
+  let pendingArchivedCount = 0;
+  try {
+    for (const row of listChatMetaStmt.all()) {
+      if (!row || !row.archived) continue;
+      if ((row.cwd || '') !== target) continue;
+      if ((Number(row.messageCount) || 0) > 0 && (Number(row.updatedAt) || 0) > (Number(row.lastCuratedAt) || 0)) {
+        pendingArchivedCount++;
+      }
+    }
+  } catch {}
+  const total = inboxCount + pendingArchivedCount;
+  const heat = total >= 6 ? 'overheat' : total >= 3 ? 'hot' : total >= 1 ? 'warm' : 'calm';
+  const value = { inboxCount, pendingArchivedCount, total, heat, managed: true };
+  parkingStatusCache.set(target, { at: now, value });
+  return value;
+}
+
 function plain(chat, { includeMessages = true, tailLimit = 0 } = {}) {
   const activeTurn = chat.remote ? active.get(chat.remote) : null;
   const isWorking = live(chat);
@@ -2137,7 +2517,6 @@ function plain(chat, { includeMessages = true, tailLimit = 0 } = {}) {
     pinned: !!chat.pinned,
     projectPinned: !!chat.projectPinned,
     colorTag: normalizeChatColorTag(chat.colorTag),
-    colorTagLocked: !!chat.colorTagLocked,
     topicSummary: String(chat.topicSummary || '').trim() || deriveTopicSummaryFallback(chat),
     customTopicSummary: !!chat.customTopicSummary,
     topicTags: Array.isArray(chat.topicTags) && chat.topicTags.length ? chat.topicTags.slice(0, 16) : deriveReadableTopicsFallback(chat),
@@ -2148,6 +2527,7 @@ function plain(chat, { includeMessages = true, tailLimit = 0 } = {}) {
     cwd: chat.cwd,
     notes: chat.notes || '',
     successor: chat.successor,
+    handoff: computeHandoffState(chat),
     nearLimit: nearLimit(chat),
     usage: chat.usage,
     plan: chat.plan || [],
@@ -2165,6 +2545,7 @@ function plain(chat, { includeMessages = true, tailLimit = 0 } = {}) {
     hasDraft: Boolean(hasDraftStmt.get(chat.id)),
     queue: publicQueue(chat.id),
     swarm: publicSwarmSummary(swarmRuntime.getSummaryForChat(chat)),
+    parking: computeParkingStatus(chat.cwd),
     messagesLoaded: includeMessages,
     messageCount: msgs.length,
     totalMessages: msgs.length,
@@ -2183,6 +2564,7 @@ function plain(chat, { includeMessages = true, tailLimit = 0 } = {}) {
 function plainFromMeta(meta) {
   const activeTurn = meta.remote ? active.get(meta.remote) : null;
   const isWorking = live(meta);
+  const handoff = meta.handoff || computeHandoffState(meta);
   return {
     id: meta.id,
     permissionMode: meta.permissionMode ?? 'turbo',
@@ -2190,7 +2572,6 @@ function plainFromMeta(meta) {
     pinned: !!meta.pinned,
     projectPinned: !!meta.projectPinned,
     colorTag: normalizeChatColorTag(meta.colorTag),
-    colorTagLocked: !!meta.colorTagLocked,
     topicSummary: String(meta.topicSummary || '').trim(),
     customTopicSummary: !!meta.customTopicSummary,
     topicTags: Array.isArray(meta.topicTags) ? meta.topicTags.slice(0, 16) : [],
@@ -2201,7 +2582,8 @@ function plainFromMeta(meta) {
     cwd: meta.cwd,
     notes: meta.notes || '',
     successor: meta.successor,
-    nearLimit: !!meta.nearLimit,
+    handoff,
+    nearLimit: Boolean(handoff.needed || meta.nearLimit),
     usage: meta.usage,
     plan: meta.plan || [],
     touchedPaths: meta.touchedPaths || [],
@@ -2218,6 +2600,7 @@ function plainFromMeta(meta) {
     hasDraft: Boolean(hasDraftStmt.get(meta.id)),
     queue: publicQueue(meta.id),
     swarm: publicSwarmSummary(swarmRuntime.getSummaryForChat(meta)),
+    parking: computeParkingStatus(meta.cwd),
     messagesLoaded: false,
     messageCount: Number(meta.messageCount) || 0,
     lastPreview: meta.lastPreview || ''
@@ -2408,6 +2791,14 @@ function emit(turn, event) {
 
 function ensurePartial(turn) {
   if (!turn.partial) {
+    const trace = turn.memoryTrace;
+    const hasTrace = Boolean(
+      trace && (
+        (trace.cards && trace.cards.length) ||
+        (trace.ancestorRules && trace.ancestorRules.length) ||
+        (trace.historySnippets && trace.historySnippets.length)
+      )
+    );
     turn.partial = {
       role: 'assistant',
       text: '',
@@ -2417,7 +2808,8 @@ function ensurePartial(turn) {
         model: turn.modelName || '',
         thoughtLevel: turn.thoughtLevelName || '',
         permissionMode: turn.permissionMode,
-        startedAt: turn.startedAt || Date.now()
+        startedAt: turn.startedAt || Date.now(),
+        ...(hasTrace ? { memoryTrace: trace } : {})
       }
     };
     turn.chat.messages.push(turn.partial);
@@ -3140,9 +3532,12 @@ function buildRefinePrompt(text, context, { stripFillers = true } = {}) {
   const fillerRule = stripFillers
     ? '3）去多余口语垫词（句尾无实义啊/呀/呐/呃/嗯），保留礼貌应答与疑问词（好啊/是啊/吗/吧/呢？）。'
     : '3）保留原有语气词。';
+  const vocab = getSpeechVocabTerms(20);
+  const vocabLine = vocab.length ? `【常用专名】${vocab.join(' / ')}` : '';
   return [
     '你是极速语音纠错器。检查【文本】中的ASR错词与口述符号，**只输出JSON补丁数组**：[{"from":"原文短片段","to":"修正"}]。无需修改直接输出 []。',
-    '规则：1）每条from须在原文唯一且>=2字（带1-2字上下文）；2）宁可不改绝不瞎猜，仅修语境明显不通的同音错词、残缺术语(tken→token)与停顿误句号；' + fillerRule + '4）口述符号转写：仅当明显在口述符号/断句时，将斜杠→/、横杠/短横杠/杠→-、下划线→_、逗号→，、句号→。、问号→？、感叹号→！、冒号→：、顿号→、、分号→；（并去多余相邻标点）；讨论标点概念本身（如“把逗号改成句号”“加个斜杠”“抬杠”）严禁替换；5）严禁改写句式、解释、代码块或调用工具。',
+    '规则：1）每条from须在原文唯一且>=2字（带1-2字上下文）；2）宁可不改绝不瞎猜，仅修语境明显不通的同音错词、残缺术语(优先匹配【常用专名】)与停顿误句号；' + fillerRule + '4）口述符号转写：仅当明显在口述符号/断句时，将斜杠→/、横杠/短横杠/杠→-、下划线→_、点(文件后缀如点json/点md)→.、逗号→，、句号→。、问号→？、感叹号→！、冒号→：、顿号→、、分号→；（并去多余相邻标点）；讨论标点概念本身（如“把逗号改成句号”“加个斜杠”“抬杠”）严禁替换；5）严禁改写句式、解释、代码块或调用工具。',
+    vocabLine,
     context ? `【上下文】\n${context}` : '',
     `【文本】\n${text}`
   ].filter(Boolean).join('\n');
@@ -4520,7 +4915,7 @@ function formatDualAnchoredHistory(messages, { totalBudget = 60_000, headMsgCoun
   return headItems.join('\n') + bridge + tailItems.join('\n');
 }
 
-async function buildPromptForMessage(chat, text, attachments, activeTools = null) {
+async function buildPromptForMessage(chat, text, attachments, activeTools = null, traceOut = null) {
   const linked = new Set(Array.from(text.matchAll(chatLinks()), match => match[1] || match[2]));
   const related = [];
   if (linked.size > 5) throw Error('一次最多引用五条会话。');
@@ -4533,7 +4928,7 @@ async function buildPromptForMessage(chat, text, attachments, activeTools = null
   const prompt = await makePrompt(chat, text, attachments, activeTools);
   prompt.push(...related);
   try {
-    const projectMemoryBlocks = buildProjectMemoryBlocks(chat, text);
+    const projectMemoryBlocks = buildProjectMemoryBlocks(chat, text, traceOut);
     if (projectMemoryBlocks.length) prompt.push(...projectMemoryBlocks);
   } catch (err) {
     diagnostics('项目记忆检索跳过：' + (err?.message || err));
@@ -4550,7 +4945,10 @@ async function buildPromptForMessage(chat, text, attachments, activeTools = null
     const branchHistory = formatDualAnchoredHistory(chat.messages, { totalBudget: 60_000, headMsgCount: 4, headBudget: 12_000 });
     pushContextBlock({ type: 'text', text: '分支创建时的历史对话记录（含初始任务要求与最近进展）：\n' + branchHistory });
   }
-  if (chat.notes) pushContextBlock({ type: 'text', text: '本会话保存的接续摘要（以最新用户消息为准）：\n' + chat.notes });
+  const hasPriorUserTurn = (chat.messages || []).some(m => m?.role === 'user');
+  if (chat.notes && (!hasPriorUserTurn || chat.recoveryCount)) {
+    pushContextBlock({ type: 'text', text: '本会话保存的接续摘要（以最新用户消息为准）：\n' + chat.notes });
+  }
   return prompt;
 }
 
@@ -4717,13 +5115,16 @@ async function executeTurn(entry, turn, prompt, { summary = false, isSteer = fal
 
     if (result.stopReason === 'end_turn' && turn.content.trim()) delete chat.recoveryCount;
     if (summary === true && result.stopReason === 'end_turn' && turn.content.trim()) {
+      const baseTitle = String(chat.title || '新对话').replace(/^接续\s*[·\-—:]\s*/, '').trim() || '新对话';
+      const nextColorTag = normalizeChatColorTag(chat.colorTag);
       const next = {
         id: randomUUID(),
-        title: '接续 · ' + chat.title.slice(0, 28),
+        title: '接续 · ' + baseTitle.slice(0, 28),
         cwd: chat.cwd,
         managed: chat.managed,
         selection: chat.selection,
         permissionMode: permissionMode(chat),
+        ...(nextColorTag ? { colorTag: nextColorTag } : {}),
         notes: turn.content.slice(0, 8000),
         parent: chat.id,
         updatedAt: Date.now(),
@@ -4742,9 +5143,9 @@ async function executeTurn(entry, turn, prompt, { summary = false, isSteer = fal
       archiveChat(next);
       broadcast({ type: 'chats_changed' });
     }
-    if (turn.cancelRequested) chat.lastError = '已停止本轮，消息已保留。';
+    if (turn.cancelRequested) delete chat.lastError;
     else if (!turn.content.trim() && !turn.partial?.blocks?.length) chat.lastError = 'Antigravity 本轮没有返回文字。可以重新发送。';
-    emit(turn, { type: 'done', reason: result.stopReason });
+    emit(turn, { type: 'done', reason: turn.cancelRequested ? 'cancelled' : result.stopReason });
   } catch (error) {
     if (isSteer && prevTurn && !prevTurn.finished) {
       rolledBack = true;
@@ -4768,35 +5169,41 @@ async function executeTurn(entry, turn, prompt, { summary = false, isSteer = fal
       return;
     }
     if (!isSteer && turn.res && !turn.res.headersSent) throw error;
-    chat.lastError = shuttingDown
-      ? '因退出工作台导致上次任务中断，点击「重连 CLI」可自动继续刚才的任务。'
-      : (turn.cancelRequested ? '已停止本轮，消息已保留。' : error.message);
-    let turnIncident = null;
-    if (!turn.cancelRequested && !shuttingDown) {
-      const stderrTail = Array.isArray(error.recentStderr) ? error.recentStderr : acp.getRecentStderr().slice(-10);
-      const rawDetail = [error.rawDetail || '', stderrTail.length ? '--- ACP stderr ---\n' + stderrTail.join('\n') : ''].filter(Boolean).join('\n');
-      const httpStatus = error.httpStatus ?? extractUpstreamHttpStatus(error.message + '\n' + rawDetail) ?? 502;
-      turnIncident = incidentLogger.recordIncident({
-        severity: 'error',
-        layer: error.code?.startsWith('AG_ACP_') ? 'acp' : 'server',
-        code: (typeof error.code === 'string' && error.code.startsWith('AG_')) ? error.code : 'AG_TURN_FAILED',
-        httpStatus,
-        upstreamCode: error.rpcCode != null ? `RPC_${error.rpcCode}` : (error.code && !String(error.code).startsWith('AG_') ? String(error.code) : null),
-        message: chat.lastError,
-        rawDetail,
-        stack: error.stack || '',
-        context: {
-          chatId: chat.id,
-          sessionId: entry.sessionId,
-          cwd: chat.cwd,
-          model: turn.modelName || '',
-          thoughtLevel: turn.thoughtLevelName || '',
-          method: error.method || 'session/prompt'
-        }
-      });
+    if (turn.cancelRequested && !shuttingDown) {
+      // User-initiated stop is a normal cancellation, never an error/red dot
+      delete chat.lastError;
+      emit(turn, { type: 'done', reason: 'cancelled' });
+    } else {
+      chat.lastError = shuttingDown
+        ? '因退出工作台导致上次任务中断，点击「重连 CLI」可自动继续刚才的任务。'
+        : error.message;
+      let turnIncident = null;
+      if (!shuttingDown) {
+        const stderrTail = Array.isArray(error.recentStderr) ? error.recentStderr : acp.getRecentStderr().slice(-10);
+        const rawDetail = [error.rawDetail || '', stderrTail.length ? '--- ACP stderr ---\n' + stderrTail.join('\n') : ''].filter(Boolean).join('\n');
+        const httpStatus = error.httpStatus ?? extractUpstreamHttpStatus(error.message + '\n' + rawDetail) ?? 502;
+        turnIncident = incidentLogger.recordIncident({
+          severity: 'error',
+          layer: error.code?.startsWith('AG_ACP_') ? 'acp' : 'server',
+          code: (typeof error.code === 'string' && error.code.startsWith('AG_')) ? error.code : 'AG_TURN_FAILED',
+          httpStatus,
+          upstreamCode: error.rpcCode != null ? `RPC_${error.rpcCode}` : (error.code && !String(error.code).startsWith('AG_') ? String(error.code) : null),
+          message: chat.lastError,
+          rawDetail,
+          stack: error.stack || '',
+          context: {
+            chatId: chat.id,
+            sessionId: entry.sessionId,
+            cwd: chat.cwd,
+            model: turn.modelName || '',
+            thoughtLevel: turn.thoughtLevelName || '',
+            method: error.method || 'session/prompt'
+          }
+        });
+      }
+      emit(turn, { type: 'error', text: chat.lastError, ...(turnIncident ? { incident: turnIncident } : {}) });
+      broadcast({ type: 'turn_error', chatId: chat.id, error: chat.lastError, ...(turnIncident ? { incident: turnIncident } : {}) });
     }
-    emit(turn, { type: 'error', text: chat.lastError, ...(turnIncident ? { incident: turnIncident } : {}) });
-    broadcast({ type: 'turn_error', chatId: chat.id, error: chat.lastError, ...(turnIncident ? { incident: turnIncident } : {}) });
   } finally {
     turn.finished = true;
     clearInterval(turn.pulse);
@@ -4830,8 +5237,6 @@ async function executeTurn(entry, turn, prompt, { summary = false, isSteer = fal
     if (!shuttingDown) delete chat.pending;
     try {
       if (turn.persisted) {
-        const autoColor = evaluateAutoColorTag(chat);
-        if (autoColor && autoColor !== chat.colorTag) chat.colorTag = autoColor;
         save(chat, { touchUpdatedAt: true });
         archiveChat(chat);
       }
@@ -4862,7 +5267,8 @@ async function executeTurn(entry, turn, prompt, { summary = false, isSteer = fal
 
 async function performSteer(entry, prevTurn, { text, attachments, attachmentsMeta, tools = null, toolsMeta = [] }) {
   const targetChat = prevTurn.chat;
-  const prompt = await buildPromptForMessage(targetChat, text, attachments, tools);
+  const memoryTrace = {};
+  const prompt = await buildPromptForMessage(targetChat, text, attachments, tools, memoryTrace);
   const userMsg = { role: 'user', text, time: Date.now(), steered: true };
   if (attachmentsMeta?.length) userMsg.attachmentsMeta = attachmentsMeta;
   if (toolsMeta?.length) userMsg.toolsMeta = toolsMeta;
@@ -4884,6 +5290,7 @@ async function performSteer(entry, prevTurn, { text, attachments, attachmentsMet
     modelName: prevTurn.modelName || '',
     thoughtLevelName: prevTurn.thoughtLevelName || '',
     prevPartial: prevTurn.partial || null,
+    memoryTrace,
     persisted: true
   };
   void executeTurn(entry, nextTurn, prompt, {
@@ -5014,7 +5421,9 @@ async function runQueuedItem(chatId, item) {
     const promptText = item.meta?.fromChatTitle
       ? `[来自其他对话「${item.meta.fromChatTitle}」(ID: ${item.meta.fromChatId || ''}) 的消息]\n${item.text}`
       : item.text;
-    const prompt = await buildPromptForMessage(chat, promptText, item.attachments || [], item.tools || null);
+    const memoryTrace = {};
+    const prompt = await buildPromptForMessage(chat, promptText, item.attachments || [], item.tools || null, memoryTrace);
+    turn.memoryTrace = memoryTrace;
     if (!chat.messages.length && !chat.customTitle) chat.title = buildInstantFallbackTitle(item.text);
     const userMsg = { role: 'user', text: item.text, time: Date.now() };
     if (item.attachmentsMeta?.length) userMsg.attachmentsMeta = item.attachmentsMeta;
@@ -5044,7 +5453,7 @@ async function sendTurn(req, res, chat) {
   const activeTools = normalizeActiveTools(data.tools);
   const toolsMeta = await buildToolsMeta(activeTools);
   const mode = ['queue', 'steer'].includes(data.mode) ? data.mode : 'normal';
-  if (data.summary && !nearLimit(chat)) return json(res, 409, { error: '此会话当前无需接续。' });
+  if (data.summary && !(chat.messages?.length >= 2)) return json(res, 409, { error: '此会话消息过少，暂无需接续。' });
   const entry = await openChat(chat);
 
   if (entry.busy) {
@@ -5113,7 +5522,9 @@ async function sendTurn(req, res, chat) {
       writeDefaultSelection(activeSelection);
     }
     const attachments = await resolveAttachments(chat, data.attachments);
-    const prompt = await buildPromptForMessage(chat, text, attachments, activeTools);
+    const memoryTrace = {};
+    const prompt = await buildPromptForMessage(chat, text, attachments, activeTools, memoryTrace);
+    turn.memoryTrace = memoryTrace;
 
     if (!chat.messages.length && !chat.customTitle) chat.title = buildInstantFallbackTitle(text);
 
@@ -5152,8 +5563,10 @@ const assets = new Map([
   ['/speech-patch.js', ['speech-patch.js', 'application/javascript']],
   ['/icons.js', ['icons.js', 'application/javascript']],
   ['/markdown.js', ['markdown.js', 'application/javascript']],
+  ['/scene4d.js', ['scene4d.js', 'application/javascript']],
   ['/rightbar.js', ['rightbar.js', 'application/javascript']],
   ['/swarm-view.js', ['swarm-view.js', 'application/javascript']],
+  ['/parking-view.js', ['parking-view.js', 'application/javascript']],
   ['/references.js', ['references.js', 'application/javascript']],
   ['/safe-guard.js', ['safe-guard.js', 'application/javascript']],
   ['/liquid-glass.js', ['liquid-glass.js', 'application/javascript']],
@@ -5445,8 +5858,15 @@ const server = createServer(async (req, res) => {
         const real = realpathSync(location);
         const title = String(data.title || basename(real) || real).trim().slice(0, 80);
         addWorkspace.run(real, title, Date.now());
+        const importedChain = getFolderBreadcrumbs(real);
+        const isImportedSub = importedChain.length > 1;
+        const importedParent = isImportedSub ? importedChain[importedChain.length - 2]?.path : null;
+        const scaffold = ensureProjectScaffold(real, { isSubfolder: isImportedSub, parentPath: importedParent });
+        if (isImportedSub && importedChain[0]?.path) {
+          ensureProjectScaffold(importedChain[0].path, { isSubfolder: false });
+        }
         broadcast({ type: 'workspaces_changed' });
-        return json(res, 201, { path: real, title });
+        return json(res, 201, { path: real, title, scaffold });
       }
       if (req.method === 'DELETE') {
         const data = await body(req);
@@ -5485,6 +5905,418 @@ const server = createServer(async (req, res) => {
         const next = { ...cur, ...(data && typeof data === 'object' ? data : {}) };
         setKv.run('preferences', JSON.stringify(next));
         return json(res, 200, { preferences: next });
+      }
+    }
+
+    // --- Memory Cards & Incremental Curation APIs ---
+    const resolveMemoryTargetDir = (rawCwd) => {
+      const s = String(rawCwd || '').trim();
+      if (!s || !isAbsolute(s) || !statSync(s, { throwIfNoEntry: false })?.isDirectory()) {
+        throw new MemoryValidationError('INVALID_CWD', '请提供存在的项目文件夹绝对路径（cwd）。', 400);
+      }
+      const folderPath = realpathSync(s);
+      const local = canonicalLocalWorkspace();
+      if (folderPath === local) {
+        throw new MemoryValidationError('INVALID_CWD', '默认工作区不属于项目目录。', 400);
+      }
+      const allWs = listWorkspacesWithHierarchy();
+      const registered = allWs.some(w => !w.isDefault && (w.path === folderPath || isSubpathOf(folderPath, w.path)));
+      if (!registered && !isProjectManagedDir(folderPath)) {
+        throw new MemoryValidationError('UNREGISTERED_CWD', '目标目录不属于已注册的项目树，拒绝读写。', 403);
+      }
+      const rootProjectPath = getRootProjectPath(folderPath) || folderPath;
+      const chain = getFolderBreadcrumbs(folderPath, allWs);
+      const ancestorFolderPaths = chain.slice(0, -1).map(n => n.path);
+      const scope = computeScopeForDir(folderPath, rootProjectPath);
+      return { folderPath, rootProjectPath, scope, chain, ancestorFolderPaths };
+    };
+
+    const replyMemoryError = (err) => {
+      if (err instanceof MemoryValidationError) {
+        return json(res, err.httpStatus, { error: err.message, code: err.code, ...(err.extra || {}) });
+      }
+      return json(res, 500, { error: err?.message || String(err) });
+    };
+
+    if (path === '/api/memory/pending' && req.method === 'GET') {
+      try {
+        const rawCwd = reqUrl.searchParams.get('cwd') || '';
+        const target = rawCwd ? resolveMemoryTargetDir(rawCwd) : null;
+        const limit = Math.max(1, Math.min(100, Number(reqUrl.searchParams.get('limit')) || 30));
+        const pending = [];
+        for (const m of listChatMetaStmt.all()) {
+          if (!m || !m.messageCount) continue;
+          if ((m.updatedAt || 0) <= (m.lastCuratedAt || 0)) continue;
+          if (target && !isSameOrSubpathOf(m.cwd || '', target.folderPath)) continue;
+          pending.push({
+            id: m.id,
+            title: m.title || '新对话',
+            cwd: m.cwd,
+            archived: Boolean(m.archived),
+            messageCount: m.messageCount,
+            updatedAt: m.updatedAt || 0,
+            lastCuratedAt: m.lastCuratedAt || 0
+          });
+          if (pending.length >= limit) break;
+        }
+        return json(res, 200, {
+          cwd: target?.folderPath || null,
+          scope: target?.scope || null,
+          count: pending.length,
+          chats: pending
+        });
+      } catch (err) {
+        return replyMemoryError(err);
+      }
+    }
+
+    if (path === '/api/memory/cards' && req.method === 'GET') {
+      try {
+        const rawCwd = reqUrl.searchParams.get('cwd') || '';
+        const includeGlobal = reqUrl.searchParams.get('includeGlobal') !== '0';
+        const includeSuperseded = reqUrl.searchParams.get('includeSuperseded') === '1';
+        const filterStatus = list => (includeSuperseded ? list : list.filter(c => c.status === 'active'));
+        const globalCards = includeGlobal ? filterStatus(readMemoryCardsFile(globalMemoryFile, 'global')) : [];
+        if (!rawCwd) {
+          return json(res, 200, { globalCards, projectCards: [], ancestorGuardrails: [] });
+        }
+        const target = resolveMemoryTargetDir(rawCwd);
+        const projectCards = filterStatus(readMemoryCardsFile(getFolderMemoryFile(target.folderPath), target.scope));
+        const ancestorGuardrails = collectAncestorGuardrails({
+          globalMemoryFile,
+          ancestorFolderPaths: target.ancestorFolderPaths,
+          rootProjectPath: target.rootProjectPath
+        });
+        return json(res, 200, {
+          cwd: target.folderPath,
+          scope: target.scope,
+          globalCards,
+          projectCards,
+          ancestorGuardrails
+        });
+      } catch (err) {
+        return replyMemoryError(err);
+      }
+    }
+
+    if (path === '/api/memory/cards' && req.method === 'POST') {
+      try {
+        const data = await body(req);
+        const action = String(data.action || 'upsert').trim();
+        const isGlobalTarget = data.scope === 'global' || data.global === true;
+        const humanConfirmed = data.humanConfirmed === true;
+        const source = String(data.source || '').trim();
+
+        if (isGlobalTarget) {
+          if (action === 'supersede') {
+            const result = supersedeMemoryCard({
+              filePath: globalMemoryFile,
+              scope: 'global',
+              topic: data.topic,
+              isGlobalTarget: true,
+              humanConfirmed,
+              source
+            });
+            return json(res, 200, { ok: true, ...result });
+          }
+          const resolvedTopic = String(data.topic || '').trim() || generateAutoTopic(data.body, data.kind);
+          const result = upsertMemoryCard({
+            filePath: globalMemoryFile,
+            card: {
+              scope: 'global',
+              topic: resolvedTopic,
+              kind: data.kind,
+              body: data.body,
+              sourceChatId: data.sourceChatId || ''
+            },
+            ancestorGuardrails: [],
+            isGlobalTarget: true,
+            humanConfirmed,
+            source
+          });
+          return json(res, 200, { ok: true, ...result });
+        }
+
+        const target = resolveMemoryTargetDir(data.cwd);
+        const filePath = getFolderMemoryFile(target.folderPath);
+        if (action === 'supersede') {
+          const result = supersedeMemoryCard({
+            filePath,
+            scope: target.scope,
+            topic: data.topic,
+            isGlobalTarget: false,
+            humanConfirmed,
+            source
+          });
+          return json(res, 200, { ok: true, ...result });
+        }
+        const ancestorGuardrails = collectAncestorGuardrails({
+          globalMemoryFile,
+          ancestorFolderPaths: target.ancestorFolderPaths,
+          rootProjectPath: target.rootProjectPath
+        });
+        const resolvedTopic = String(data.topic || '').trim() || generateAutoTopic(data.body, data.kind);
+        const result = upsertMemoryCard({
+          filePath,
+          card: {
+            scope: target.scope,
+            topic: resolvedTopic,
+            kind: data.kind,
+            body: data.body,
+            sourceChatId: data.sourceChatId || ''
+          },
+          ancestorGuardrails,
+          isGlobalTarget: false,
+          humanConfirmed,
+          source
+        });
+        return json(res, 200, { ok: true, ...result });
+      } catch (err) {
+        return replyMemoryError(err);
+      }
+    }
+
+    if (path === '/api/memory/curate/preview' && req.method === 'POST') {
+      try {
+        const data = await body(req);
+        const target = resolveMemoryTargetDir(data.cwd);
+        const rawIds = Array.isArray(data.chatIds) ? data.chatIds.map(x => String(x || '').trim()).filter(Boolean) : [];
+        const uniqueIds = [...new Set(rawIds)];
+        if (uniqueIds.length < 1 || uniqueIds.length > 3) {
+          throw new MemoryValidationError('INVALID_CHAT_IDS', '单次整理预览请传入 1–3 个 chatId。', 400);
+        }
+
+        const chats = [];
+        for (const id of uniqueIds) {
+          const row = get.get(id);
+          const c = row ? readChat(row) : null;
+          if (!c) {
+            throw new MemoryValidationError('CHAT_NOT_FOUND', `对话不存在：${id}`, 404);
+          }
+          if (!isSameOrSubpathOf(c.cwd || '', target.rootProjectPath)) {
+            throw new MemoryValidationError('CROSS_PROJECT_DENIED', `对话 ${id} 不属于当前项目树，拒绝跨项目读取。`, 403);
+          }
+          chats.push(c);
+        }
+
+        const existingCards = readMemoryCardsFile(getFolderMemoryFile(target.folderPath), target.scope);
+        const ancestorGuardrails = collectAncestorGuardrails({
+          globalMemoryFile,
+          ancestorFolderPaths: target.ancestorFolderPaths,
+          rootProjectPath: target.rootProjectPath
+        });
+
+        let proposals = Array.isArray(data.proposals) ? data.proposals : null;
+        let extractor = 'provided';
+        if (!proposals) {
+          extractor = 'llm';
+          const promptText = buildCurationLlmPrompt({
+            scope: target.scope,
+            existingCards,
+            ancestorGuardrails,
+            chats
+          });
+          let rawReply = '';
+          try {
+            rawReply = await runHiddenUtilityPrompt(promptText, 25000);
+          } catch (llmErr) {
+            const detail = llmErr?.message || String(llmErr);
+            diagnostics('记忆整理预览调用轻模型失败：' + detail);
+            throw new MemoryValidationError(
+              'CURATE_LLM_FAILED',
+              `记忆整理调用模型失败：${detail}`,
+              503
+            );
+          }
+          const parsed = parseCurationLlmResponse(rawReply);
+          if (!parsed.ok) {
+            diagnostics('记忆整理预览解析失败：' + parsed.reason);
+            throw new MemoryValidationError(
+              'CURATE_LLM_PARSE_FAILED',
+              `记忆整理模型输出无法解析（${parsed.reason}），未生成空 Diff，请重试。`,
+              502
+            );
+          }
+          proposals = parsed.proposals;
+        }
+
+        const diff = buildCurationPreview({
+          scope: target.scope,
+          existingCards,
+          ancestorGuardrails,
+          proposals
+        });
+
+        return json(res, 200, {
+          ok: true,
+          cwd: target.folderPath,
+          scope: target.scope,
+          chatIds: uniqueIds,
+          extractor,
+          diff
+        });
+      } catch (err) {
+        return replyMemoryError(err);
+      }
+    }
+
+    if (path === '/api/memory/curate/apply' && req.method === 'POST') {
+      try {
+        const data = await body(req);
+        const target = resolveMemoryTargetDir(data.cwd);
+        const operations = Array.isArray(data.operations) ? data.operations : [];
+        const rawIds = Array.isArray(data.chatIds) ? data.chatIds.map(x => String(x || '').trim()).filter(Boolean) : [];
+        const uniqueIds = [...new Set(rawIds)];
+
+        for (const id of uniqueIds) {
+          const row = get.get(id);
+          const c = row ? readChat(row) : null;
+          if (!c) throw new MemoryValidationError('CHAT_NOT_FOUND', `对话不存在：${id}`, 404);
+          if (!isSameOrSubpathOf(c.cwd || '', target.rootProjectPath)) {
+            throw new MemoryValidationError('CROSS_PROJECT_DENIED', `对话 ${id} 不属于当前项目树，拒绝跨项目标记。`, 403);
+          }
+        }
+
+        const ancestorGuardrails = collectAncestorGuardrails({
+          globalMemoryFile,
+          ancestorFolderPaths: target.ancestorFolderPaths,
+          rootProjectPath: target.rootProjectPath
+        });
+
+        // Pre-validate all operations before mutating any file (all-or-nothing validation)
+        for (const op of operations) {
+          if (!op || typeof op !== 'object') {
+            throw new MemoryValidationError('INVALID_OPERATION', '存在无效操作项。', 400);
+          }
+          const opAction = String(op.action || 'upsert').trim();
+          const isGlobalOp = op.scope === 'global' || op.global === true;
+          const humanConfirmed = op.humanConfirmed === true;
+          const source = String(op.source || '').trim();
+          if (opAction === 'supersede') {
+            if (isGlobalOp && (source === 'auto' || !humanConfirmed)) {
+              throw new MemoryValidationError('GLOBAL_CONFIRM_REQUIRED', '全局卡片只能由人工确认修改（需显式传入 humanConfirmed: true）。', 403);
+            }
+            continue;
+          }
+          validateCardDraft(
+            {
+              scope: isGlobalOp ? 'global' : target.scope,
+              topic: op.topic,
+              kind: op.kind,
+              body: op.body,
+              sourceChatId: op.sourceChatId || ''
+            },
+            {
+              ancestorGuardrails: isGlobalOp ? [] : ancestorGuardrails,
+              isGlobalTarget: isGlobalOp,
+              humanConfirmed,
+              source
+            }
+          );
+        }
+
+        const results = [];
+        const filePath = getFolderMemoryFile(target.folderPath);
+        for (const op of operations) {
+          const opAction = String(op.action || 'upsert').trim();
+          const isGlobalOp = op.scope === 'global' || op.global === true;
+          const humanConfirmed = op.humanConfirmed === true;
+          const source = String(op.source || '').trim();
+          if (opAction === 'supersede') {
+            results.push(supersedeMemoryCard({
+              filePath: isGlobalOp ? globalMemoryFile : filePath,
+              scope: isGlobalOp ? 'global' : target.scope,
+              topic: op.topic,
+              isGlobalTarget: isGlobalOp,
+              humanConfirmed,
+              source
+            }));
+          } else {
+            results.push(upsertMemoryCard({
+              filePath: isGlobalOp ? globalMemoryFile : filePath,
+              card: {
+                scope: isGlobalOp ? 'global' : target.scope,
+                topic: op.topic,
+                kind: op.kind,
+                body: op.body,
+                sourceChatId: op.sourceChatId || ''
+              },
+              ancestorGuardrails: isGlobalOp ? [] : ancestorGuardrails,
+              isGlobalTarget: isGlobalOp,
+              humanConfirmed,
+              source
+            }));
+          }
+        }
+
+        const markCurated = data.markCurated !== false;
+        const markedChatIds = [];
+        if (markCurated && uniqueIds.length) {
+          const now = Date.now();
+          for (const id of uniqueIds) {
+            const row = get.get(id);
+            const c = row ? readChat(row) : null;
+            const ts = Math.max(now, Number(c?.updatedAt) || 0);
+            markChatCuratedStmt.run(ts, id);
+            markedChatIds.push(id);
+          }
+        }
+
+        if (markedChatIds.length) {
+          if (target?.folderPath) {
+            pruneCurationDraftEntries(target.folderPath, markedChatIds);
+            parkingStatusCache.delete(target.folderPath);
+          }
+          broadcast({ type: 'workspaces_changed' });
+          broadcast({ type: 'chats_changed' });
+        }
+        return json(res, 200, {
+          ok: true,
+          cwd: target.folderPath,
+          scope: target.scope,
+          applied: results.length,
+          results,
+          markedChatIds
+        });
+      } catch (err) {
+        return replyMemoryError(err);
+      }
+    }
+
+    if (path === '/api/memory/curated' && req.method === 'POST') {
+      try {
+        const data = await body(req);
+        const rawIds = Array.isArray(data.chatIds) ? data.chatIds.map(x => String(x || '').trim()).filter(Boolean) : [];
+        const uniqueIds = [...new Set(rawIds)];
+        if (!uniqueIds.length) {
+          throw new MemoryValidationError('INVALID_CHAT_IDS', '请提供至少一个 chatId。', 400);
+        }
+        const now = Date.now();
+        const marked = [];
+        const touchedCwds = new Map();
+        for (const id of uniqueIds) {
+          const row = get.get(id);
+          const c = row ? readChat(row) : null;
+          if (!c) continue;
+          const ts = Math.max(now, Number(c.updatedAt) || 0);
+          markChatCuratedStmt.run(ts, id);
+          marked.push(id);
+          if (c.cwd) {
+            if (!touchedCwds.has(c.cwd)) touchedCwds.set(c.cwd, []);
+            touchedCwds.get(c.cwd).push(id);
+          }
+        }
+        for (const [cwd, cids] of touchedCwds.entries()) {
+          pruneCurationDraftEntries(cwd, cids);
+          parkingStatusCache.delete(cwd);
+        }
+        if (marked.length) {
+          broadcast({ type: 'workspaces_changed' });
+          broadcast({ type: 'chats_changed' });
+        }
+        return json(res, 200, { ok: true, marked });
+      } catch (err) {
+        return replyMemoryError(err);
       }
     }
 
@@ -5658,6 +6490,20 @@ const server = createServer(async (req, res) => {
       return json(res, 200, speech.status());
     }
 
+    if (path === '/api/speech/vocab' && req.method === 'GET') {
+      return json(res, 200, readSpeechVocabData());
+    }
+
+    if (path === '/api/speech/vocab' && req.method === 'PUT') {
+      try {
+        const data = await body(req);
+        const saved = saveSpeechVocabData(data);
+        return json(res, 200, saved);
+      } catch (err) {
+        return json(res, 400, { error: err?.message || '保存语音词表失败。' });
+      }
+    }
+
     if (path === '/api/speech/prepare' && req.method === 'POST') {
       const data = await body(req).catch(() => ({}));
       if (data.cancel === true) {
@@ -5726,6 +6572,326 @@ const server = createServer(async (req, res) => {
       return;
     }
 
+    if (path === '/api/parking/state' && req.method === 'GET') {
+      const targetRaw = (reqUrl.searchParams.get('cwd') || '').trim();
+      if (!targetRaw || !isSafeProjectScaffoldDir(targetRaw)) {
+        return json(res, 200, { managed: false, cwd: targetRaw, title: '', heat: 'calm', total: 0, inboxItems: [], archivedChats: [] });
+      }
+      const target = realpathSync(targetRaw);
+      const classifyFileVehicle = (size, isDir) => {
+        if (isDir) return 'truck';
+        if (size >= 50 * 1024 * 1024) return 'mining';
+        if (size >= 5 * 1024 * 1024) return 'truck';
+        if (size >= 500 * 1024) return 'van';
+        if (size >= 50 * 1024) return 'sedan';
+        return 'sports';
+      };
+      const classifyChatVehicle = (msgCount) => {
+        if (msgCount >= 80) return 'mining';
+        if (msgCount >= 44) return 'truck';
+        if (msgCount >= 24) return 'van';
+        if (msgCount >= 10) return 'sedan';
+        return 'sports';
+      };
+      const inboxItems = [];
+      const inboxDir = join(target, '_inbox');
+      if (statSync(inboxDir, { throwIfNoEntry: false })?.isDirectory()) {
+        try {
+          for (const e of readdirSync(inboxDir, { withFileTypes: true })) {
+            if (e.name.startsWith('.') || INBOX_SYSTEM_FILES.has(e.name)) continue;
+            const full = join(inboxDir, e.name);
+            const st = statSync(full, { throwIfNoEntry: false });
+            if (!st) continue;
+            const size = st.isDirectory() ? 0 : st.size;
+            inboxItems.push({
+              name: e.name,
+              isDir: st.isDirectory(),
+              size,
+              mtime: Math.round(st.mtimeMs),
+              vehicle: classifyFileVehicle(size, st.isDirectory())
+            });
+          }
+        } catch {}
+      }
+      inboxItems.sort((a, b) => b.size - a.size || b.mtime - a.mtime);
+
+      let curationDrafts = {};
+      const draftPath = join(target, '_inbox', 'curation-draft.json');
+      if (statSync(draftPath, { throwIfNoEntry: false })?.isFile()) {
+        try {
+          const parsed = JSON.parse(readFileSync(draftPath, 'utf8'));
+          if (parsed && typeof parsed === 'object') curationDrafts = parsed;
+        } catch {}
+      }
+
+      const archivedChats = [];
+      try {
+        for (const row of listChatMetaStmt.all()) {
+          if (!row || !row.archived) continue;
+          if ((row.cwd || '') !== target) continue;
+          const msgCount = Number(row.messageCount) || 0;
+          if (msgCount <= 0) continue;
+          if ((Number(row.updatedAt) || 0) <= (Number(row.lastCuratedAt) || 0)) continue;
+          const draftEntry = curationDrafts[row.id] || curationDrafts[row.id.slice(0, 8)] || null;
+          const curatedNote = typeof draftEntry === 'string'
+            ? draftEntry.trim().slice(0, 180)
+            : String(draftEntry?.summary || draftEntry?.proposal || '').trim().slice(0, 180);
+          const curatedTarget = typeof draftEntry === 'object' && draftEntry ? String(draftEntry.target || '').trim() : '';
+          const curatedStatus = typeof draftEntry === 'object' && draftEntry ? String(draftEntry.status || '').trim() : '';
+          archivedChats.push({
+            id: row.id,
+            title: row.title || '新对话',
+            messageCount: msgCount,
+            turnCount: Math.max(1, Math.floor(msgCount / 2)),
+            updatedAt: Number(row.updatedAt) || 0,
+            curatedNote,
+            curatedTarget,
+            curatedStatus,
+            vehicle: classifyChatVehicle(msgCount)
+          });
+        }
+      } catch {}
+      archivedChats.sort((a, b) => b.messageCount - a.messageCount || b.updatedAt - a.updatedAt);
+
+      const total = inboxItems.length + archivedChats.length;
+      const heat = total >= 6 ? 'overheat' : total >= 3 ? 'hot' : total >= 1 ? 'warm' : 'calm';
+      parkingStatusCache.set(target, {
+        at: Date.now(),
+        value: { inboxCount: inboxItems.length, pendingArchivedCount: archivedChats.length, total, heat, managed: true }
+      });
+      return json(res, 200, {
+        managed: true,
+        cwd: target,
+        title: basename(target) || target,
+        heat,
+        total,
+        inboxCount: inboxItems.length,
+        pendingArchivedCount: archivedChats.length,
+        inboxItems,
+        archivedChats
+      });
+    }
+
+    if (path === '/api/parking/file-bucket' && req.method === 'POST') {
+      const data = await body(req);
+      const targetRaw = String(data.cwd || '').trim();
+      const name = String(data.name || '').trim();
+      const bucket = String(data.bucket || '').trim();
+      if (!isSafeProjectScaffoldDir(targetRaw)) return json(res, 400, { error: '无效的项目目录。' });
+      if (!name || name.includes('/') || name.includes('\\') || name === '.' || name === '..') {
+        return json(res, 400, { error: '无效的文件名。' });
+      }
+      if (!['docs', 'assets', 'archive'].includes(bucket)) {
+        return json(res, 400, { error: '目标桶仅支持 docs、assets 或 archive。' });
+      }
+      const target = realpathSync(targetRaw);
+      const src = join(target, '_inbox', name);
+      if (!statSync(src, { throwIfNoEntry: false })) return json(res, 404, { error: '停车场中找不到该文件。' });
+      const destDir = join(target, bucket);
+      mkdirSync(destDir, { recursive: true, mode: 0o700 });
+      let finalName = name;
+      let dst = join(destDir, finalName);
+      if (statSync(dst, { throwIfNoEntry: false })) {
+        const ext = extname(name);
+        const stem = ext ? name.slice(0, -ext.length) : name;
+        finalName = `${stem}-${Date.now().toString().slice(-6)}${ext}`;
+        dst = join(destDir, finalName);
+      }
+      movePathSafe(src, dst);
+      const nowStr = new Date().toISOString().slice(0, 16).replace('T', ' ');
+      const relDst = `${bucket}/${finalName}`;
+      const bucketLabel = bucket === 'docs' ? '正式文档' : bucket === 'assets' ? '正式素材' : '冷底稿';
+      try {
+        const idxPath = join(target, '_INDEX.md');
+        const idxExists = statSync(idxPath, { throwIfNoEntry: false })?.isFile();
+        const idxHeader = idxExists ? '' : `# ${basename(target)} 统一资产索引\n\n| 名称 | 归属 | 路径 | 登记时间 |\n| :--- | :--- | :--- | :--- |\n`;
+        writeFileSync(idxPath, `${idxHeader}| ${finalName} | ${bucketLabel} | [${relDst}](${relDst}) | ${nowStr} |\n`, { flag: 'a', mode: 0o600 });
+      } catch {}
+      try {
+        const logPath = join(target, '_inbox', 'tidy-log.md');
+        writeFileSync(logPath, `- ${nowStr} | \`_inbox/${name}\` -> \`${relDst}\` (${bucketLabel})\n`, { flag: 'a', mode: 0o600 });
+      } catch {}
+      parkingStatusCache.delete(target);
+      broadcast({ type: 'chats_changed' });
+      return json(res, 200, { ok: true, from: `_inbox/${name}`, to: relDst });
+    }
+
+    if (path === '/api/parking/dismiss-chats' && req.method === 'POST') {
+      const data = await body(req);
+      const targetRaw = String(data.cwd || '').trim();
+      if (!isSafeProjectScaffoldDir(targetRaw)) return json(res, 400, { error: '无效的项目目录。' });
+      const target = realpathSync(targetRaw);
+      const now = Date.now();
+      const ids = Array.isArray(data.chatIds) ? data.chatIds.map(x => String(x || '').trim()).filter(Boolean) : [];
+      const dismissedIds = [];
+      let count = 0;
+      if (data.all === true) {
+        for (const row of listChatMetaStmt.all()) {
+          if (!row || !row.archived || (row.cwd || '') !== target) continue;
+          if ((Number(row.messageCount) || 0) <= 0) continue;
+          if ((Number(row.updatedAt) || 0) <= (Number(row.lastCuratedAt) || 0)) continue;
+          const ts = Math.max(now, Number(row.updatedAt) || 0);
+          markChatCuratedStmt.run(ts, row.id);
+          dismissedIds.push(row.id);
+          count++;
+        }
+      } else {
+        for (const id of ids) {
+          const row = get.get(id);
+          const c = row ? readChat(row) : null;
+          if (!c || (c.cwd || '') !== target) continue;
+          const ts = Math.max(now, Number(c.updatedAt) || 0);
+          markChatCuratedStmt.run(ts, id);
+          dismissedIds.push(id);
+          count++;
+        }
+      }
+      pruneCurationDraftEntries(target, dismissedIds);
+      parkingStatusCache.delete(target);
+      broadcast({ type: 'chats_changed' });
+      return json(res, 200, { ok: true, count });
+    }
+
+    if (path === '/api/parking/export' && req.method === 'GET') {
+      const targetRaw = (reqUrl.searchParams.get('cwd') || '').trim();
+      if (!targetRaw || !isSafeProjectScaffoldDir(targetRaw)) {
+        return json(res, 400, { error: '无效的项目目录。' });
+      }
+      const target = realpathSync(targetRaw);
+      const chain = getFolderBreadcrumbs(target);
+      const breadcrumbsText = chain.map(b => b.title).join(' / ') || basename(target);
+      const isSub = chain.length > 1;
+      const fmtSize = (n) => n >= 1024 * 1024 ? `${(n / (1024 * 1024)).toFixed(1)} MB` : n >= 1024 ? `${Math.round(n / 1024)} KB` : `${n} B`;
+      const fmtTime = (ms) => ms ? new Date(ms).toISOString().slice(0, 16).replace('T', ' ') : '-';
+
+      const classifyFileVehicle = (size, isDir) => isDir ? '重型大货车' : size >= 50 * 1024 * 1024 ? '巨型矿卡' : size >= 5 * 1024 * 1024 ? '重型大货车' : size >= 500 * 1024 ? '厢式货车' : size >= 50 * 1024 ? '复古轿车' : '迷你跑车';
+      const classifyChatVehicle = (m) => m >= 80 ? '巨型矿卡' : m >= 44 ? '重型大货车' : m >= 24 ? '厢式货车' : m >= 10 ? '复古轿车' : '迷你跑车';
+
+      const inboxItems = [];
+      const inboxDir = join(target, '_inbox');
+      if (statSync(inboxDir, { throwIfNoEntry: false })?.isDirectory()) {
+        try {
+          for (const e of readdirSync(inboxDir, { withFileTypes: true })) {
+            if (e.name.startsWith('.') || INBOX_SYSTEM_FILES.has(e.name)) continue;
+            const full = join(inboxDir, e.name);
+            const st = statSync(full, { throwIfNoEntry: false });
+            if (!st) continue;
+            const size = st.isDirectory() ? 0 : st.size;
+            inboxItems.push({ name: e.name, isDir: st.isDirectory(), size, mtime: st.mtimeMs, full, vehicle: classifyFileVehicle(size, st.isDirectory()) });
+          }
+        } catch {}
+      }
+      inboxItems.sort((a, b) => b.size - a.size || b.mtime - a.mtime);
+
+      const archivedChats = [];
+      let totalActiveChats = 0;
+      let totalArchivedChats = 0;
+      for (const row of listChatMetaStmt.all()) {
+        if (!row || (row.cwd || '') !== target) continue;
+        if (row.archived) {
+          totalArchivedChats++;
+          const msgCount = Number(row.messageCount) || 0;
+          if (msgCount > 0 && (Number(row.updatedAt) || 0) > (Number(row.lastCuratedAt) || 0)) {
+            archivedChats.push({
+              id: row.id,
+              title: row.title || '新对话',
+              messageCount: msgCount,
+              turnCount: Math.max(1, Math.floor(msgCount / 2)),
+              updatedAt: Number(row.updatedAt) || 0,
+              archiveFile: join(target, '对话记录', `${row.id}.md`),
+              vehicle: classifyChatVehicle(msgCount)
+            });
+          }
+        } else {
+          totalActiveChats++;
+        }
+      }
+      archivedChats.sort((a, b) => b.messageCount - a.messageCount || b.updatedAt - a.updatedAt);
+
+      const totalPending = inboxItems.length + archivedChats.length;
+      const heat = totalPending >= 6 ? '红温冒烟 (overheat)' : totalPending >= 3 ? '偏热 (hot)' : totalPending >= 1 ? '微温 (warm)' : '冷静 (calm)';
+
+      const agentsFile = join(target, 'AGENTS.md');
+      const agentsLines = statSync(agentsFile, { throwIfNoEntry: false })?.isFile()
+        ? readFileSync(agentsFile, 'utf8').split(/\r?\n/).length
+        : 0;
+      const checkDir = (rel) => statSync(join(target, rel), { throwIfNoEntry: false })?.isDirectory() ? '存在' : '缺失';
+      const idxFile = join(target, '_INDEX.md');
+      const idxContent = statSync(idxFile, { throwIfNoEntry: false })?.isFile()
+        ? readFileSync(idxFile, 'utf8').trim()
+        : '';
+      const tidyLogFile = join(target, '_inbox', 'tidy-log.md');
+      const tidyLogTail = statSync(tidyLogFile, { throwIfNoEntry: false })?.isFile()
+        ? readFileSync(tidyLogFile, 'utf8').trim().split(/\r?\n/).slice(-20).join('\n')
+        : '';
+
+      const contractRows = [];
+      for (const node of chain) {
+        const cDir = join(node.path, 'docs', 'contracts');
+        if (!statSync(cDir, { throwIfNoEntry: false })?.isDirectory()) continue;
+        try {
+          for (const e of readdirSync(cDir, { withFileTypes: true })) {
+            if (!e.isFile() || e.name.startsWith('.')) continue;
+            const full = join(cDir, e.name);
+            const st = statSync(full, { throwIfNoEntry: false });
+            contractRows.push(`| ${node.title} | ${e.name} | ${fmtTime(st?.mtimeMs)} | \`${full}\` |`);
+          }
+        } catch {}
+      }
+
+      const md = [
+        `# 停车场完整状态报告 · ${basename(target)}`,
+        '',
+        `- **生成时间**：${new Date().toISOString()}`,
+        `- **项目层级**：${breadcrumbsText}（${isSub ? '子部门' : '顶层总部'}）`,
+        `- **绝对路径**：\`${target}\``,
+        `- **当前热度**：${heat}（待处理 ${totalPending} 项：\`_inbox/\` ${inboxItems.length} 项 + 待过目归档对话 ${archivedChats.length} 条）`,
+        `- **对话总览**：活跃 ${totalActiveChats} 条 / 已归档 ${totalArchivedChats} 条`,
+        '',
+        '## 1. 目录骨架现状',
+        '',
+        '| 组件 | 状态 | 备注 |',
+        '| :--- | :--- | :--- |',
+        `| \`AGENTS.md\` | ${agentsLines ? '存在' : '缺失'} | ${agentsLines ? `${agentsLines} 行` : '-'} |`,
+        `| \`_inbox/\`（停车场） | ${checkDir('_inbox')} | 待归位 ${inboxItems.length} 项 |`,
+        `| \`docs/\`（正式文档） | ${checkDir('docs')} | 契约目录 \`docs/contracts/\`: ${checkDir('docs/contracts')} |`,
+        `| \`assets/\`（正式素材） | ${checkDir('assets')} | - |`,
+        `| \`archive/\`（冷底稿） | ${checkDir('archive')} | - |`,
+        `| \`对话记录/\`（原始镜像） | ${checkDir('对话记录')} | 系统自动维护 |`,
+        `| \`_INDEX.md\`（统一索引） | ${idxContent ? '存在' : '尚未生成'} | ${idxContent ? `${idxContent.length} 字符` : '-'} |`,
+        '',
+        `## 2. 停车场待归位文件（\`_inbox/\`，共 ${inboxItems.length} 项）`,
+        '',
+        inboxItems.length
+          ? ['| 文件名 | 车型 | 类型/体积 | 修改时间 | 绝对路径 |', '| :--- | :--- | :--- | :--- | :--- |',
+             ...inboxItems.map(f => `| ${f.name} | ${f.vehicle} | ${f.isDir ? '目录' : fmtSize(f.size)} | ${fmtTime(f.mtime)} | \`${f.full}\` |`)].join('\n')
+          : '（空）',
+        '',
+        `## 3. 新归档待过目对话（共 ${archivedChats.length} 条）`,
+        '',
+        archivedChats.length
+          ? ['| 标题 | 车型 | 轮数 / 条数 | 更新时间 | 归档文件路径 |', '| :--- | :--- | :--- | :--- | :--- |',
+             ...archivedChats.map(c => `| ${c.title} | ${c.vehicle} | ${c.turnCount} 轮 (${c.messageCount} 条) | ${fmtTime(c.updatedAt)} | \`${c.archiveFile}\` |`)].join('\n')
+          : '（无待过目归档对话）',
+        '',
+        '## 4. 共享契约清单（`docs/contracts/`）',
+        '',
+        contractRows.length
+          ? ['| 所属层级 | 契约文件 | 更新时间 | 绝对路径 |', '| :--- | :--- | :--- | :--- |', ...contractRows].join('\n')
+          : '（暂无共享契约文件）',
+        '',
+        '## 5. 统一资产索引（`_INDEX.md`）',
+        '',
+        idxContent ? idxContent.slice(0, 4000) : '（暂无内容）',
+        '',
+        '## 6. 最近搬移回退日志（`_inbox/tidy-log.md`）',
+        '',
+        tidyLogTail ? '```text\n' + tidyLogTail + '\n```' : '（暂无记录）'
+      ].join('\n');
+
+      return json(res, 200, { ok: true, markdown: md, totalPending });
+    }
+
     if (path === '/api/projects/overview' && req.method === 'GET') {
       const targetRaw = (reqUrl.searchParams.get('path') || '').trim();
       if (!targetRaw || !isAbsolute(targetRaw) || !statSync(targetRaw, { throwIfNoEntry: false })?.isDirectory()) {
@@ -5748,6 +6914,7 @@ const server = createServer(async (req, res) => {
 
       const directChats = [];
       const archivedChats = [];
+      let pendingArchivedCount = 0;
       let totalChats = 0;
       let indexedMessages = 0;
       const chatCountByFolder = new Map();
@@ -5756,6 +6923,9 @@ const server = createServer(async (req, res) => {
         const cPath = row.cwd || localCwd;
         if (!isSameOrSubpathOf(cPath, target)) continue;
         if (row.archived) {
+          if (cPath === target && (Number(row.messageCount) || 0) > 0 && (Number(row.updatedAt) || 0) > (Number(row.lastCuratedAt) || 0)) {
+            pendingArchivedCount++;
+          }
           try {
             const item = plainFromMeta(JSON.parse(row.summaryJson));
             const relSub = cPath === target ? '' : relative(target, cPath);
@@ -5818,6 +6988,28 @@ const server = createServer(async (req, res) => {
       } catch {}
       folderFiles.sort((a, b) => b.mtime - a.mtime);
 
+      let inboxCount = 0;
+      const inboxDir = join(target, '_inbox');
+      if (statSync(inboxDir, { throwIfNoEntry: false })?.isDirectory()) {
+        try {
+          for (const e of readdirSync(inboxDir, { withFileTypes: true })) {
+            if (e.name.startsWith('.') || INBOX_SYSTEM_FILES.has(e.name)) continue;
+            inboxCount++;
+          }
+        } catch {}
+      }
+      let contractCount = 0;
+      const contractsDir = join(target, 'docs', 'contracts');
+      if (statSync(contractsDir, { throwIfNoEntry: false })?.isDirectory()) {
+        try {
+          for (const e of readdirSync(contractsDir, { withFileTypes: true })) {
+            if (e.isFile() && !e.name.startsWith('.')) contractCount++;
+          }
+        } catch {}
+      }
+      const indexStat = statSync(join(target, '_INDEX.md'), { throwIfNoEntry: false });
+      const hasIndex = Boolean(indexStat?.isFile() && indexStat.size > 0);
+
       return json(res, 200, {
         folder: node,
         breadcrumbs,
@@ -5833,7 +7025,11 @@ const server = createServer(async (req, res) => {
           totalChats,
           archivedChats: archivedChats.length,
           subfolderCount: subfolders.length,
-          indexedMessages
+          indexedMessages,
+          inboxCount,
+          pendingArchivedCount,
+          contractCount,
+          hasIndex
         }
       });
     }
@@ -5914,6 +7110,7 @@ const server = createServer(async (req, res) => {
           continue;
         }
         current.archived = true;
+        quarantineSensitiveOnArchive(current);
         save(current);
         archivedCount++;
       }
@@ -6143,8 +7340,38 @@ const server = createServer(async (req, res) => {
         }
       }
       addWorkspace.run(realDest, basename(realDest) || realDest, Date.now());
+      let memorySync = { rewrittenFiles: [], guardrailConflicts: [] };
+      let scaffold = { ok: false, created: [], depth: 0, depthWarning: '' };
+      try {
+        const newRootProj = getRootProjectPath(realDest);
+        const newChain = getFolderBreadcrumbs(realDest);
+        const newAncestorPaths = newChain.slice(0, -1).map(n => n.path);
+        const isNowSub = Boolean(newRootProj && realDest !== newRootProj);
+        scaffold = ensureProjectScaffold(realDest, {
+          isSubfolder: isNowSub,
+          parentPath: isNowSub ? newAncestorPaths[newAncestorPaths.length - 1] || dirname(realDest) : null
+        });
+        if (isNowSub && newRootProj) {
+          ensureProjectScaffold(newRootProj, { isSubfolder: false });
+        }
+        memorySync = recomputeMovedMemoryScopes({
+          movedRootDir: realDest,
+          newRootProjectPath: newRootProj || realDest,
+          globalMemoryFile,
+          newAncestorPaths
+        });
+      } catch (err) {
+        diagnostics('移动项目后重算记忆卡片 scope 失败：' + (err?.message || err));
+      }
       broadcast({ type: 'chats_changed' });
-      return json(res, 200, { ok: true, oldPath: srcPath, newPath: realDest, movedChats: affectedIds.length });
+      return json(res, 200, {
+        ok: true,
+        oldPath: srcPath,
+        newPath: realDest,
+        movedChats: affectedIds.length,
+        memorySync,
+        scaffold
+      });
     }
 
     if (path === '/api/projects' && req.method === 'POST') {
@@ -6171,12 +7398,15 @@ const server = createServer(async (req, res) => {
       const cwd = join(baseDir, name);
       if (statSync(cwd, { throwIfNoEntry: false })) throw Error('该文件夹已经存在。');
       mkdirSync(cwd, { mode: 0o700 });
-      const defaultRuleText = parentPath
-        ? `本目录是「${basename(parentPath)}」的子文件夹，自动继承上级项目规则。可在此补充本子目录专属要求。`
-        : '在此填写本项目的工作要求。';
-      const rulesContent = '# ' + name + (parentPath ? ' 子文件夹规则' : ' 项目规则') + '\n\n' + String(data.rules || defaultRuleText) + '\n';
-      writeFileSync(join(cwd, 'AGENTS.md'), rulesContent, { mode: 0o600, flag: 'wx' });
-      mkdirSync(join(cwd, '对话记录'), { mode: 0o700 });
+      const scaffold = ensureProjectScaffold(cwd, {
+        isSubfolder: Boolean(parentPath),
+        parentPath,
+        customRules: data.rules || ''
+      });
+      if (parentPath) {
+        const rootProj = getRootProjectPath(parentPath) || parentPath;
+        ensureProjectScaffold(rootProj, { isSubfolder: false });
+      }
 
       const color = PROJECT_COLORS.has(data.color)
         ? data.color
@@ -6206,7 +7436,8 @@ const server = createServer(async (req, res) => {
       return json(res, 201, {
         ...(createdChat || {}),
         workspace: { path: cwd, title: name, parentPath, color, isProject: true, memoryEnabled: true },
-        chat: createdChat
+        chat: createdChat,
+        scaffold
       });
     }
 
@@ -6222,7 +7453,10 @@ const server = createServer(async (req, res) => {
       for (const id of ids) {
         const current = readChat(get.get(id));
         if (!current) { missing.push(id); continue; }
-        if (hasArchive) current.archived = data.archived;
+        if (hasArchive) {
+          current.archived = data.archived;
+          if (data.archived === true) quarantineSensitiveOnArchive(current);
+        }
         if (hasPin) current.pinned = data.pinned;
         const activeTurn = current.remote ? active.get(current.remote) : null;
         if (activeTurn?.chat && activeTurn.chat.id === current.id) {
@@ -6974,7 +8208,7 @@ const server = createServer(async (req, res) => {
       const result = await new Promise((resolve) => {
         const proc = spawn('/bin/zsh', ['-lc', command], {
           cwd: chat.cwd,
-          env: { ...process.env, PATH: `${process.env.HOME || ''}/.local/bin:/opt/homebrew/bin:/usr/local/bin:` + (process.env.PATH || '/usr/bin:/bin') }
+          env: { ...process.env, PATH: USER_PATH }
         });
         let stdout = '', stderr = '', truncated = false;
         const limit = 200 * 1024;
@@ -7092,12 +8326,14 @@ const server = createServer(async (req, res) => {
         const resumeTools = restoreActiveToolsFromMeta(resumeTask.userMsg.toolsMeta);
         const resumeText = buildResumePromptText(resumeTask);
         let prompt;
+        const memoryTrace = {};
         try {
-          prompt = await buildPromptForMessage(chat, resumeText, resumeAttachments, resumeTools);
+          prompt = await buildPromptForMessage(chat, resumeText, resumeAttachments, resumeTools, memoryTrace);
         } catch {
           // If an earlier @file reference was moved/deleted meanwhile, fallback without file-ref expansion
-          prompt = await buildPromptForMessage(chat, resumeText.replace(/@\{[^}\n]+\}/g, ''), resumeAttachments, resumeTools);
+          prompt = await buildPromptForMessage(chat, resumeText.replace(/@\{[^}\n]+\}/g, ''), resumeAttachments, resumeTools, memoryTrace);
         }
+        turn.memoryTrace = memoryTrace;
         chat.pending = process.pid;
         delete chat.lastError;
         save(chat, { touchUpdatedAt: true });
@@ -7149,6 +8385,7 @@ const server = createServer(async (req, res) => {
       let cwdFallback = false;
       if (hasArchive) {
         current.archived = data.archived;
+        if (data.archived === true) quarantineSensitiveOnArchive(current);
         // When unarchiving, if original folder no longer exists on disk, gracefully restore into default workspace.
         if (data.archived === false) {
           const existsDir = Boolean(current.cwd && statSync(current.cwd, { throwIfNoEntry: false })?.isDirectory());
@@ -7173,8 +8410,6 @@ const server = createServer(async (req, res) => {
         const nextColor = data.colorTag === null ? '' : normalizeChatColorTag(data.colorTag);
         if (nextColor) current.colorTag = nextColor;
         else delete current.colorTag;
-        // User manually picked or cleared a color: lock it permanently against auto-coloring
-        current.colorTagLocked = true;
       }
       if (hasTopicSummary) {
         const cleanSum = data.topicSummary === null ? '' : normalizeTopicSummary(data.topicSummary);
@@ -7203,7 +8438,6 @@ const server = createServer(async (req, res) => {
         if (hasColorTag) {
           if (current.colorTag) activeTurn.chat.colorTag = current.colorTag;
           else delete activeTurn.chat.colorTag;
-          activeTurn.chat.colorTagLocked = true;
         }
         if (hasTopicSummary || hasResetTopics) {
           activeTurn.chat.topicSummary = current.topicSummary;

@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   cleanSpeechTranscript,
+  sanitizeSpeechVocabInput,
   parseRefinePatchResponse,
   applySpeechPatches,
   computeSpeechRefineTimeoutMs
@@ -180,4 +181,26 @@ test('spoken punctuation: Stage 2 JSON patch response cleanly converts dictated 
   assert.equal(res.mode, 'patch');
   assert.equal(res.text, '明天开会，记得带电脑。注意：一、二？');
   assert.equal(res.patches.length, 5);
+});
+
+test('spoken file extensions: converts 点json / 点MD文件 -> .json / .MD文件 without harming 重点/有点', () => {
+  assert.equal(cleanSpeechTranscript('打开package点json文件'), '打开package.json文件');
+  assert.equal(cleanSpeechTranscript('帮我改一下点json'), '帮我改一下.json');
+  assert.equal(cleanSpeechTranscript('看下这个点MD文件'), '看下这个.MD文件');
+  assert.equal(cleanSpeechTranscript('新建readme点 m d'), '新建readme.md');
+  assert.equal(cleanSpeechTranscript('检查voice点js和tokens点css'), '检查voice.js和tokens.css');
+  // Must NOT alter normal Chinese words ending in 点
+  assert.equal(cleanSpeechTranscript('重点json格式和有点js基础'), '重点json格式和有点js基础');
+  assert.equal(cleanSpeechTranscript('点一下JSON按钮'), '点一下JSON按钮');
+});
+
+test('expanded tech terms & custom vocab hot-reload fixes', () => {
+  assert.equal(cleanSpeechTranscript('用 a gent 查一下 antig gravityity 和 deep secret'), '用 Agent 查一下 Antigravity 和 DeepSeek');
+  assert.equal(cleanSpeechTranscript('打开 c l i 读取 j s o n'), '打开 CLI 读取 JSON');
+  const sanitized = sanitizeSpeechVocabInput({
+    terms: ['Agent', 'agent', ' Token ', ''],
+    fixes: { ' 托肯 ': ' token ', 'same': 'same', '': 'x' }
+  });
+  assert.deepEqual(sanitized.terms, ['Agent', 'Token']);
+  assert.deepEqual(sanitized.fixes, { '托肯': 'token' });
 });

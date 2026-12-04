@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>DSH Antigravity Mode v2.3.0 · 在线展示馆</title>
+  <title>DSH Antigravity Mode v3.0.0 · 像素停车场 × 蜂群双引擎展示馆</title>
   <style>
     :root {
       --bg: #0b0d12;
@@ -324,6 +324,66 @@
     }
     .code-box pre { margin: 0; white-space: pre-wrap; }
     footer { border-top: 1px solid var(--border); padding: 28px 0 44px; text-align: center; color: var(--muted); font-size: 13px; }
+
+    /* Pixel Parking & v3.0.0 Twin Engines Showcase */
+    .pk-banner-card {
+      background: var(--surface); border: 1px solid var(--border); border-radius: 20px;
+      overflow: hidden; box-shadow: var(--shadow); margin-bottom: 18px;
+    }
+    .pk-banner-card img { width: 100%; display: block; }
+    .pk-banner-cap {
+      padding: 12px 18px; border-top: 1px solid var(--border); background: var(--surface-2);
+      font-size: 13px; color: var(--muted); display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px;
+    }
+    .pk-table-wrap {
+      overflow-x: auto; border: 1px solid var(--border); border-radius: 16px;
+      background: var(--surface); box-shadow: var(--shadow); margin: 18px 0;
+    }
+    .pk-table { width: 100%; border-collapse: collapse; font-size: 13px; min-width: 640px; }
+    .pk-table th, .pk-table td { padding: 12px 14px; border-bottom: 1px solid var(--border); text-align: left; vertical-align: top; }
+    .pk-table th { background: var(--surface-2); font-weight: 700; font-size: 12.5px; color: var(--text); }
+    .pk-table tr:last-child td { border-bottom: none; }
+    .pk-table td.pk-hl { background: color-mix(in srgb, var(--accent) 7%, transparent); color: var(--text); font-weight: 500; }
+    .pk-metric-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 12px; margin: 18px 0; }
+    .pk-metric {
+      background: var(--surface); border: 1px solid var(--border); border-radius: 16px; padding: 15px 16px; box-shadow: var(--shadow);
+    }
+    .pk-metric .num { font-size: 24px; font-weight: 800; letter-spacing: -0.02em; color: var(--accent); }
+    .pk-metric .label { font-weight: 700; font-size: 13.5px; margin-top: 4px; }
+    .pk-metric .sub { font-size: 12px; color: var(--muted); margin-top: 4px; line-height: 1.45; }
+    .pk-split {
+      display: grid; grid-template-columns: 1.08fr 0.92fr; gap: 16px; align-items: stretch; margin: 18px 0;
+    }
+    @media (max-width: 860px) { .pk-split { grid-template-columns: 1fr; } }
+    .pk-panel {
+      background: var(--surface); border: 1px solid var(--border); border-radius: 18px;
+      padding: 16px; box-shadow: var(--shadow); display: flex; flex-direction: column; gap: 12px; justify-content: space-between;
+    }
+    .pk-chip-row { display: flex; flex-wrap: wrap; gap: 6px; }
+    .pk-chip {
+      cursor: pointer; border: 1px solid var(--border); background: var(--surface-2); color: var(--muted);
+      padding: 5px 11px; border-radius: 999px; font-size: 12px; font-weight: 600; transition: all 0.16s ease;
+    }
+    .pk-chip.active, .pk-chip:hover { color: var(--text); border-color: var(--accent); background: var(--accent-soft); }
+    .pk-chip.is-danger.active { color: var(--red); border-color: var(--red); background: var(--red-soft); }
+    .pk-status-box {
+      background: var(--bg); border: 1px solid var(--border); border-radius: 12px; padding: 12px 14px; font-size: 12.8px;
+    }
+    .pk-action-bar { display: flex; flex-wrap: wrap; gap: 8px; }
+    .pk-btn-release { border-color: color-mix(in srgb, var(--green) 40%, var(--border)); color: var(--green); }
+    .pk-btn-crush { border-color: color-mix(in srgb, var(--accent) 45%, var(--border)); background: var(--accent-soft); color: var(--accent); }
+    .v3-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(290px, 1fr)); gap: 14px; margin: 18px 0; }
+    .v3-card {
+      background: var(--surface); border: 1px solid var(--border); border-radius: 16px; padding: 16px; box-shadow: var(--shadow);
+    }
+    .v3-card h3 { margin: 8px 0 6px; font-size: 15px; }
+    .v3-card p { margin: 0; font-size: 12.8px; color: var(--muted); line-height: 1.55; }
+    .pk-standalone-banner {
+      background: linear-gradient(135deg, color-mix(in srgb, var(--accent) 14%, var(--surface)), color-mix(in srgb, var(--green) 10%, var(--surface)));
+      border: 1px solid color-mix(in srgb, var(--accent) 35%, var(--border));
+      border-radius: 18px; padding: 18px 20px; display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 14px;
+      margin-top: 18px;
+    }
   </style>
 </head>
 <body>
@@ -331,12 +391,13 @@
     <div class="nav-inner">
       <div class="brand">
         <span>✦ DSH Antigravity Mode</span>
-        <span class="pill">v2.3.0</span>
+        <span class="pill">v3.0.0</span>
       </div>
       <nav class="nav-links">
+        <a href="#parking">像素停车场</a>
         <a href="#management">低负担管理</a>
         <a href="#highlights">核心体验</a>
-        <a href="#museum">44 项细节</a>
+        <a href="#museum">50 项细节</a>
         <a href="#gallery">实机动图</a>
         <a href="#install">安装方式</a>
       </nav>
@@ -349,20 +410,216 @@
 
   <main class="wrap">
     <section class="hero">
-      <span class="pill">macOS · DeepSeek Harness 无损新模式 · GPL-3.0 开源</span>
+      <span class="pill">macOS · DeepSeek Harness 无损新模式 · 蜂群 × 像素停车场双引擎 · GPL-3.0 开源</span>
       <h1>替你理顺一切对话与数据<br />降低大脑负担的 macOS AI 工作台</h1>
-      <p>围绕「秩序与低认知负担」持续打磨：自动分类前缀与智能配色、悬停定位卡、双层置顶、0.01 秒冷启动与 92.1% 真实缓存命中。零 npm 依赖，不改 DSH 本体，数据 100% 留在本地。</p>
+      <p>v3.0.0 重磅推出与蜂群完全平级的「像素停车场」双引擎、归档 8 类高危凭据自动脱敏保险箱、3D/4D 交互舞台与一键无感上下文交接。零 npm 依赖，不改 DSH 本体，数据 100% 留在本地。</p>
       <div style="display:flex;justify-content:center;gap:10px;flex-wrap:wrap;">
-        <a class="btn btn-primary" href="#management">🧭 了解管理体系</a>
+        <a class="btn btn-primary" href="#parking">🚗 探索像素停车场</a>
+        <a class="btn" href="#management">🧭 了解管理体系</a>
         <a class="btn" href="#highlights">✨ 体验核心交互</a>
-        <a class="btn" href="#museum">🧩 浏览 44 项细节</a>
+        <a class="btn" href="#museum">🧩 浏览 50 项细节</a>
       </div>
 
       <div class="kpi-grid">
-        <div class="kpi"><div class="num">0 负担</div><div class="label">自动归类与低记忆管理</div><div class="sub">自动前缀、智能配色、悬停定位卡、双层置顶、错发一键转交</div></div>
+        <div class="kpi"><div class="num">双引擎</div><div class="label">蜂群并行 × 像素停车场整理</div><div class="sub">5 级车型、4 档热度预警、放行与液压砸扁回收，仅提炼 5% 核心经验</div></div>
         <div class="kpi"><div class="num">92.1%</div><div class="label">全库真实缓存命中率</div><div class="sub">6.20 亿输入中 5.71 亿走缓存；同轮调工具 97.1%</div></div>
         <div class="kpi"><div class="num">-96%</div><div class="label">聊天库体积极致瘦身</div><div class="sub">650MB 压至 24MB，误删文件也能救回定稿</div></div>
-        <div class="kpi"><div class="num">0.01s</div><div class="label">百兆长对话重启秒开</div><div class="sub">实测 ~14ms 冷启动，聊上百轮依然顺滑不转圈</div></div>
+        <div class="kpi"><div class="num">0.01s</div><div class="label">百兆长对话重启秒开</div><div class="sub">实测 ~14ms 冷启动；归档自动拦截 8 类高危凭据进保险箱</div></div>
+      </div>
+    </section>
+
+    <!-- SECTION -1: Pixel Parking Twin Engine Showcase (v3.0.0) -->
+    <section id="parking">
+      <div class="sec-head">
+        <div>
+          <span class="pill" style="margin-bottom:8px;">v3.0.0 重大更新 · 与蜂群完全平级</span>
+          <h2>🚗 像素停车场：从混乱堆积到 5% 精华沉淀</h2>
+          <p>蜂群负责多线程并行干活，像素停车场负责把散落资料和聊完的对话自动理顺——无用噪音直接放行，真正值钱的经验砸碎提炼成可复用知识</p>
+        </div>
+      </div>
+
+      <div class="pk-banner-card">
+        <img src="./assets/parking/twin-engines-swarm-vs-parking.png" alt="蜂群并行引擎与像素停车场双引擎平级对比" />
+        <div class="pk-banner-cap">
+          <span><b>双引擎平级坐镇</b>：顶栏左侧「像素蜜蜂（蜂群）」并行推进任务 · 顶栏右侧「像素小车（停车场）」守护秩序与知识回收</span>
+          <span class="live-badge">一攻一守 · 零脑力负担</span>
+        </div>
+      </div>
+
+      <div class="pk-table-wrap">
+        <table class="pk-table">
+          <thead>
+            <tr>
+              <th>对比维度</th>
+              <th>🐝 蜂群引擎（Swarm）</th>
+              <th>🚗 像素停车场（Pixel Parking）</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td><b>核心定位</b></td>
+              <td>多线程并行干活，把大任务拆给多角色加速交付</td>
+              <td class="pk-hl">自动把散落暂存文件与已归档对话理顺、清场与提炼沉淀</td>
+            </tr>
+            <tr>
+              <td><b>视觉隐喻</b></td>
+              <td>黄金蜂巢与工蜂协同实时看板</td>
+              <td class="pk-hl">16-bit 复古实景停车场（绿树路灯、道闸与知识回收厂）</td>
+            </tr>
+            <tr>
+              <td><b>核心闭环</b></td>
+              <td>分片派单、共享留言板、透明进度</td>
+              <td class="pk-hl">「放行」穿闸清场不留垃圾 / 「液压砸扁回收」迸发 6 颗知识晶体入库</td>
+            </tr>
+            <tr>
+              <td><b>减轻大脑负担</b></td>
+              <td>不用一个人同时盯十个窗口</td>
+              <td class="pk-hl">不用靠人脑记住「哪段对话还没收尾、哪条规则该写进哪份文档」</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+
+      <div class="pk-banner-card">
+        <img src="./assets/parking/parking-hero-diorama.png" alt="像素停车场 16-bit 全景微缩实景图" />
+        <div class="pk-banner-cap">
+          <span><b>60fps 实景微缩停车场</b>：5 级车型一眼辨体量 · 4 档热度红温冒烟报警 · 隐藏状态 0% CPU 占用</span>
+          <span class="pill pill-green">离屏缓存 · 12fps 待机 / 60fps 动画</span>
+        </div>
+      </div>
+
+      <div class="pk-metric-grid">
+        <div class="pk-metric"><div class="num">5 级车型</div><div class="label">一眼分辨信息体量</div><div class="sub">迷你跑车 → 复古轿车 → 厢式货车 → 重型大货车 → 巨型矿卡</div></div>
+        <div class="pk-metric"><div class="num">4 档热度</div><div class="label">堆积过多自动报警</div><div class="sub">冷静 → 微温 → 偏热 → 红温冒烟亮红灯，顶栏同步提示</div></div>
+        <div class="pk-metric"><div class="num">60fps / 0%</div><div class="label">丝滑却不占资源</div><div class="sub">隐藏 0% CPU · 待机 12fps · 放行回收 60fps + 离屏缓存</div></div>
+        <div class="pk-metric"><div class="num">8 类凭据</div><div class="label">归档自动进保险箱</div><div class="sub">私钥、API Key、Token、恢复码自动脱敏，原文仅留安全指针</div></div>
+        <div class="pk-metric"><div class="num">只留 5%</div><div class="label">现行规则永大于旧话</div><div class="sub">拒绝垃圾摘要堆积，自动拦截冲突旧结论绝不倒退</div></div>
+      </div>
+
+      <div class="pk-split">
+        <div class="pk-banner-card" style="margin:0;">
+          <img src="./assets/parking/parking-release-vs-recycle.png" alt="放行与液压砸扁回收双闭环对比" />
+          <div class="pk-banner-cap">
+            <span><b>左：放行清场</b>（绿灯抬杆出闸不留垃圾） · <b>右：液压回收</b>（砸扁迸发 6 颗晶体入库）</span>
+          </div>
+        </div>
+        <div class="pk-panel">
+          <div>
+            <div class="widget-cap" style="margin-bottom:8px;"><span>互动模拟：点选车型体量、热度与处理动作</span><span class="live-badge">可交互模拟器</span></div>
+            <div style="font-size:12px;color:var(--muted);margin-bottom:6px;">1. 选择停入车位的车型体量：</div>
+            <div class="pk-chip-row" id="pkVehicleRow">
+              <button type="button" class="pk-chip" data-v="sports" data-desc="迷你跑车（< 50 KB / < 10 条消息）· 轻巧零碎笔记">🏎️ 迷你跑车</button>
+              <button type="button" class="pk-chip active" data-v="sedan" data-desc="复古轿车（50~500 KB / 10~23 条消息）· 常规单主题对话">🚗 复古轿车</button>
+              <button type="button" class="pk-chip" data-v="van" data-desc="厢式货车（500 KB~5 MB / 24~43 条消息）· 完整调研与草稿">🚐 厢式货车</button>
+              <button type="button" class="pk-chip" data-v="truck" data-desc="重型大货车（5~50 MB 或目录 / 44~79 条消息）· 多轮改造任务">🚚 重型大货车</button>
+              <button type="button" class="pk-chip" data-v="mining" data-desc="巨型矿卡（≥ 50 MB / ≥ 80 条消息）· 百轮重度复盘与资产">🚜 巨型矿卡</button>
+            </div>
+            <div style="font-size:12px;color:var(--muted);margin:12px 0 6px;">2. 切换待整理堆积热度：</div>
+            <div class="pk-chip-row" id="pkHeatRow">
+              <button type="button" class="pk-chip" data-h="calm" data-desc="冷静（0 项待理）：停车场空旷安静，无需额外打扰">❄️ 冷静</button>
+              <button type="button" class="pk-chip" data-h="warm" data-desc="微温（1~2 项）：有新停入小车，随时顺手处理">🌤️ 微温</button>
+              <button type="button" class="pk-chip active" data-h="hot" data-desc="偏热（3~5 项）：车位已过半，适合顺手集中整理">🔥 偏热</button>
+              <button type="button" class="pk-chip is-danger" data-h="overheat" data-desc="红温冒烟（≥ 6 项）：路灯闪红、矿卡冒烟提示立即清场提炼">🚨 红温冒烟</button>
+            </div>
+          </div>
+          <div class="pk-status-box">
+            <div style="font-weight:700;color:var(--text);margin-bottom:4px;" id="pkSimSummary">[A02] 复古轿车（50~500 KB / 10~23 条消息） · 热度：偏热</div>
+            <div style="color:var(--muted);" id="pkSimAction">点击下方动作，体验「放行清场」与「液压砸扁回收」闭环差异</div>
+          </div>
+          <div class="pk-action-bar">
+            <button type="button" class="btn pk-btn-release" id="pkBtnRelease">🟢 放行出闸（清场不留噪音）</button>
+            <button type="button" class="btn pk-btn-crush" id="pkBtnCrush">⚡ 液压砸扁回收（提炼 5% 精华入库）</button>
+          </div>
+        </div>
+      </div>
+
+      <div class="pk-table-wrap">
+        <table class="pk-table">
+          <thead>
+            <tr>
+              <th>整理维度</th>
+              <th>人工建文件夹分类</th>
+              <th>聊天记录越堆越乱</th>
+              <th>普通 AI 一键摘要</th>
+              <th>🚗 像素停车场（v3.0.0）</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td><b>堆积体量感知</b></td>
+              <td>目录一多无感，不知何时清理</td>
+              <td>列表无限拉长，越积越怕点开</td>
+              <td>纯文字列表，看不出轻重</td>
+              <td class="pk-hl">5 级车型 + 4 档热度，红温冒烟一眼预警</td>
+            </tr>
+            <tr>
+              <td><b>噪音过滤能力</b></td>
+              <td>靠手工逐个删除，极易拖延</td>
+              <td>废话与定论混杂，检索全是噪音</td>
+              <td>流水账式压缩，越存越臃肿</td>
+              <td class="pk-hl">放行过闸清场 + 回收只提炼 5% 真正精华</td>
+            </tr>
+            <tr>
+              <td><b>新旧规则冲突</b></td>
+              <td>手动对照笔记，易被旧文档误导</td>
+              <td>翻到半年前旧结论直接带偏</td>
+              <td>把过期旧话与最新规范揉在一起</td>
+              <td class="pk-hl">现行规则永远大于历史旧话，冲突旧结论自动丢弃</td>
+            </tr>
+            <tr>
+              <td><b>敏感凭据安全</b></td>
+              <td>明文 Key 散落笔记毫无察觉</td>
+              <td>历史记录悄然残留 Token 与密码</td>
+              <td>摘要时可能把密钥一起扩散出去</td>
+              <td class="pk-hl">归档自动拦截 8 类高危凭据进保险箱，仅留安全指针</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+
+      <h3 style="margin:26px 0 12px;font-size:18px;letter-spacing:-0.01em;">✨ v3.0.0 全量核心新能力汇总</h3>
+      <div class="v3-grid">
+        <div class="v3-card">
+          <span class="pill pill-green">安全保险箱</span>
+          <h3>归档自动扫描 8 类高危凭据</h3>
+          <p>对话一经归档即自动检测私钥、OpenAI/Anthropic Key、Google API Key、GitHub/AWS/Slack Token、Bearer Token 与恢复码，明文锁入本机加密保险箱，原文只留安全指针。</p>
+        </div>
+        <div class="v3-card">
+          <span class="pill">3D / 4D 交互舞台</span>
+          <h3>立体分层与时间切片动态视图（scene4d）</h3>
+          <p>复杂架构层级与时间演进自动渲染为可旋转拖拽的 3D 分层或 4D 时间切片动态舞台，支持播放控制、居中全屏与零 innerHTML 安全构建。</p>
+        </div>
+        <div class="v3-card">
+          <span class="pill pill-green">无感上下文交接</span>
+          <h3>超限轻提示 + 一键平滑接续</h3>
+          <p>上下文水位接近上限时仅以克制圆点与弹出卡片提醒，一键提炼当前背景与写作风格并无缝开启新对话继续推进。</p>
+        </div>
+        <div class="v3-card">
+          <span class="pill">双语无限时长语音</span>
+          <h3>中英双语专注识别 + 无缝分段续录</h3>
+          <p>本地 SenseVoice 语音限定中英双语避免误判语种，并支持无限时长超长口述后台无感平滑切片续录，不中断、不丢失。</p>
+        </div>
+        <div class="v3-card">
+          <span class="pill pill-green">顶栏双像素精灵</span>
+          <h3>蜂群蜜蜂 × 停车场小车同屏驻守</h3>
+          <p>顶部行动区并列展示复古像素小蜜蜂与像素小车，分别对应并行协作与信息整理双引擎，状态变化实时随动。</p>
+        </div>
+        <div class="v3-card">
+          <span class="pill">输入稳态升级</span>
+          <h3>排队消息原地修改防清空 + 空间路径预览</h3>
+          <p>流式输出刷新或中文输入法组词期间修改排队消息时稳稳保活草稿与光标；同时修复含空格百分号编码路径的预览解析。</p>
+        </div>
+      </div>
+
+      <div class="pk-standalone-banner">
+        <div>
+          <div style="font-weight:700;font-size:15px;">🌐 独立部署版兄弟仓库：Left-vassal/pixel-parking</div>
+          <div style="font-size:13px;color:var(--muted);margin-top:3px;">未安装 DeepSeek Harness？官方 Antigravity 桌面端与任意跨平台项目均可直接部署独立版像素停车场。</div>
+        </div>
+        <div style="display:flex;gap:8px;flex-wrap:wrap;">
+          <a class="btn btn-primary" href="https://left-vassal.github.io/pixel-parking/" target="_blank" rel="noopener">像素停车场独立官网 ↗</a>
+          <a class="btn" href="https://github.com/Left-vassal/pixel-parking" target="_blank" rel="noopener">GitHub 仓库 ↗</a>
+        </div>
       </div>
     </section>
 
@@ -675,7 +932,7 @@
     <section id="museum">
       <div class="sec-head">
         <div>
-          <h2>🧩 44 项产品细节一览</h2>
+          <h2>🧩 50 项产品细节一览</h2>
           <p>按分类筛选或搜索关键词，点击卡片可展开详细对比说明</p>
         </div>
         <div class="museum-tools">
@@ -704,7 +961,7 @@
             <span class="dot" style="background:#27c93f"></span>
           </div>
           <span id="stageTitle">实机演示</span>
-          <span>DSH Antigravity Mode v2.3.0</span>
+          <span>DSH Antigravity Mode v3.0.0</span>
         </div>
         <div class="stage-body">
           <img id="stageImg" src="./screenshots/demo-liquid-glass.gif" alt="工作台演示" />
@@ -748,7 +1005,7 @@ cd ~/Tools/dsh-antigravity-mode
   </main>
 
   <footer>
-    DSH Antigravity Mode v2.3.0 · GNU GPL v3.0 · Local-First macOS AI Workbench
+    DSH Antigravity Mode v3.0.0 · GNU GPL v3.0 · 蜂群 × 像素停车场双引擎工作台
   </footer>
 
   <script>
@@ -797,15 +1054,50 @@ cd ~/Tools/dsh-antigravity-mode
       effortVal.textContent = b.dataset.v;
     }));
 
+    // Parking Lot Interactive Simulator
+    const pkVehicles = document.querySelectorAll('#pkVehicleRow .pk-chip');
+    const pkHeats = document.querySelectorAll('#pkHeatRow .pk-chip');
+    const pkSimSummary = document.getElementById('pkSimSummary');
+    const pkSimAction = document.getElementById('pkSimAction');
+    let pkActiveVeh = document.querySelector('#pkVehicleRow .pk-chip.active');
+    let pkActiveHeat = document.querySelector('#pkHeatRow .pk-chip.active');
+    const pkHeatLabelMap = { calm: '冷静', warm: '微温', hot: '偏热', overheat: '红温冒烟' };
+    function refreshPkSim(actionText) {
+      if (!pkActiveVeh || !pkActiveHeat) return;
+      pkSimSummary.textContent = `[A02] ${pkActiveVeh.dataset.desc} · 热度：${pkHeatLabelMap[pkActiveHeat.dataset.h] || '偏热'}`;
+      if (actionText) pkSimAction.textContent = actionText;
+    }
+    pkVehicles.forEach(btn => btn.addEventListener('click', () => {
+      pkVehicles.forEach(x => x.classList.remove('active'));
+      btn.classList.add('active');
+      pkActiveVeh = btn;
+      refreshPkSim('已切换车位车型，可直接模拟「放行」或「液压砸扁回收」');
+    }));
+    pkHeats.forEach(btn => btn.addEventListener('click', () => {
+      pkHeats.forEach(x => x.classList.remove('active'));
+      btn.classList.add('active');
+      pkActiveHeat = btn;
+      refreshPkSim(btn.dataset.desc);
+    }));
+    document.getElementById('pkBtnRelease').addEventListener('click', () => {
+      refreshPkSim('🟢 已放行：前灯亮起穿过绿灯抬杆道闸驶离停车场，车位立即清场，不向知识库写入任何废话噪音。');
+    });
+    document.getElementById('pkBtnCrush').addEventListener('click', () => {
+      refreshPkSim('⚡ 液压回收完成：黄黑重锤砸扁并迸发 6 颗知识晶体飞入知识回收厂，仅提炼 5% 核心规范（已校验现行规则永大于历史旧话）。');
+    });
+
     // Gallery Demos
     const DEMOS = [
+      { id: 'parking-twin', label: '蜂群 × 停车场双引擎', img: './assets/parking/twin-engines-swarm-vs-parking.png', cap: '与蜂群完全平级的双引擎整理中枢：蜂群并行交付，停车场自动分拣、放行噪音与沉淀精华' },
+      { id: 'parking-hero', label: '像素停车场全景', img: './assets/parking/parking-hero-diorama.png', cap: '5 级车型一眼辨体量 · 4 档热度红温冒烟报警 · 60fps 动画且隐藏态 0% CPU 占用' },
+      { id: 'parking-action', label: '放行 vs 液压回收', img: './assets/parking/parking-release-vs-recycle.png', cap: '左：亮灯过道闸放行清场不留垃圾 · 右：液压重锤砸扁迸发 6 颗晶体提炼 5% 核心经验' },
       { id: 'theme', label: '明/暗双主题', img: './screenshots/demo-liquid-glass.gif', cap: '曜石黑 ↔ 冰霜白双套独立光学阶梯、双层置顶、颜色标签与毛玻璃顶栏' },
       { id: 'search', label: '⌘K 2ms 秒搜', img: './screenshots/demo-global-search.gif', cap: '2 毫秒全局全文检索：正文、旧标题、活跃/归档状态与时间范围一键筛选' },
       { id: 'edit', label: '原地无跳动编辑', img: './screenshots/demo-inline-edit.gif', cap: '锁定原气泡宽度，右下锚定舒展，圆形极简图标，重发自动重灌上下文不失忆' },
       { id: 'ruler', label: '左侧进度刻度尺', img: './screenshots/demo-turn-ruler.gif', cap: '防误触慢启缓动，几百轮超长对话滑一下预览每轮摘要并秒跳任意一轮' },
       { id: 'swarm', label: '原生蜂群看板', img: './screenshots/demo-swarm.gif', cap: '一人带一支 AI 团队并行分工，总控计划、成员状态与共享留言板实时透明' },
       { id: 'artifacts', label: '产物与流程图', img: './screenshots/demo-artifacts.gif', cap: '右侧自动归集 Markdown 报告、表格、Mermaid 流程图与项目文件树' },
-      { id: 'settings', label: '新版设置与体检', img: './screenshots/demo-diagnostics.gif', cap: '悬停 v2.2.0 胶囊看更新要点、数据管理一键瘦身 96% 与 12 项运行诊断' },
+      { id: 'settings', label: '新版设置与体检', img: './screenshots/demo-diagnostics.gif', cap: '悬停 v3.0.0 胶囊看更新要点、数据管理一键瘦身 96% 与 12 项运行诊断' },
       { id: 'storage', label: '原理：瘦身 96%', img: './assets/demo-storage-speed.svg', cap: '差异补丁 + Node 24 原生 zstd 压缩：650MB 压至 24MB，误删文件也能救回定稿' },
       { id: 'title', label: '原理：动态标题', img: './assets/demo-title-and-mcp.svg', cap: 'A→B→C 跨任务中文标题自动演进，旧标题永久可搜，AI 可跨对话派活协作' },
       { id: 'voice', label: '原理：离线语音', img: './assets/demo-voice.svg', cap: '100% 本地 SenseVoice INT8 离线识别，自动去口语纠错，闲置 5 分钟零内存' }
@@ -823,8 +1115,20 @@ cd ~/Tools/dsh-antigravity-mode
         `<div class="mv-pills"><span class="mv-pill" style="background:#0f131d;color:#eef2ff;border-color:#2b354b;">🌙 曜石黑</span><span style="color:var(--muted)">↔</span><span class="mv-pill" style="background:#ffffff;color:#0f172a;border-color:#cbd5e1;">☀️ 冰霜白</span></div>`],
       ['视觉与状态','395 令牌全站统一设计系统','三层 Design Tokens 管理配色、圆角与间距，改一处全站同步一致','告别不同弹窗像拼凑出来的割裂感，所有按钮、菜单、卡片与宿主界面共享一套设计变量。',true,
         `<div class="mv-pills"><span class="mv-pill blue">--ag-glass-bg</span><span class="mv-pill">--ag-r-card</span><span class="mv-pill green">395 Tokens</span></div>`],
-      ['视觉与状态','设置顶栏版本号悬停更新卡','鼠标停在 v2.2.0 胶囊上立刻浮出本版更新要点，不用翻文档','每次升级改了什么、修了什么，悬停一眼看完，长期迭代进度透明可见。',true,
-        `<div class="mv-row"><span class="mv-pill blue">v2.2.0 ▾</span><span style="color:var(--muted);font-size:11px;">悬停浮现：秒开 · 瘦身 96% · 语音纠错</span></div>`],
+      ['视觉与状态','设置顶栏版本号悬停更新卡','鼠标停在 v3.0.0 胶囊上立刻浮出本版更新要点，不用翻文档','每次升级改了什么、修了什么，悬停一眼看完，长期迭代进度透明可见。',true,
+        `<div class="mv-row"><span class="mv-pill blue">v3.0.0 ▾</span><span style="color:var(--muted);font-size:11px;">悬停浮现：像素停车场 · 保险箱 · 3D/4D</span></div>`],
+      ['项目管理','像素风信息停车场（双引擎平级）','5 级车型一眼辨大小、4 档热度红温报警，支持放行与液压砸扁回收','与蜂群并列的整理中枢：Canvas 60fps 实景动画（隐藏 0% CPU），[A01] 编号贯穿画布、卡片与批处理表，只留 5% 精华。',true,
+        `<div class="mv-pills"><span class="mv-pill blue">🚗 5 级车型</span><span class="mv-pill red">🔥 4 档热度</span><span class="mv-pill green">⚡ 60fps / 0% CPU</span></div>`],
+      ['速度与成本','归档 8 类高危凭据自动安全保险箱','对话一经归档自动拦截私钥、API Key、Token 与恢复码并锁进本地保险箱','自动替换为不可逆安全指针，明文凭据转存本地受限保险箱目录，绝不留在公开日志或摘要里。',true,
+        `<div class="mv-row"><span>sk-proj-****</span><span class="mv-pill green">🔒 已转存保险箱</span></div>`],
+      ['项目管理','分层项目记忆卡片与防旧倒退提炼','现行规则永远大于历史旧话，支持预览 Diff 增量提炼并隔离项目边界','全局与上级底线不可被子项目改写，AI 提炼记忆前先对照最新规范，冲突旧结论自动丢弃。',true,
+        `<div class="mv-pills"><span class="mv-pill blue">现行规则优先</span><span class="mv-pill green">仅提炼 5% 精华</span></div>`],
+      ['交互体验','3D/4D 交互立体舞台（scene4d）','架构层级与时间演进自动渲染为可旋转拖拽的 3D 分层或 4D 时间切片舞台','支持播放步进、高亮联动、居中全屏与浅/深色自适应，告别密密麻麻的纯文字长框。',true,
+        `<div class="mv-pills"><span class="mv-pill blue">3D 分层视角</span><span class="mv-pill green">4D 时间切片</span></div>`],
+      ['交互体验','一键无感上下文交接 + 排队保活','上下文临近上限圆点轻提示一键交接；流式输出与输入法组词时改排队消息不清空','无缝继承背景与表达风格开新窗；同时修复含空格路径预览与顶栏双像素精灵联动。',true,
+        `<div class="mv-pills"><span class="mv-pill amber">◔ 一键无感交接</span><span class="mv-pill blue">✎ 排队修改保活</span></div>`],
+      ['离线语音','中英双语专注识别 + 无限分段续录','专注中英双语避免误判语种，超长口述自动后台无感分段续录不断档','支持 DSH 主框架无缝滚动采集桥接，讲再久也不会被时长截断。',true,
+        `<div class="mv-pills"><span class="mv-pill blue">中英双语</span><span class="mv-pill green">∞ 无感分段续录</span></div>`],
       ['速度与成本','6.20 亿实测 92.1% 缓存命中','全库 6.20 亿输入中 5.71 亿走缓存；同轮调工具命中高达 97.1%','基于真实重度使用账单统计，5 分钟内连续追问命中 92.2%，并公开 5 分钟停顿与切档两条失效边界，让你用得更省。',true,
         `<div class="mv-stack"><div style="display:flex;justify-content:space-between;font-size:11px;"><b>同轮调工具</b><b style="color:var(--green)">97.1%</b></div><div class="bar-track" style="height:6px;"><div class="bar-fill" style="width:97%"></div></div></div>`],
       ['速度与成本','按项目隔离的跨对话记忆（<1% 开销）','37.8% 提问自动带同项目相关参考（均值 ~700 Tokens），懂全局不串台','打破传统桌面端单窗口孤岛，同时严格按项目目录隔离，避免不同项目规矩互相污染，额外开销不到总量 1%。',true,
@@ -922,8 +1226,8 @@ cd ~/Tools/dsh-antigravity-mode
     });
     selectDemo(DEMOS[0]);
 
-    // Render 42 Crafts Museum
-    const cats = ['全部 (44)', ...new Set(CRAFTS.map(c => c[0]))];
+    // Render 50 Crafts Museum
+    const cats = ['全部 (50)', ...new Set(CRAFTS.map(c => c[0]))];
     let activeCat = cats[0];
     let uniqOnly = false;
     const catTabs = document.getElementById('catTabs');
