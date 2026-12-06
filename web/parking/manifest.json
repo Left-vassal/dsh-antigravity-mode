@@ -1,0 +1,21 @@
+{
+  "fps": 4,
+  "note": "AI 像素停车场游戏资产清单：换底图或换 5×4 四方向车图集只改这里和 PNG，不改代码。",
+  "lotBackground": "lot-bg.png",
+  "atlas": {
+    "image": "sprites/atlas.png",
+    "cols": 4,
+    "rows": 5,
+    "cellSize": 256,
+    "directions": ["up", "down", "left", "right"],
+    "vehicles": ["sports", "sedan", "suv", "van", "truck"]
+  },
+  "sprites": {
+    "sports": "sprites/sports.png",
+    "sedan": "sprites/sedan.png",
+    "suv": "sprites/suv.png",
+    "van": "sprites/van.png",
+    "truck": "sprites/truck.png",
+    "mining": "sprites/truck.png"
+  }
+}

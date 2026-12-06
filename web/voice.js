@@ -5,7 +5,9 @@ import {
   shiftSelectionOffset,
   computeSpeechRefineTimeoutMs,
   extractCompletedSpeechClauses,
-  extractUnrefinedTail
+  extractUnrefinedTail,
+  computeMinimalTextEdits,
+  mapVisualSpansAcrossEdits
 } from './speech-patch.js';
 
 const MAX_DURATION_SECONDS = 120;
@@ -566,11 +568,14 @@ export function createVoiceController({
         sr.doneCount++;
         if (entry.patches.length) {
           sr.patchedCount++;
-          if (uiState === 'recording' && streamingRefine === sr && live && live.target) {
-            const patched = applySpeechPatches(live.target, entry.patches);
-            if (patched.applied.length) {
-              live.target = patched.text;
-              if (!live.timer) live.timer = setInterval(liveTick, 32);
+          if (uiState === 'recording' && streamingRefine === sr && live && !live.composing) {
+            const baseText = live.target || live.shown;
+            if (baseText) {
+              const patched = applySpeechPatches(baseText, entry.patches);
+              if (patched.applied.length) {
+                live.target = patched.text;
+                applyLiveTranscript(patched.text);
+              }
             }
           }
         }
@@ -640,6 +645,7 @@ export function createVoiceController({
     renderRefineChip();
     await Promise.allSettled(tasks.map(t => t.promise));
     renderRefineChip();
+    if (targetKey(currentTarget()) === originKey) clearVisualMirror();
   }
 
   function renderCaptureBar() {
@@ -1040,12 +1046,224 @@ export function createVoiceController({
     return text;
   }
 
-  // --- Live typewriter rendering into #input (edit-preserving) ---
+  // --- Live surgical diff & word-arrival rendering into #input (edit-preserving) ---
   let live = null;
+  const mirrorEl = document.getElementById('voice-input-mirror');
+  const editorWrap = mirrorEl?.closest?.('.composer-editor-wrap') || mirrorEl?.parentElement || null;
+  let visualSpans = [];
+  let visualCleanupTimer = 0;
+  let lastMirrorText = '';
+  let boundVisualField = null;
+
   const padFor = (before, text, after) => ({
     l: before && /[A-Za-z0-9]$/.test(before) && /^[A-Za-z0-9]/.test(text) ? ' ' : '',
     r: after && /[A-Za-z0-9]$/.test(text) && /^[A-Za-z0-9]/.test(after) ? ' ' : ''
   });
+
+  function prefersReducedMotion() {
+    return typeof window.matchMedia === 'function' && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  }
+
+  function clearVisualMirror() {
+    clearTimeout(visualCleanupTimer);
+    visualCleanupTimer = 0;
+    visualSpans = [];
+    lastMirrorText = '';
+    editorWrap?.classList.remove('is-voice-mirror');
+    mirrorEl?.replaceChildren();
+  }
+
+  function syncMirrorGeometry(field) {
+    if (!mirrorEl || !field) return;
+    const cs = typeof getComputedStyle === 'function' ? getComputedStyle(field) : null;
+    if (cs) {
+      mirrorEl.style.fontFamily = cs.fontFamily;
+      mirrorEl.style.fontSize = cs.fontSize;
+      mirrorEl.style.fontWeight = cs.fontWeight;
+      mirrorEl.style.fontStyle = cs.fontStyle;
+      mirrorEl.style.lineHeight = cs.lineHeight;
+      mirrorEl.style.letterSpacing = cs.letterSpacing;
+      mirrorEl.style.wordSpacing = cs.wordSpacing;
+      mirrorEl.style.paddingTop = cs.paddingTop;
+      mirrorEl.style.paddingRight = cs.paddingRight;
+      mirrorEl.style.paddingBottom = cs.paddingBottom;
+      mirrorEl.style.paddingLeft = cs.paddingLeft;
+    }
+    mirrorEl.style.left = `${field.offsetLeft}px`;
+    mirrorEl.style.top = `${field.offsetTop}px`;
+    mirrorEl.style.width = `${field.clientWidth}px`;
+    mirrorEl.style.height = `${field.clientHeight}px`;
+    mirrorEl.scrollTop = field.scrollTop;
+  }
+
+  function onVisualFieldScroll() {
+    if (!boundVisualField || !mirrorEl || !editorWrap?.classList.contains('is-voice-mirror')) return;
+    mirrorEl.scrollTop = boundVisualField.scrollTop;
+  }
+
+  function onVisualFieldInput() {
+    if (!boundVisualField || !editorWrap?.classList.contains('is-voice-mirror')) return;
+    if (boundVisualField.value !== lastMirrorText) clearVisualMirror();
+  }
+
+  function onVisualFieldSelect() {
+    if (!boundVisualField || !editorWrap?.classList.contains('is-voice-mirror')) return;
+    const s = boundVisualField.selectionStart;
+    const e = boundVisualField.selectionEnd;
+    if (typeof s === 'number' && typeof e === 'number' && s !== e) {
+      clearVisualMirror();
+    }
+  }
+
+  function ensureVisualFieldListeners(field) {
+    if (!field || boundVisualField === field) return;
+    if (boundVisualField) {
+      boundVisualField.removeEventListener('scroll', onVisualFieldScroll);
+      boundVisualField.removeEventListener('input', onVisualFieldInput);
+      boundVisualField.removeEventListener('select', onVisualFieldSelect);
+    }
+    boundVisualField = field;
+    field.addEventListener('scroll', onVisualFieldScroll);
+    field.addEventListener('input', onVisualFieldInput);
+    field.addEventListener('select', onVisualFieldSelect);
+  }
+
+  function renderVisualMirror(field) {
+    if (!mirrorEl || !editorWrap || !field || prefersReducedMotion() || live?.composing) {
+      clearVisualMirror();
+      return;
+    }
+    const val = field.value;
+    if (!val) {
+      clearVisualMirror();
+      return;
+    }
+    const selStart = field.selectionStart;
+    const selEnd = field.selectionEnd;
+    if (typeof selStart === 'number' && typeof selEnd === 'number' && selStart !== selEnd) {
+      clearVisualMirror();
+      return;
+    }
+    const now = Date.now();
+    visualSpans = visualSpans.filter(sp => now - sp.startedAt < 560 + (sp.delay || 0));
+    if (!visualSpans.length) {
+      clearVisualMirror();
+      return;
+    }
+
+    ensureVisualFieldListeners(field);
+    syncMirrorGeometry(field);
+    const frag = document.createDocumentFragment();
+    let cursor = 0;
+    let maxRemaining = 0;
+    for (const sp of visualSpans) {
+      const start = Math.max(cursor, Math.min(val.length, sp.start));
+      const end = Math.max(start, Math.min(val.length, sp.end));
+      if (start > cursor) {
+        frag.append(document.createTextNode(val.slice(cursor, start)));
+      }
+      if (end > start) {
+        const span = document.createElement('span');
+        span.className = sp.kind === 'corrected' ? 'voice-word-corrected' : 'voice-word-arrival';
+        const elapsed = now - sp.startedAt;
+        const effectiveDelay = (sp.delay || 0) - elapsed;
+        if (effectiveDelay !== 0) {
+          span.style.animationDelay = `${Math.round(effectiveDelay)}ms`;
+        }
+        span.textContent = val.slice(start, end);
+        frag.append(span);
+        const remaining = Math.max(0, 560 + (sp.delay || 0) - elapsed);
+        if (remaining > maxRemaining) maxRemaining = remaining;
+      }
+      cursor = end;
+    }
+    if (cursor < val.length) {
+      frag.append(document.createTextNode(val.slice(cursor)));
+    }
+    if (val.endsWith('\n')) {
+      frag.append('\u200b');
+    }
+    lastMirrorText = val;
+    mirrorEl.replaceChildren(frag);
+    editorWrap.classList.add('is-voice-mirror');
+    mirrorEl.scrollTop = field.scrollTop;
+
+    clearTimeout(visualCleanupTimer);
+    visualCleanupTimer = setTimeout(() => {
+      visualCleanupTimer = 0;
+      clearVisualMirror();
+    }, Math.max(60, Math.ceil(maxRemaining) + 30));
+  }
+
+  function patchFieldTextSurgically(field, baseOffset, oldSlice, newSlice, { hunks, preserveCaret = false, followEndOffset = null } = {}) {
+    if (!field) return false;
+    const curVal = field.value;
+    if (curVal.slice(baseOffset, baseOffset + oldSlice.length) !== oldSlice) return false;
+
+    const prevScrollTop = field.scrollTop;
+    const wasAtBottom = field.scrollHeight - field.clientHeight - prevScrollTop <= 2;
+    const isFieldFocused = document.activeElement === field;
+    const prevSelStart = typeof field.selectionStart === 'number' ? field.selectionStart : curVal.length;
+    const prevSelEnd = typeof field.selectionEnd === 'number' ? field.selectionEnd : prevSelStart;
+    const appliedHunks = Array.isArray(hunks) && hunks.length
+      ? hunks
+      : computeMinimalTextEdits(oldSlice, newSlice).hunks;
+
+    const setCaretSafely = (posStart, posEnd) => {
+      const activeBefore = document.activeElement;
+      try { field.setSelectionRange(posStart, posEnd); } catch {}
+      if (!isFieldFocused && activeBefore && activeBefore !== field && document.activeElement === field) {
+        if (activeBefore !== document.body && typeof activeBefore.focus === 'function') {
+          try { activeBefore.focus({ preventScroll: true }); } catch {}
+        } else {
+          try { field.blur(); } catch {}
+        }
+      }
+    };
+
+    if (!appliedHunks.length && oldSlice === newSlice) {
+      if (!preserveCaret && followEndOffset !== null) {
+        setCaretSafely(followEndOffset, followEndOffset);
+      } else if (preserveCaret && !isFieldFocused && prevSelStart === 0 && prevSelEnd === 0 && curVal.length > 0) {
+        setCaretSafely(curVal.length, curVal.length);
+      }
+      return true;
+    }
+
+    if (appliedHunks.length && typeof field.setRangeText === 'function') {
+      for (let i = appliedHunks.length - 1; i >= 0; i--) {
+        const h = appliedHunks[i];
+        field.setRangeText(h.text, baseOffset + h.oldStart, baseOffset + h.oldEnd, 'preserve');
+      }
+    } else {
+      field.value = curVal.slice(0, baseOffset) + newSlice + curVal.slice(baseOffset + oldSlice.length);
+    }
+
+    if (preserveCaret) {
+      if (!isFieldFocused && prevSelStart === 0 && prevSelEnd === 0 && field.value.length > 0) {
+        setCaretSafely(field.value.length, field.value.length);
+      } else {
+        const deltas = appliedHunks.map(h => ({
+          pos: baseOffset + h.oldStart,
+          removedLen: h.oldEnd - h.oldStart,
+          addedLen: h.text.length
+        }));
+        const nextStart = shiftSelectionOffset(prevSelStart, deltas);
+        const nextEnd = shiftSelectionOffset(prevSelEnd, deltas);
+        setCaretSafely(nextStart, nextEnd);
+      }
+    } else if (followEndOffset !== null) {
+      setCaretSafely(followEndOffset, followEndOffset);
+    }
+
+    onInputChanged?.();
+    if (wasAtBottom) {
+      field.scrollTop = field.scrollHeight;
+    } else {
+      field.scrollTop = prevScrollTop;
+    }
+    return true;
+  }
 
   function extractAsrSuffix(frozen, full) {
     if (!full) return '';
@@ -1079,8 +1297,8 @@ export function createVoiceController({
   }
 
   function liveDispose() {
+    clearVisualMirror();
     if (!live) return;
-    clearInterval(live.timer);
     liveDetachListeners();
     live = null;
   }
@@ -1089,8 +1307,12 @@ export function createVoiceController({
     const field = document.getElementById('input');
     if (!field) return;
     if (live) liveDispose();
-    const start = typeof field.selectionStart === 'number' ? field.selectionStart : field.value.length;
-    const end = typeof field.selectionEnd === 'number' ? field.selectionEnd : start;
+    const isFocused = document.activeElement === field;
+    const rawStart = typeof field.selectionStart === 'number' ? field.selectionStart : field.value.length;
+    const rawEnd = typeof field.selectionEnd === 'number' ? field.selectionEnd : rawStart;
+    const forceEnd = !isFocused && rawStart === 0 && rawEnd === 0 && field.value.length > 0;
+    const start = forceEnd ? field.value.length : rawStart;
+    const end = forceEnd ? field.value.length : rawEnd;
     const before = field.value.slice(0, start);
     const after = field.value.slice(end);
     const state = {
@@ -1101,17 +1323,25 @@ export function createVoiceController({
       fullShown: '',
       shown: '',
       target: '',
+      pendingTarget: null,
       lastRendered: field.value,
       userEdited: false,
       composing: false,
-      timer: 0,
       onCompStart: null,
       onCompEnd: null
     };
-    state.onCompStart = () => { state.composing = true; };
+    state.onCompStart = () => {
+      state.composing = true;
+      clearVisualMirror();
+    };
     state.onCompEnd = () => {
       state.composing = false;
       syncUserEditIfNeeded();
+      if (state.pendingTarget !== null) {
+        const queued = state.pendingTarget;
+        state.pendingTarget = null;
+        liveSetTarget(queued);
+      }
     };
     field.addEventListener('compositionstart', state.onCompStart);
     field.addEventListener('compositionend', state.onCompEnd);
@@ -1126,6 +1356,7 @@ export function createVoiceController({
     // User manually edited #input while voice dictation is active:
     // Lock everything they edited as the new prefix (keeping live.after if intact)
     // and freeze the ASR text that has already been rendered so future speech only appends.
+    clearVisualMirror();
     live.userEdited = true;
     if (live.after && curVal.endsWith(live.after)) {
       live.before = curVal.slice(0, curVal.length - live.after.length);
@@ -1137,10 +1368,6 @@ export function createVoiceController({
     live.shown = '';
     live.target = '';
     live.lastRendered = curVal;
-    if (live.timer) {
-      clearInterval(live.timer);
-      live.timer = 0;
-    }
     return true;
   }
 
@@ -1149,7 +1376,7 @@ export function createVoiceController({
     return before + p.l + text + p.r + after;
   }
 
-  function liveRender(text) {
+  function liveRenderFull(text) {
     if (!live || live.composing) return;
     if (recordingOrigin && !isCurrentTarget(recordingOrigin)) return;
     const { field, before, after } = live;
@@ -1172,38 +1399,70 @@ export function createVoiceController({
     onInputChanged?.();
   }
 
-  function liveTick() {
-    if (!live || live.composing) return;
-    if (syncUserEditIfNeeded()) return;
-    const { shown, target } = live;
-    if (shown === target) { clearInterval(live.timer); live.timer = 0; return; }
-    let common = 0;
-    while (common < shown.length && common < target.length && shown[common] === target[common]) common++;
-    if (common < shown.length) {
-      live.shown = target.slice(0, common);
-    } else {
-      const remain = target.length - shown.length;
-      const step = remain > 24 ? 3 : remain > 10 ? 2 : 1;
-      live.shown = target.slice(0, shown.length + step);
+  function applyLiveTranscript(nextSuffix, { force = false } = {}) {
+    if (!live) return;
+    if (!force && live.composing) return;
+    if (recordingOrigin && !isCurrentTarget(recordingOrigin)) return;
+    if (nextSuffix === live.shown) return;
+
+    const { field, before, after } = live;
+    const curVal = field.value;
+    const canSurgical = curVal.length >= before.length + after.length
+      && curVal.startsWith(before)
+      && (!after || curVal.endsWith(after));
+
+    if (!canSurgical) {
+      live.shown = nextSuffix;
+      live.fullShown = live.frozenAsr + live.shown;
+      liveRenderFull(nextSuffix);
+      clearVisualMirror();
+      return;
     }
+
+    const oldMiddle = curVal.slice(before.length, curVal.length - after.length);
+    const p = nextSuffix ? padFor(before, nextSuffix, after) : { l: '', r: '' };
+    const newMiddle = p.l + nextSuffix + p.r;
+    const diff = computeMinimalTextEdits(oldMiddle, newMiddle);
+
+    const isFocused = document.activeElement === field;
+    const prevSelStart = typeof field.selectionStart === 'number' ? field.selectionStart : curVal.length;
+    const prevSelEnd = typeof field.selectionEnd === 'number' ? field.selectionEnd : prevSelStart;
+    const prevInsertEnd = curVal.length - after.length;
+    const userEditingEarlier = isFocused && (prevSelStart < prevInsertEnd || prevSelEnd < prevInsertEnd);
+
+    patchFieldTextSurgically(field, before.length, oldMiddle, newMiddle, {
+      hunks: diff.hunks,
+      preserveCaret: userEditingEarlier,
+      followEndOffset: (before + p.l + nextSuffix).length
+    });
+
+    live.shown = nextSuffix;
     live.fullShown = live.frozenAsr + live.shown;
-    liveRender(live.shown);
+    live.lastRendered = field.value;
+
+    if (!live.composing && diff.hunks.length) {
+      visualSpans = mapVisualSpansAcrossEdits(visualSpans, diff.hunks, field.value, before.length, Date.now());
+      renderVisualMirror(field);
+    }
   }
 
   function liveSetTarget(fullAsrText) {
     if (!live) return;
+    if (live.composing) {
+      live.pendingTarget = fullAsrText;
+      return;
+    }
     syncUserEditIfNeeded();
     const nextSuffix = live.userEdited ? extractAsrSuffix(live.frozenAsr, fullAsrText) : fullAsrText;
     live.target = nextSuffix;
-    if (!live.timer) live.timer = setInterval(liveTick, 32);
+    applyLiveTranscript(nextSuffix);
   }
 
   function liveCommitSegment(segmentText) {
     if (!live) return;
-    clearInterval(live.timer);
-    live.timer = 0;
     syncUserEditIfNeeded();
     if (segmentText) {
+      applyLiveTranscript(segmentText, { force: true });
       const p = padFor(live.before, segmentText, live.after);
       live.before = live.before + p.l + segmentText;
     }
@@ -1211,28 +1470,32 @@ export function createVoiceController({
     live.fullShown = '';
     live.shown = '';
     live.target = '';
+    live.pendingTarget = null;
     live.userEdited = false;
-    liveRender('');
+    const expected = composeAround(live.before, '', live.after);
+    if (live.field.value !== expected) {
+      liveRenderFull('');
+    } else {
+      live.lastRendered = live.field.value;
+    }
   }
 
   function liveCommit(text) {
     if (!live) return null;
-    clearInterval(live.timer);
     syncUserEditIfNeeded();
     const { field, before, after } = live;
-    live.shown = live.target = text;
-    live.fullShown = live.frozenAsr + text;
-    liveRender(text);
+    live.target = text;
+    applyLiveTranscript(text, { force: true });
     liveDetachListeners();
     live = null;
     return { field, before, after, text };
   }
 
   function liveAbort() {
+    clearVisualMirror();
     if (!live) return;
-    clearInterval(live.timer);
     syncUserEditIfNeeded();
-    liveRender('');
+    liveRenderFull('');
     liveDetachListeners();
     live = null;
   }
@@ -1525,8 +1788,6 @@ export function createVoiceController({
   function applyPatchesToField(field, patches, { fallbackCommitted, fallbackRefined } = {}) {
     if (!field) return { ok: false, applied: [] };
     const val = field.value;
-    const prevSelStart = typeof field.selectionStart === 'number' ? field.selectionStart : val.length;
-    const prevSelEnd = typeof field.selectionEnd === 'number' ? field.selectionEnd : prevSelStart;
 
     // If a new recording session is actively dictating into #input, only patch live.before
     // and keep live.before / live.lastRendered synchronized so we never disturb live dictation.
@@ -1534,15 +1795,18 @@ export function createVoiceController({
       const res = applySpeechPatches(live.before, patches, { rangeStart: 0, rangeEnd: live.before.length });
       if (!res.applied.length) return { ok: false, applied: [] };
       const oldBefore = live.before;
-      live.before = res.text;
       if (val.startsWith(oldBefore)) {
-        const nextVal = res.text + val.slice(oldBefore.length);
-        field.value = nextVal;
-        live.lastRendered = nextVal;
-        const nextStart = shiftSelectionOffset(prevSelStart, res.deltas);
-        const nextEnd = shiftSelectionOffset(prevSelEnd, res.deltas);
-        try { field.setSelectionRange(nextStart, nextEnd); } catch {}
-        onInputChanged?.();
+        const diff = computeMinimalTextEdits(oldBefore, res.text);
+        live.before = res.text;
+        patchFieldTextSurgically(field, 0, oldBefore, res.text, {
+          hunks: diff.hunks,
+          preserveCaret: true
+        });
+        live.lastRendered = field.value;
+        if (!live.composing && diff.hunks.length) {
+          visualSpans = mapVisualSpansAcrossEdits(visualSpans, diff.hunks, field.value, 0, Date.now());
+          renderVisualMirror(field);
+        }
         return { ok: true, applied: res.applied };
       }
       return { ok: false, applied: [] };
@@ -1551,11 +1815,15 @@ export function createVoiceController({
     if (Array.isArray(patches) && patches.length) {
       const res = applySpeechPatches(val, patches, { rangeStart: 0, rangeEnd: val.length });
       if (res.applied.length) {
-        field.value = res.text;
-        const nextStart = shiftSelectionOffset(prevSelStart, res.deltas);
-        const nextEnd = shiftSelectionOffset(prevSelEnd, res.deltas);
-        try { field.setSelectionRange(nextStart, nextEnd); } catch {}
-        onInputChanged?.();
+        const diff = computeMinimalTextEdits(val, res.text);
+        patchFieldTextSurgically(field, 0, val, res.text, {
+          hunks: diff.hunks,
+          preserveCaret: true
+        });
+        if (diff.hunks.length) {
+          visualSpans = mapVisualSpansAcrossEdits(visualSpans, diff.hunks, field.value, 0, Date.now());
+          renderVisualMirror(field);
+        }
         return { ok: true, applied: res.applied };
       }
     }
@@ -1599,10 +1867,15 @@ export function createVoiceController({
     const { field, text } = committed;
     const idx = field.value.lastIndexOf(text);
     if (idx < 0) return false;
-    field.value = field.value.slice(0, idx) + refined + field.value.slice(idx + text.length);
-    const caret = idx + refined.length;
-    try { field.setSelectionRange(caret, caret); } catch {}
-    onInputChanged?.();
+    const diff = computeMinimalTextEdits(text, refined);
+    patchFieldTextSurgically(field, idx, text, refined, {
+      hunks: diff.hunks,
+      preserveCaret: true
+    });
+    if (diff.hunks.length) {
+      visualSpans = mapVisualSpansAcrossEdits(visualSpans, diff.hunks, field.value, idx, Date.now());
+      renderVisualMirror(field);
+    }
     return true;
   }
 
@@ -1629,12 +1902,20 @@ export function createVoiceController({
     const field = document.getElementById('input');
     const liveSnap = live
       ? { before: live.before, after: live.after, frozenAsr: live.frozenAsr, userEdited: live.userEdited }
-      : {
-          before: field ? field.value.slice(0, typeof field.selectionStart === 'number' ? field.selectionStart : field.value.length) : '',
-          after: field ? field.value.slice(typeof field.selectionEnd === 'number' ? field.selectionEnd : field.value.length) : '',
-          frozenAsr: '',
-          userEdited: false
-        };
+      : (() => {
+          const isFocused = field && document.activeElement === field;
+          const rawS = field && typeof field.selectionStart === 'number' ? field.selectionStart : (field ? field.value.length : 0);
+          const rawE = field && typeof field.selectionEnd === 'number' ? field.selectionEnd : rawS;
+          const useEnd = field && !isFocused && rawS === 0 && rawE === 0 && field.value.length > 0;
+          const s = useEnd ? field.value.length : rawS;
+          const e = useEnd ? field.value.length : rawE;
+          return {
+            before: field ? field.value.slice(0, s) : '',
+            after: field ? field.value.slice(e) : '',
+            frozenAsr: '',
+            userEdited: false
+          };
+        })();
 
     let wavBytes = null;
     try {
@@ -1696,6 +1977,7 @@ export function createVoiceController({
             if (originKey) pendingJobs.delete(originKey);
             renderCaptureBar();
             updateTriggerButton();
+            if (isCurrentTarget(origin)) clearVisualMirror();
             if (finalFullText) {
               if (onSendToTarget) {
                 await onSendToTarget({ chatId: origin.chatId, hubPath: origin.hubPath, text: finalFullText });
@@ -1785,6 +2067,7 @@ export function createVoiceController({
               const idx = field.value.lastIndexOf(effectiveSpeech);
               if (idx >= 0) {
                 field.value = field.value.slice(0, idx) + finalSpeech + field.value.slice(idx + effectiveSpeech.length);
+                try { field.setSelectionRange(field.value.length, field.value.length); } catch {}
                 onInputChanged?.();
               }
             }
@@ -1795,6 +2078,7 @@ export function createVoiceController({
         if (originKey) pendingJobs.delete(originKey);
         renderCaptureBar();
         updateTriggerButton();
+        if (isCurrentTarget(origin)) clearVisualMirror();
 
         if (onSendToTarget) {
           await onSendToTarget({ chatId: origin.chatId, hubPath: origin.hubPath, text: finalFullText });
@@ -2381,6 +2665,7 @@ export function createVoiceController({
   }
 
   function onViewChanged() {
+    if (uiState !== 'recording') clearVisualMirror();
     renderCaptureBar();
     renderRefineChip();
     updateTriggerButton();

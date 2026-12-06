@@ -1,6 +1,5 @@
 import { chatLink, chatLinks } from './chat-links.mjs';
 import { icon } from './icons.js';
-import { createScene4dBlock } from './scene4d.js';
 
 const KEYWORDS = new Set([
   'async', 'await', 'break', 'case', 'catch', 'class', 'const', 'continue', 'debugger', 'default',
@@ -30,6 +29,11 @@ function normalizeLang(lang) {
 
 export function highlightCode(code, lang) {
   const frag = document.createDocumentFragment();
+  if (!code) return frag;
+  if (code.length > 4000) {
+    frag.append(code);
+    return frag;
+  }
   const norm = normalizeLang(lang);
   if (norm === 'diff') {
     const lines = code.split('\n');
@@ -640,10 +644,10 @@ function renderFlowchartSvg(code) {
   });
   const defs = svgEl('defs');
   const marker = svgEl('marker', {
-    id: markerId, viewBox: '0 0 10 10', refX: '8.5', refY: '5',
-    markerWidth: '6.5', markerHeight: '6.5', orient: 'auto-start-reverse'
+    id: markerId, viewBox: '0 0 10 10', refX: '8', refY: '5',
+    markerWidth: '9', markerHeight: '9', markerUnits: 'userSpaceOnUse', orient: 'auto-start-reverse'
   });
-  marker.append(svgEl('path', { d: 'M 0 1.5 L 10 5 L 0 8.5 z', class: 'mm-arrow-fill' }));
+  marker.append(svgEl('path', { d: 'M 1 1.8 L 9 5 L 1 8.2 L 2.8 5 z', class: 'mm-arrow-fill' }));
   defs.append(marker);
   svg.append(defs);
 
@@ -754,8 +758,8 @@ function renderSequenceSvg(code) {
   const markerId = 'mm-seq-' + Math.random().toString(36).slice(2, 8);
   const svg = svgEl('svg', { class: 'mm-svg', viewBox: `0 0 ${totalW} ${totalH}`, width: totalW, height: totalH });
   const defs = svgEl('defs');
-  const marker = svgEl('marker', { id: markerId, viewBox: '0 0 10 10', refX: '8.5', refY: '5', markerWidth: '6.5', markerHeight: '6.5', orient: 'auto-start-reverse' });
-  marker.append(svgEl('path', { d: 'M 0 1.5 L 10 5 L 0 8.5 z', class: 'mm-arrow-fill' }));
+  const marker = svgEl('marker', { id: markerId, viewBox: '0 0 10 10', refX: '8', refY: '5', markerWidth: '9', markerHeight: '9', markerUnits: 'userSpaceOnUse', orient: 'auto-start-reverse' });
+  marker.append(svgEl('path', { d: 'M 1 1.8 L 9 5 L 1 8.2 L 2.8 5 z', class: 'mm-arrow-fill' }));
   defs.append(marker);
   svg.append(defs);
 
@@ -1021,8 +1025,8 @@ function renderStateSvg(code) {
   const markerId = 'mm-st-' + Math.random().toString(36).slice(2, 8);
   const svg = svgEl('svg', { class: 'mm-svg', viewBox: `0 0 ${Math.ceil(totalW)} ${Math.ceil(totalH)}`, width: Math.ceil(totalW), height: Math.ceil(totalH) });
   const defs = svgEl('defs');
-  const marker = svgEl('marker', { id: markerId, viewBox: '0 0 10 10', refX: '8.5', refY: '5', markerWidth: '6.5', markerHeight: '6.5', orient: 'auto-start-reverse' });
-  marker.append(svgEl('path', { d: 'M 0 1.5 L 10 5 L 0 8.5 z', class: 'mm-arrow-fill' }));
+  const marker = svgEl('marker', { id: markerId, viewBox: '0 0 10 10', refX: '8', refY: '5', markerWidth: '9', markerHeight: '9', markerUnits: 'userSpaceOnUse', orient: 'auto-start-reverse' });
+  marker.append(svgEl('path', { d: 'M 1 1.8 L 9 5 L 1 8.2 L 2.8 5 z', class: 'mm-arrow-fill' }));
   defs.append(marker);
   svg.append(defs);
 
@@ -1690,7 +1694,8 @@ function resolveMarkdownImageSrc(rawUrl, opts = {}) {
 
 function createInlineImage(alt, rawUrl, opts = {}) {
   const resolved = resolveMarkdownImageSrc(rawUrl, opts);
-  const label = alt || (resolved?.localPath ? resolved.localPath.split('/').pop() : '图片');
+  const fileName = resolved?.localPath ? resolved.localPath.split('/').pop() : '';
+  const label = alt || fileName || '图片';
   if (!resolved?.src) {
     const chip = document.createElement('button');
     chip.type = 'button';
@@ -1702,17 +1707,83 @@ function createInlineImage(alt, rawUrl, opts = {}) {
 
   const wrap = document.createElement('span');
   wrap.className = 'md-img-wrap';
+  const stage = document.createElement('span');
+  stage.className = 'md-img-stage';
+
   const img = document.createElement('img');
   img.className = 'md-inline-img';
   img.src = resolved.src;
   img.alt = label;
   img.loading = 'lazy';
-  img.title = label + '（点击放大查看）';
+  img.draggable = false;
+  img.dataset.imgName = label;
+  if (fileName) img.dataset.imgFilename = fileName;
+  if (resolved.localPath) img.dataset.localPath = resolved.localPath;
+  img.title = label + '（点击放大 · 右键复制/下载）';
   img.onclick = (e) => {
     e.stopPropagation();
-    if (opts.onPreviewImage) opts.onPreviewImage(resolved.src, label);
+    if (opts.onPreviewImage) opts.onPreviewImage(resolved.src, label, { localPath: resolved.localPath || '', filename: fileName });
     else if (resolved.localPath && opts.onOpenFile) opts.onOpenFile(resolved.localPath);
   };
+
+  const actions = document.createElement('span');
+  actions.className = 'md-img-actions';
+
+  const copyBtn = document.createElement('button');
+  copyBtn.type = 'button';
+  copyBtn.className = 'md-img-action-btn';
+  copyBtn.title = '复制图片';
+  copyBtn.setAttribute('aria-label', '复制图片');
+  const copyLbl = document.createElement('span');
+  copyLbl.textContent = '复制';
+  copyBtn.append(icon('copy-outline', { size: 13 }), copyLbl);
+  let copyTimer = 0;
+  copyBtn.onclick = async (e) => {
+    e.stopPropagation();
+    e.preventDefault();
+    if (!opts.onCopyImage) return;
+    const ok = await opts.onCopyImage({
+      src: resolved.src,
+      name: label,
+      filename: fileName,
+      localPath: resolved.localPath || '',
+      imgEl: img
+    });
+    if (ok) {
+      clearTimeout(copyTimer);
+      copyBtn.classList.add('is-copied');
+      copyLbl.textContent = '已复制';
+      copyBtn.replaceChildren(icon('check-outline', { size: 13 }), copyLbl);
+      copyTimer = setTimeout(() => {
+        copyBtn.classList.remove('is-copied');
+        copyLbl.textContent = '复制';
+        copyBtn.replaceChildren(icon('copy-outline', { size: 13 }), copyLbl);
+      }, 1500);
+    }
+  };
+
+  const dlBtn = document.createElement('button');
+  dlBtn.type = 'button';
+  dlBtn.className = 'md-img-action-btn';
+  dlBtn.title = '下载图片';
+  dlBtn.setAttribute('aria-label', '下载图片');
+  const dlLbl = document.createElement('span');
+  dlLbl.textContent = '下载';
+  dlBtn.append(icon('download-outline', { size: 13 }), dlLbl);
+  dlBtn.onclick = (e) => {
+    e.stopPropagation();
+    e.preventDefault();
+    void opts.onDownloadImage?.({
+      src: resolved.src,
+      name: label,
+      filename: fileName,
+      localPath: resolved.localPath || '',
+      imgEl: img
+    });
+  };
+
+  actions.append(copyBtn, dlBtn);
+
   img.onerror = () => {
     const fallback = document.createElement('button');
     fallback.type = 'button';
@@ -1724,7 +1795,8 @@ function createInlineImage(alt, rawUrl, opts = {}) {
     };
     wrap.replaceChildren(fallback);
   };
-  wrap.append(img);
+  stage.append(img, actions);
+  wrap.append(stage);
   if (alt) {
     const cap = document.createElement('span');
     cap.className = 'md-img-caption';
@@ -1941,9 +2013,9 @@ function appendPlainWithRefs(node, text, opts) {
   let last = 0;
   for (const m of text.matchAll(combined)) {
     if (m.index > last) node.append(text.slice(last, m.index));
-    const chatId = m[2] || m[3];
-    const fileRef = m[4];
-    const bareUrl = m[5];
+    const chatId = m[2] || m[3] || m[4];
+    const fileRef = m[5];
+    const bareUrl = m[6];
     if (chatId) {
       const target = chats.find(c => c.id === chatId);
       const a = document.createElement('a');
@@ -2177,6 +2249,38 @@ function renderInline(parent, text, opts) {
         parent.append(document.createElement('br'));
         i += brMatch[0].length;
         continue;
+      }
+    }
+
+    // Bare local file path or file:// URL (e.g. (/Users/...) from desktop bridges)
+    if (
+      (text[i] === '/' || text.startsWith('file://', i)) &&
+      (i === 0 || /[\s(（【\[《「『:：,，;；]/.test(text[i - 1]))
+    ) {
+      const rest = text.slice(i);
+      const pathMatch = rest.match(/^(?:file:\/\/\/[^\s<>)"'）】\]》」』]+|\/(?:Users|Applications|Library|Volumes|tmp|var|opt|etc)\/[^\s<>)"'）】\]》」』]+)/);
+      if (pathMatch) {
+        let rawPath = pathMatch[0].replace(/[.,;:!?。，；：！？]+$/, '');
+        const fileInfo = parseFileHref(rawPath);
+        if (fileInfo) {
+          flush();
+          const btn = document.createElement('button');
+          btn.type = 'button';
+          btn.className = 'md-file-link';
+          btn.title = fileInfo.path + (fileInfo.line ? ':' + fileInfo.line : '') + '（点击预览 · 右键复制文件或地址）';
+          btn.append(icon('deliver-doc', { size: 13, className: 'md-link-icon' }));
+          btn.append(document.createTextNode(rawPath));
+          btn.onclick = () => opts.onOpenFile?.(fileInfo.path, fileInfo.line);
+          btn.oncontextmenu = (e) => {
+            if (!opts.onFileContextMenu) return;
+            e.preventDefault();
+            e.stopPropagation();
+            opts.onFileContextMenu(e, fileInfo.path, fileInfo.line);
+          };
+          parent.append(btn);
+          i += rawPath.length;
+          continue;
+        }
       }
     }
 
@@ -2624,10 +2728,7 @@ function parseBlocks(container, lines, opts) {
       }
       const codeStr = codeLines.join('\n');
       const lowerLang = lang.toLowerCase();
-      if (lowerLang === 'scene4d' || lowerLang === 'scene') {
-        const s4d = createScene4dBlock(codeStr, opts);
-        container.append(s4d || createCodeBlock(codeStr, lang, opts));
-      } else if (lowerLang === 'mermaid') {
+      if (lowerLang === 'mermaid') {
         container.append(createMermaidBlock(codeStr, opts));
       } else if (!opts.streaming && (lowerLang === 'math' || lowerLang === 'latex' || lowerLang === 'tex')) {
         container.append(createMathBlock(codeStr, opts));

@@ -69,34 +69,45 @@ window.__ModuleLoader__.load({id:'dsh-antigravity-mode-local',factory:(require)=
   }
 
   function SparkIcon(){
-    const starD='M12 1.2C12.38 7.38 16.62 11.62 22.8 12C16.62 12.38 12.38 16.62 12 22.8C11.62 16.62 7.38 12.38 1.2 12C7.38 11.62 11.62 7.38 12 1.2Z';
+    // Official Google Gemini Spark silhouette & 4-color blend (synced with web/icons.js)
+    const starD='M11.521 1.574C11.352 2.247 11.131 2.901 10.856 3.54C10.139 5.205 9.158 6.661 7.909 7.909C6.661 9.156 5.205 10.139 3.54 10.856C2.902 11.131 2.247 11.352 1.574 11.521C1.355 11.577 1.2 11.773 1.2 12.0C1.2 12.227 1.355 12.423 1.574 12.479C2.247 12.648 2.901 12.869 3.54 13.144C5.205 13.861 6.66 14.842 7.909 16.09C9.158 17.339 10.141 18.795 10.856 20.46C11.131 21.098 11.352 21.753 11.521 22.426C11.577 22.645 11.774 22.8 12.0 22.8C12.227 22.8 12.423 22.645 12.479 22.426C12.648 21.753 12.869 21.099 13.144 20.46C13.861 18.795 14.842 17.34 16.09 16.09C17.339 14.842 18.795 13.859 20.46 13.144C21.098 12.869 21.753 12.648 22.426 12.479C22.645 12.423 22.8 12.226 22.8 12.0C22.8 11.773 22.645 11.577 22.426 11.521C21.753 11.352 21.099 11.131 20.46 10.856C18.795 10.139 17.34 9.158 16.09 7.909C14.842 6.661 13.859 5.205 13.144 3.54C12.869 2.902 12.648 2.247 12.479 1.574C12.423 1.355 12.227 1.2 12.0 1.2C11.773 1.2 11.577 1.355 11.521 1.574Z';
     return h('svg',{
       width:15,height:15,viewBox:'0 0 24 24',fill:'none','aria-hidden':'true',
       style:{flex:'none',marginRight:6,display:'block'}
     },
     h('defs',null,
       h('clipPath',{id:'ag-host-spark-clip'},h('path',{d:starD})),
-      h('radialGradient',{id:'ag-host-spark-red',cx:'5.2',cy:'19.6',r:'13.5',gradientUnits:'userSpaceOnUse'},
-        h('stop',{offset:'0%',stopColor:'#FC413D',stopOpacity:'1'}),
-        h('stop',{offset:'52%',stopColor:'#FC413D',stopOpacity:'0.85'}),
+      h('radialGradient',{id:'ag-host-spark-red',cx:'9.4',cy:'2.6',r:'11.6',gradientUnits:'userSpaceOnUse'},
+        h('stop',{offset:'0%',stopColor:'#FF4C48',stopOpacity:'1'}),
+        h('stop',{offset:'32%',stopColor:'#FF4C48',stopOpacity:'0.92'}),
+        h('stop',{offset:'68%',stopColor:'#FC413D',stopOpacity:'0.35'}),
         h('stop',{offset:'100%',stopColor:'#FC413D',stopOpacity:'0'})
       ),
-      h('radialGradient',{id:'ag-host-spark-yellow',cx:'2.4',cy:'11.2',r:'12.8',gradientUnits:'userSpaceOnUse'},
-        h('stop',{offset:'0%',stopColor:'#FBBC04',stopOpacity:'1'}),
-        h('stop',{offset:'48%',stopColor:'#FBBC04',stopOpacity:'0.9'}),
+      h('radialGradient',{id:'ag-host-spark-green',cx:'9.2',cy:'21.0',r:'12.6',gradientUnits:'userSpaceOnUse'},
+        h('stop',{offset:'0%',stopColor:'#1FC86E',stopOpacity:'1'}),
+        h('stop',{offset:'32%',stopColor:'#22C86E',stopOpacity:'0.92'}),
+        h('stop',{offset:'68%',stopColor:'#00B95C',stopOpacity:'0.35'}),
+        h('stop',{offset:'100%',stopColor:'#00B95C',stopOpacity:'0'})
+      ),
+      h('radialGradient',{id:'ag-host-spark-yellow',cx:'1.8',cy:'12.0',r:'10.8',gradientUnits:'userSpaceOnUse'},
+        h('stop',{offset:'0%',stopColor:'#FFE01B',stopOpacity:'1'}),
+        h('stop',{offset:'28%',stopColor:'#FFD111',stopOpacity:'0.92'}),
+        h('stop',{offset:'62%',stopColor:'#FBBC04',stopOpacity:'0.36'}),
         h('stop',{offset:'100%',stopColor:'#FBBC04',stopOpacity:'0'})
       ),
-      h('radialGradient',{id:'ag-host-spark-green',cx:'12.4',cy:'2.2',r:'11.8',gradientUnits:'userSpaceOnUse'},
-        h('stop',{offset:'0%',stopColor:'#00B95C',stopOpacity:'1'}),
-        h('stop',{offset:'48%',stopColor:'#00B95C',stopOpacity:'0.85'}),
-        h('stop',{offset:'100%',stopColor:'#00B95C',stopOpacity:'0'})
+      h('radialGradient',{id:'ag-host-spark-blue',cx:'16.4',cy:'12.0',r:'8.6',gradientUnits:'userSpaceOnUse'},
+        h('stop',{offset:'0%',stopColor:'#3186FF',stopOpacity:'1'}),
+        h('stop',{offset:'44%',stopColor:'#3186FF',stopOpacity:'0.88'}),
+        h('stop',{offset:'76%',stopColor:'#3186FF',stopOpacity:'0.35'}),
+        h('stop',{offset:'100%',stopColor:'#3186FF',stopOpacity:'0'})
       )
     ),
     h('g',{clipPath:'url(#ag-host-spark-clip)'},
       h('rect',{x:0,y:0,width:24,height:24,fill:'#3186FF'}),
       h('rect',{x:0,y:0,width:24,height:24,fill:'url(#ag-host-spark-red)'}),
+      h('rect',{x:0,y:0,width:24,height:24,fill:'url(#ag-host-spark-green)'}),
       h('rect',{x:0,y:0,width:24,height:24,fill:'url(#ag-host-spark-yellow)'}),
-      h('rect',{x:0,y:0,width:24,height:24,fill:'url(#ag-host-spark-green)'})
+      h('rect',{x:0,y:0,width:24,height:24,fill:'url(#ag-host-spark-blue)'})
     ));
   }
 
@@ -140,7 +151,7 @@ window.__ModuleLoader__.load({id:'dsh-antigravity-mode-local',factory:(require)=
       d.suggestion?'- 建议: '+d.suggestion:'',
       '- 结构化日志: '+(d.logPath||'~/Library/Application Support/AI Workbench/logs/incidents.jsonl'),
       '- AI 交接文档: '+(d.handoffPath||'~/Library/Application Support/AI Workbench/logs/LATEST_AI_HANDOFF.md'),
-      '- 维护手册: '+(d.recoveryDocPath||'工作台安装目录下的 RECOVERY_AND_MAINTENANCE.md'),
+      '- 维护手册: ~/Tools/dsh-antigravity-mode/RECOVERY_AND_MAINTENANCE.md',
       Array.isArray(d.stderrTail)&&d.stderrTail.length?'\n```text\n'+d.stderrTail.join('\n')+'\n```':''
     ].filter(Boolean).join('\n');
     const badge=(t,bg,fg)=>h('span',{style:{padding:'1px 6px',borderRadius:999,fontSize:10.5,fontWeight:600,lineHeight:1.3,fontFamily:'ui-monospace,SFMono-Regular,Menlo,monospace',background:bg,color:fg}},t);
@@ -530,6 +541,22 @@ window.__ModuleLoader__.load({id:'dsh-antigravity-mode-local',factory:(require)=
       window.addEventListener('message',onMessage);
       return ()=>window.removeEventListener('message',onMessage);
     },[state.url,syncTheme,selected]);
+
+    useEffect(()=>{
+      if(!selected||!mounted||!state.url)return;
+      const targetOrigin=new URL(state.url).origin;
+      const notifyActivated=()=>frame.current?.contentWindow?.postMessage({type:'workbench-activated'},targetOrigin);
+      const notifyHostFocus=()=>frame.current?.contentWindow?.postMessage({type:'workbench-host-focus'},targetOrigin);
+      const timer=setTimeout(notifyActivated,20);
+      const onVis=()=>{if(document.visibilityState==='visible')notifyHostFocus();};
+      window.addEventListener('focus',notifyHostFocus);
+      document.addEventListener('visibilitychange',onVis);
+      return ()=>{
+        clearTimeout(timer);
+        window.removeEventListener('focus',notifyHostFocus);
+        document.removeEventListener('visibilitychange',onVis);
+      };
+    },[selected,mounted,state.url]);
 
     function select(value){choose(value);if(value)mount(true);}
 

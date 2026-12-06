@@ -1,4 +1,88 @@
 import { icon } from './icons.js';
+import { formatChatMention } from './chat-links.mjs';
+
+const CHAT_DRAG_MIME = 'application/x-dsh-chat';
+const CHAT_TEXT_PREFIX_RE = /^chat:([a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12})$/i;
+
+function parseSafeHttpUrl(raw) {
+  const s = String(raw || '').trim();
+  if (!s) return '';
+  try {
+    const u = new URL(s);
+    if ((u.protocol === 'http:' || u.protocol === 'https:') && u.hostname) {
+      return u.toString();
+    }
+  } catch {}
+  return '';
+}
+
+function extractUrlsFromUriList(raw) {
+  const out = [];
+  const seen = new Set();
+  for (const line of String(raw || '').split(/\r?\n/)) {
+    const trimmed = line.trim();
+    if (!trimmed || trimmed.startsWith('#')) continue;
+    const url = parseSafeHttpUrl(trimmed);
+    if (url && !seen.has(url)) {
+      seen.add(url);
+      out.push(url);
+    }
+  }
+  return out;
+}
+
+function extractUrlsFromHtml(raw) {
+  const html = String(raw || '').trim();
+  if (!html) return [];
+  try {
+    const doc = new DOMParser().parseFromString(html, 'text/html');
+    const out = [];
+    const seen = new Set();
+    for (const a of doc.querySelectorAll('a[href]')) {
+      const url = parseSafeHttpUrl(a.getAttribute('href'));
+      if (url && !seen.has(url)) {
+        seen.add(url);
+        out.push(url);
+      }
+    }
+    return out;
+  } catch {
+    return [];
+  }
+}
+
+function extractUrlsFromPlainText(raw) {
+  const lines = String(raw || '').split(/\r?\n/).map(s => s.trim()).filter(Boolean);
+  if (!lines.length) return [];
+  const out = [];
+  const seen = new Set();
+  for (const line of lines) {
+    const url = parseSafeHttpUrl(line);
+    if (!url) return [];
+    if (!seen.has(url)) {
+      seen.add(url);
+      out.push(url);
+    }
+  }
+  return out;
+}
+
+function resolveExternalUrlsFromDataTransfer(dt) {
+  if (!dt || typeof dt.getData !== 'function') return [];
+  const uriList = extractUrlsFromUriList(safeGetData(dt, 'text/uri-list'));
+  if (uriList.length) return uriList;
+  const htmlUrls = extractUrlsFromHtml(safeGetData(dt, 'text/html'));
+  if (htmlUrls.length) return htmlUrls;
+  return extractUrlsFromPlainText(safeGetData(dt, 'text/plain'));
+}
+
+function safeGetData(dt, type) {
+  try {
+    return dt.getData(type) || '';
+  } catch {
+    return '';
+  }
+}
 
 function formatBytes(n) {
   if (!Number.isFinite(n) || n < 1024) return (n || 0) + ' B';
@@ -33,7 +117,8 @@ function classifyFileBadge(name = '', mime = '') {
 export function references({
   input, chatId, key = '', getMediaKey = null, load, status, getChats,
   getFavoriteSkills, getFavoriteMcps, onMountTool,
-  onOpenLinkDialog, onPreviewImage, onAttachmentsChange
+  onOpenLinkDialog, onPreviewImage, onAttachmentsChange,
+  getActiveChatDrag = null, getTargetChatId = null, canDropToComposer = null
 }) {
   const results = document.querySelector('#ref-results');
   const chips = document.querySelector('#attached');
@@ -41,6 +126,11 @@ export function references({
   const add = document.querySelector('#add-file');
   const menu = document.querySelector('#add-menu');
   const dropOverlay = document.querySelector('#drop-overlay');
+  const composeForm = document.querySelector('#compose');
+  const composerDropHint = document.querySelector('#composer-drop-hint');
+  const composerDropHintIcon = document.querySelector('#composer-drop-hint-icon');
+  const composerDropHintText = document.querySelector('#composer-drop-hint-text');
+  const mainCol = document.querySelector('.main-col');
 
   const byChat = new Map();
   const removedDraftIds = new Set();
@@ -147,6 +237,9 @@ export function references({
         const src = f.previewUrl || `data:${f.mime};base64,${f.data}`;
         img.src = src;
         img.alt = f.name;
+        img.dataset.imgName = f.name || '图片';
+        img.dataset.imgFilename = f.name || '';
+        img.draggable = false;
         imgBtn.append(img);
         imgBtn.onclick = () => onPreviewImage?.(src, f.name);
 
@@ -191,6 +284,13 @@ export function references({
     }
   }
 
+  function focusInputWithCaret(caretPos) {
+    const pos = typeof caretPos === 'number' ? Math.max(0, Math.min(input.value.length, caretPos)) : input.value.length;
+    input.focus();
+    try { input.setSelectionRange(pos, pos); } catch {}
+    if (pos >= input.value.length) input.scrollTop = input.scrollHeight;
+  }
+
   function select(i) {
     const entry = entries[i];
     if (!entry) return;
@@ -202,39 +302,43 @@ export function references({
     }
     if (entry.kind === 'mention-mcp') {
       input.setRangeText('', start, end, 'end');
+      const caret = typeof input.selectionEnd === 'number' ? input.selectionEnd : input.value.length;
       close();
       onMountTool?.('mcp', entry.mcpId, entry.displayName || entry.mcpId);
-      input.focus();
+      focusInputWithCaret(caret);
       input.dispatchEvent(new Event('input'));
       return;
     }
     if (entry.kind === 'mention-rule') {
       input.setRangeText('@规则{AGENTS.md} ', start, end, 'end');
+      const caret = typeof input.selectionEnd === 'number' ? input.selectionEnd : input.value.length;
       close();
-      input.focus();
+      focusInputWithCaret(caret);
       input.dispatchEvent(new Event('input'));
       return;
     }
     if (entry.kind === 'mention-dir') {
       input.setRangeText(`@目录{${entry.value}} `, start, end, 'end');
+      const caret = typeof input.selectionEnd === 'number' ? input.selectionEnd : input.value.length;
       close();
-      input.focus();
+      focusInputWithCaret(caret);
       input.dispatchEvent(new Event('input'));
       return;
     }
     if (entry.kind === 'mention-chat') {
-      const safeTitle = String(entry.title || '新对话').replace(/[「」\r\n]/g, ' ').trim();
-      const replacement = `@对话「${safeTitle}」(id:${entry.chatId}) `;
+      const replacement = formatChatMention(entry.chatId, entry.title) + ' ';
       input.setRangeText(replacement, start, end, 'end');
+      const caret = typeof input.selectionEnd === 'number' ? input.selectionEnd : input.value.length;
       close();
-      input.focus();
+      focusInputWithCaret(caret);
       input.dispatchEvent(new Event('input'));
       return;
     }
     const replacement = marker === '/' ? '/' + entry.value + ' ' : '@{' + entry.value + '} ';
     input.setRangeText(replacement, start, end, 'end');
+    const caret = typeof input.selectionEnd === 'number' ? input.selectionEnd : input.value.length;
     close();
-    input.focus();
+    focusInputWithCaret(caret);
     input.dispatchEvent(new Event('input'));
   }
 
@@ -501,10 +605,15 @@ export function references({
 
   function insertMarker(mark) {
     menu.hidden = true;
-    const at = input.selectionStart;
+    const rawAt = typeof input.selectionStart === 'number' ? input.selectionStart : input.value.length;
+    const rawEnd = typeof input.selectionEnd === 'number' ? input.selectionEnd : rawAt;
+    const useEnd = document.activeElement !== input && rawAt === 0 && rawEnd === 0 && input.value.length > 0;
+    const at = useEnd ? input.value.length : rawAt;
+    const endPos = useEnd ? input.value.length : rawEnd;
     const prefix = at && !/\s/.test(input.value[at - 1]) ? ' ' : '';
-    input.setRangeText(prefix + mark, at, input.selectionEnd, 'end');
-    input.focus();
+    input.setRangeText(prefix + mark, at, endPos, 'end');
+    const caret = typeof input.selectionEnd === 'number' ? input.selectionEnd : input.value.length;
+    focusInputWithCaret(caret);
     input.dispatchEvent(new Event('input'));
   }
   document.querySelector('#add-skill').onclick = () => insertMarker('/');
@@ -579,57 +688,277 @@ export function references({
 
   picker.onchange = () => void attach(Array.from(picker.files));
   input.addEventListener('paste', (event) => {
-    const files = Array.from(event.clipboardData?.files || []);
+    const cd = event.clipboardData;
+    let files = Array.from(cd?.files || []);
+    if (!files.length && cd?.items?.length) {
+      files = Array.from(cd.items)
+        .filter(item => item.kind === 'file')
+        .map(item => item.getAsFile())
+        .filter(Boolean);
+    }
     if (files.length) {
       event.preventDefault();
       void attach(files);
     }
   });
 
-  // Full-window drag-and-drop overlay
+  // Full-window file drop + composer link/chat drop
   let dragDepth = 0;
+  let inPageDrag = false;
+
+  function insertTextAtCursor(snippet) {
+    const text = String(snippet || '').trim();
+    if (!text) return;
+    const val = input.value || '';
+    const wasFocused = document.activeElement === input;
+    const rawStart = typeof input.selectionStart === 'number' ? input.selectionStart : val.length;
+    const rawEnd = typeof input.selectionEnd === 'number' ? input.selectionEnd : rawStart;
+    const useEnd = !wasFocused && rawStart === 0 && rawEnd === 0 && val.length > 0;
+    const selStart = useEnd ? val.length : rawStart;
+    const selEnd = useEnd ? val.length : rawEnd;
+    const needLeadSpace = selStart > 0 && !/\s/.test(val[selStart - 1]);
+    const needTrailSpace = selEnd >= val.length || !/\s/.test(val[selEnd]);
+    const inserted = (needLeadSpace ? ' ' : '') + text + (needTrailSpace ? ' ' : '');
+    input.focus();
+    let applied = false;
+    try {
+      input.setSelectionRange(selStart, selEnd);
+      applied = typeof document.execCommand === 'function' && document.execCommand('insertText', false, inserted);
+    } catch {
+      applied = false;
+    }
+    if (!applied) {
+      input.setRangeText(inserted, selStart, selEnd, 'end');
+      input.dispatchEvent(new Event('input'));
+    }
+    const caret = selStart + inserted.length;
+    focusInputWithCaret(caret);
+  }
+
+  function hasDropTargetReady() {
+    if (typeof canDropToComposer === 'function') return Boolean(canDropToComposer());
+    return Boolean(chatId());
+  }
+
+  function activeSelfChatId() {
+    if (typeof getTargetChatId === 'function') return String(getTargetChatId() || '');
+    return String(chatId() || '');
+  }
+
   function hasFiles(e) {
     return Array.from(e.dataTransfer?.types || []).includes('Files');
   }
+
+  function hasSidebarChatType(e) {
+    const types = Array.from(e.dataTransfer?.types || []);
+    if (types.includes(CHAT_DRAG_MIME)) return true;
+    const active = typeof getActiveChatDrag === 'function' ? getActiveChatDrag() : null;
+    return Boolean(active?.kind === 'chat' && active.chatId);
+  }
+
+  function hasExternalUrlType(e) {
+    if (inPageDrag || hasFiles(e) || hasSidebarChatType(e)) return false;
+    const types = Array.from(e.dataTransfer?.types || []).map(t => String(t).toLowerCase());
+    return types.includes('text/uri-list');
+  }
+
+  function resolveDraggedChatInfo(dt) {
+    const rawJson = safeGetData(dt, CHAT_DRAG_MIME);
+    if (rawJson) {
+      try {
+        const parsed = JSON.parse(rawJson);
+        if (parsed?.id) return { id: String(parsed.id), title: String(parsed.title || '新对话') };
+      } catch {}
+    }
+    const active = typeof getActiveChatDrag === 'function' ? getActiveChatDrag() : null;
+    if (active?.kind === 'chat' && active.chatId) {
+      return { id: String(active.chatId), title: String(active.title || '新对话') };
+    }
+    const plain = safeGetData(dt, 'text/plain').trim();
+    const m = plain.match(CHAT_TEXT_PREFIX_RE);
+    if (m) {
+      const found = (typeof getChats === 'function' ? getChats() : [])?.find(c => c?.id === m[1]);
+      return { id: m[1], title: String(found?.title || '新对话') };
+    }
+    return null;
+  }
+
+  function isInMainDropArea(target) {
+    if (!(target instanceof Node)) return false;
+    if (composeForm?.contains(target)) return true;
+    return Boolean(mainCol && mainCol.contains(target));
+  }
+
+  function showComposerDropHint(mode, label) {
+    if (!composeForm || !composerDropHint) return;
+    composeForm.classList.toggle('is-drop-target', mode !== 'blocked');
+    composeForm.classList.toggle('is-drop-blocked', mode === 'blocked');
+    if (composerDropHintIcon) {
+      composerDropHintIcon.replaceChildren(icon(mode === 'blocked' ? 'warning-outline' : 'link-outline', { size: 16 }));
+    }
+    if (composerDropHintText) composerDropHintText.textContent = label || '';
+    composerDropHint.hidden = false;
+  }
+
+  function hideComposerDropHint() {
+    composeForm?.classList.remove('is-drop-target', 'is-drop-blocked');
+    if (composerDropHint && !composerDropHint.hidden) composerDropHint.hidden = true;
+  }
+
   function hideDropOverlay() {
     dragDepth = 0;
     if (dropOverlay && !dropOverlay.hidden) dropOverlay.hidden = true;
+    hideComposerDropHint();
   }
+
+  function resetAllDragState() {
+    inPageDrag = false;
+    hideDropOverlay();
+  }
+
+  document.addEventListener('dragstart', (e) => {
+    const t = e.target;
+    if (t instanceof Element && t.closest('[data-chat-drag="1"], .ws-row, .sidebar-partition-block')) {
+      inPageDrag = false;
+      return;
+    }
+    inPageDrag = true;
+  }, true);
+
   document.addEventListener('dragenter', (e) => {
-    if (!hasFiles(e) || !chatId()) return;
+    if (!hasDropTargetReady()) return;
+    if (hasSidebarChatType(e)) {
+      if (!isInMainDropArea(e.target)) return;
+      e.preventDefault();
+      const active = typeof getActiveChatDrag === 'function' ? getActiveChatDrag() : null;
+      const selfId = activeSelfChatId();
+      if (selfId && active?.chatId === selfId) {
+        showComposerDropHint('blocked', '不能引用当前正在进行的对话');
+      } else {
+        const title = String(active?.title || '历史对话').trim();
+        showComposerDropHint('chat', `松开引用对话「${title}」`);
+      }
+      return;
+    }
+    if (hasExternalUrlType(e)) {
+      if (!isInMainDropArea(e.target)) return;
+      e.preventDefault();
+      showComposerDropHint('url', '松开插入链接到输入框');
+      return;
+    }
+    if (inPageDrag || !hasFiles(e) || !chatId()) return;
     e.preventDefault();
     dragDepth++;
     if (dropOverlay) dropOverlay.hidden = false;
   });
+
   document.addEventListener('dragover', (e) => {
-    if (!hasFiles(e) || !chatId()) return;
+    if (!hasDropTargetReady()) return;
+    if (hasSidebarChatType(e)) {
+      if (!isInMainDropArea(e.target)) {
+        hideComposerDropHint();
+        return;
+      }
+      e.preventDefault();
+      const active = typeof getActiveChatDrag === 'function' ? getActiveChatDrag() : null;
+      const selfId = activeSelfChatId();
+      if (selfId && active?.chatId === selfId) {
+        if (e.dataTransfer) e.dataTransfer.dropEffect = 'none';
+        showComposerDropHint('blocked', '不能引用当前正在进行的对话');
+      } else {
+        if (e.dataTransfer) e.dataTransfer.dropEffect = 'copy';
+        const title = String(active?.title || '历史对话').trim();
+        showComposerDropHint('chat', `松开引用对话「${title}」`);
+      }
+      return;
+    }
+    if (hasExternalUrlType(e)) {
+      if (!isInMainDropArea(e.target)) {
+        hideComposerDropHint();
+        return;
+      }
+      e.preventDefault();
+      if (e.dataTransfer) e.dataTransfer.dropEffect = 'copy';
+      showComposerDropHint('url', '松开插入链接到输入框');
+      return;
+    }
+    if (inPageDrag || !hasFiles(e) || !chatId()) return;
     e.preventDefault();
+    if (e.dataTransfer) e.dataTransfer.dropEffect = 'copy';
   });
+
   document.addEventListener('dragleave', (e) => {
     if (e.relatedTarget === null) {
       hideDropOverlay();
       return;
     }
+    if (mainCol && !mainCol.contains(e.relatedTarget)) {
+      hideComposerDropHint();
+    }
     if (dragDepth > 0) dragDepth--;
     if (dragDepth === 0 && dropOverlay) dropOverlay.hidden = true;
   });
-  document.addEventListener('dragend', hideDropOverlay);
-  window.addEventListener('blur', hideDropOverlay);
+
+  document.addEventListener('dragend', () => {
+    queueMicrotask(resetAllDragState);
+  });
+  window.addEventListener('blur', resetAllDragState);
+  window.addEventListener('mouseup', () => {
+    if (inPageDrag) queueMicrotask(() => { inPageDrag = false; });
+  });
   document.addEventListener('visibilitychange', () => {
-    if (document.hidden) hideDropOverlay();
+    if (document.hidden) resetAllDragState();
   });
   document.addEventListener('keydown', (e) => {
-    if (e.key === 'Escape' && dropOverlay && !dropOverlay.hidden) hideDropOverlay();
+    if (e.key === 'Escape') resetAllDragState();
   });
   if (dropOverlay) {
     dropOverlay.addEventListener('click', hideDropOverlay);
   }
   document.addEventListener('drop', (e) => {
+    const wasInPage = inPageDrag;
+    inPageDrag = false;
     hideDropOverlay();
-    const files = Array.from(e.dataTransfer?.files || []);
-    if (files.length && chatId()) {
+    if (!hasDropTargetReady()) return;
+
+    const dt = e.dataTransfer;
+    if (!dt) return;
+    const selfId = activeSelfChatId();
+
+    // 1. Historical chat dragged into main chat area / composer
+    if (hasSidebarChatType(e)) {
+      if (!isInMainDropArea(e.target)) return;
+      e.preventDefault();
+      const chatInfo = resolveDraggedChatInfo(dt);
+      if (!chatInfo?.id) return;
+      if (selfId && chatInfo.id === selfId) {
+        status('不能引用当前正在进行的对话', true);
+        return;
+      }
+      insertTextAtCursor(formatChatMention(chatInfo.id, chatInfo.title));
+      return;
+    }
+
+    // 2. Files / images dragged in
+    const files = Array.from(dt.files || []);
+    if (files.length && !wasInPage && chatId()) {
       e.preventDefault();
       void attach(files);
+      return;
+    }
+
+    // 3. External URL(s) dragged into main chat area / composer (prevent accidental navigation)
+    if (!wasInPage && isInMainDropArea(e.target)) {
+      const urls = resolveExternalUrlsFromDataTransfer(dt);
+      if (urls.length) {
+        e.preventDefault();
+        insertTextAtCursor(urls.join(' '));
+        return;
+      }
+    }
+    // Safety net: prevent dropping an external URI anywhere else from navigating the workbench window
+    if (!wasInPage && Array.from(dt.types || []).some(t => String(t).toLowerCase() === 'text/uri-list')) {
+      e.preventDefault();
     }
   });
 
@@ -695,10 +1024,15 @@ export function references({
       cachedMcpList = null;
     },
     insertFileReference(relPath) {
-      const at = input.selectionStart ?? input.value.length;
+      const rawAt = input.selectionStart ?? input.value.length;
+      const rawEnd = input.selectionEnd ?? rawAt;
+      const useEnd = document.activeElement !== input && rawAt === 0 && rawEnd === 0 && input.value.length > 0;
+      const at = useEnd ? input.value.length : rawAt;
+      const endPos = useEnd ? input.value.length : rawEnd;
       const prefix = at && !/\s/.test(input.value[at - 1]) ? ' ' : '';
-      input.setRangeText(`${prefix}@{${relPath}} `, at, input.selectionEnd ?? at, 'end');
-      input.focus();
+      input.setRangeText(`${prefix}@{${relPath}} `, at, endPos, 'end');
+      const caret = typeof input.selectionEnd === 'number' ? input.selectionEnd : input.value.length;
+      focusInputWithCaret(caret);
       input.dispatchEvent(new Event('input'));
     }
   };

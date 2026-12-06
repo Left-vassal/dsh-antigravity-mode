@@ -11,7 +11,7 @@
 专门解决 AI 用久了「对话越攒越乱、旧结论翻不到、长对话打开卡顿、聊天记录不敢删」四个头疼问题；配合蜂群并行干活与像素停车场自动收尾，让大脑只专注思考本身。
 
 <p>
-  <img src="https://img.shields.io/badge/Version-v3.0.0-2563eb?style=flat-square" alt="Version v3.0.0" />
+  <img src="https://img.shields.io/badge/Version-v3.1.0-2563eb?style=flat-square" alt="Version v3.1.0" />
   <img src="https://img.shields.io/badge/Platform-macOS%20(Apple%20Silicon%20%2F%20Intel)-000000?style=flat-square&logo=apple&logoColor=white" alt="macOS" />
   <img src="https://img.shields.io/badge/Cache%20Hit-92.1%25%20(6.2亿输入实测)-10b981?style=flat-square" alt="92.1% Cache Hit" />
   <img src="https://img.shields.io/badge/Storage-省%2096%25%20(650MB→24MB)-0ea5e9?style=flat-square" alt="省 96% 存储空间" />
@@ -36,34 +36,42 @@
 
 <table>
   <tr>
-    <td align="center" width="20%">
+    <td align="center" width="33%">
       <a href="#为减轻大脑负担而生的对话管理体系">
         <b>🧭 理顺几十个对话</b><br />
-        <sub>自动归类 · 悬停定位 · 2ms 秒搜</sub>
+        <sub>自定义分区 · 自动归类 · 2ms 秒搜</sub>
       </a>
     </td>
-    <td align="center" width="20%">
+    <td align="center" width="33%">
       <a href="#双引擎协作蜂群并行干活与像素停车场自动收尾">
         <b>🚗 像素停车场</b><br />
-        <sub>5 级车型 · 干完活自动收尾</sub>
+        <sub>四方向像素车队 · 后台静默收尾</sub>
       </a>
     </td>
-    <td align="center" width="20%">
+    <td align="center" width="33%">
       <a href="#一硬核实测62-亿-token-账本与官方正面对比">
         <b>📊 烧不烧额度？</b><br />
         <sub>6.2 亿实测 · 92.1% 走缓存</sub>
       </a>
     </td>
-    <td align="center" width="20%">
+  </tr>
+  <tr>
+    <td align="center" width="33%">
       <a href="#四巧思博物馆50-个藏在细节里的好设计">
         <b>🧩 50 项细节</b><br />
         <sub>6 大抽屉 · 逐项探索</sub>
       </a>
     </td>
-    <td align="center" width="20%">
-      <a href="#六3-行命令零依赖安装">
+    <td align="center" width="33%">
+      <a href="#五开发试错与避坑记我们踩过的坑与主动放弃的方案">
+        <b>🧪 试错与避坑记</b><br />
+        <sub>踩过的坑 · 砍掉的方案 · 二开路标</sub>
+      </a>
+    </td>
+    <td align="center" width="33%">
+      <a href="#七3-行命令零依赖安装">
         <b>🚀 怎么装上用？</b><br />
-        <sub>3 行命令 · 无损可卸载</sub>
+        <sub>3 行命令 · 跨机开箱即用</sub>
       </a>
     </td>
   </tr>
@@ -422,11 +430,11 @@ flowchart LR
 </details>
 
 <details>
-<summary><b>✨ 抽屉 3 / 6 · 长对话与界面交互（15 个细节巧思）</b> — <i>3D/4D 立体舞台、一键上下文交接、排队原地改、双像素精灵、进度刻度尺</i></summary>
+<summary><b>✨ 抽屉 3 / 6 · 长对话与界面交互（15 个细节巧思）</b> — <i>自定义分区、一键上下文交接、排队原地改、双像素精灵、进度刻度尺</i></summary>
 
 | # | 功能细节 | 使用体验 |
 | :-: | :--- | :--- |
-| 20 | **3D/4D 交互立体舞台（`scene4d`）** | 遇到架构分层或时间演进，自动渲染为可旋转拖拽的 3D 分层或 4D 时间切片交互舞台，支持播放控制与居中全屏放大 |
+| 20 | **侧边栏自定义分区与空白新对话回收** | 像搭积木一样自由新建分区并拖拽整理对话；点开没发消息、没留草稿的空白对话自动回收，侧边栏永远干净利落 |
 | 21 | **一键无感上下文交接（Context Handoff）** | 上下文逼近上限时以克制圆点与弹出卡片轻提示，一键把当前背景与写作风格无缝交接到新对话 |
 | 22 | **排队消息原地修改防清空** | AI 流式输出刷新或中文输入法组词期间，双击修改排队中的消息可稳稳保活草稿与光标，绝不丢失刚敲的文字 |
 | 23 | **顶栏双像素精灵（蜂群 × 停车场）** | 顶栏并列驻守复古像素小蜜蜂与像素小车，实时以配色与动画反馈多体协作或停车场热度 |
@@ -440,7 +448,7 @@ flowchart LR
 | 31 | **极简胶囊点阵思考深度滑块** | `Low / Med / High / Max` 一键点选，轻任务快答、复杂任务深思 |
 | 32 | **交互式 Mermaid 流程图 + 宽表全屏** | 流程图支持真向量滚轮缩放、智能换行、拖拽边界与导出 SVG；5 列以上宽表格自适应列宽并支持 TSV 一键复制 |
 | 33 | **长回复自动定位开头 + 原地可编辑代码块** | 首次查看长回复自动滚至该轮开头无需手动往回翻；代码块支持原地微调后直接复制 |
-| 34 | **颜色编码文件卡片、图片灯箱与双套调光** | 拖入文件按类型分色徽章展示，图片点击进入缩放灯箱；曜石黑 ↔ 冰霜白双套独立调光，底层纯文本、前端富渲染；设置顶部 `v3.0.0` 胶囊悬停即显更新要点 |
+| 34 | **颜色编码文件卡片、图片灯箱与双套调光** | 拖入文件按类型分色徽章展示，图片点击进入缩放灯箱；曜石黑 ↔ 冰霜白双套独立调光，底层纯文本、前端富渲染；设置顶部 `v3.1.0` 胶囊悬停即显更新要点 |
 
 </details>
 
@@ -486,7 +494,38 @@ flowchart LR
 
 ---
 
-## 五、系统架构与 v3.0.0 重大更新速览
+## 五、开发试错与避坑记：我们踩过的坑与主动放弃的方案
+
+做工具最容易走弯路的地方，往往不是「写不出来」，而是做了不少看起来炫酷、天天用却添乱的设计。我们专门单开了一份 **[开发试错与避坑笔记（LESSONS_LEARNED.md）](./LESSONS_LEARNED.md)**，把开发时踩过的坑、修好的问题和亲手砍掉的功能原原本本摊出来，给拿到开源版本的你省时间、指方向：
+
+<table>
+  <tr>
+    <td width="50%" valign="top">
+      <b>✂️ 我们做过、用过、最后果断砍掉的</b>
+      <ul>
+        <li><b>砍掉 3D/4D 立体交互舞台</b>：演示很酷，日常干活容易看晕还费电，最终整块删除，回归 3 秒看懂的经典平面流程图。</li>
+        <li><b>砍掉果冻晃动与彩虹光圈</b>：看 10 秒惊艳、用 8 小时眼累，全部拿掉，只留安静克制的毛玻璃。</li>
+        <li><b>砍掉每条消息下的追踪按钮与固定栏目模板</b>：去掉满屏多余按钮和机械腔，让 AI 自然说人话。</li>
+        <li><b>放弃纯代码画车 + 弹窗切场</b>：换装四方向 AI 像素车队与原地 60 帧实景行车，回收改后台静默执行不再弹窗打断。</li>
+      </ul>
+    </td>
+    <td width="50%" valign="top">
+      <b>🛠️ 踩过的大坑与实测好用的解法</b>
+      <ul>
+        <li><b>工具吐出几万字撑爆上下文</b>：超长输出自动落盘临时文件，只给模型留精简首尾预览（<code>mcp-scratch.mjs</code>）。</li>
+        <li><b>跨对话记忆太勤快反而吵</b>：收紧历史触发门槛，把普通聊天与整理工具彻底隔离，互不串台。</li>
+        <li><b>玻璃渲染闪烁 + 光标切窗跳回开头</b>：隔离动画与玻璃层、锁定 SVG 箭头绝对像素，统一守护焦点/语音光标。</li>
+        <li><b>换台电脑开箱防踩坑</b>：路径全动态探测、可选扩展未装自动隐藏、8 组隔离测试 + 全新空机冷启动验证。</li>
+      </ul>
+    </td>
+  </tr>
+</table>
+
+> 想看完整的前因后果、具体解法，以及给二次开发者的 4 个魔改方向，直接阅读 **[开发试错与避坑笔记（LESSONS_LEARNED.md）](./LESSONS_LEARNED.md)**。
+
+---
+
+## 六、系统架构与 v3.1.0 重大更新速览
 
 <details>
 <summary><b>📐 点开查看无侵入三层架构图与代码目录结构</b></summary>
@@ -513,8 +552,12 @@ dsh-antigravity-mode/
 ├── scripts/                      # cordis.patch.yml 安全写入、12 项 doctor 体检、compact-db 瘦身、全套测试
 ├── speech/                       # 本地离线语音引擎（中英双语无限分段续录）
 ├── swarm/                        # 原生蜂群只读解析引擎
-├── web/                          # 统一设计系统、60fps 像素停车场（parking-view.js）与 3D/4D 舞台（scene4d.js）
+├── gemini-bridge-runtime.mjs     # 官方 Gemini 桌面端直连桥（可选扩展，未装自动隐藏）
+├── mcp-scratch.mjs               # 超长工具输出自动落盘与首尾精简预览
+├── child-thread-runtime.mjs      # 自规划子对话与阶段检查点运行时
+├── web/                          # 统一设计系统、四方向 AI 像素停车场（parking-view.js & web/parking/）
 ├── docs/                         # 互动展示页、像素停车场视觉大片、矢量动图与实机录屏动图
+├── LESSONS_LEARNED.md            # 开发试错与避坑笔记（踩坑、解法与砍掉的方案）
 ├── CHANGELOG.md                  # 完整版本更新日志
 └── LICENSE                       # GNU GPL v3.0
 ```
@@ -522,15 +565,15 @@ dsh-antigravity-mode/
 </details>
 
 > [!NOTE]
-> **`v3.0.0` 重大更新速览**（完整记录见 [CHANGELOG.md](./CHANGELOG.md)）
-> - **像素停车场（与蜂群平级双引擎）**：5 级车型、4 档热度红温预警、60fps 实景动画（隐藏 0% CPU）、放行 vs 液压砸扁回收、仅提炼 5% 核心经验且永远以最新规则为准（不让旧做法倒回来捣乱）；同步开源独立跨平台仓 [pixel-parking](https://github.com/Left-vassal/pixel-parking)。
-> - **密码与密钥防泄露保险箱**：归档对话自动扫描 8 类常见密钥、Token 与恢复码锁进本地保险箱，聊天记录里不留明文。
-> - **3D/4D 交互立体舞台（`scene4d`）与 Mermaid 进化**：分层纵深与时间切片可旋转立体舞台、真向量 Mermaid 缩放与排队消息边跑边改不清空。
-> - **一键无感上下文交接 + 中英双语无限时长语音 + 顶栏双像素精灵**：上下文超限优雅接续、超长语音无缝分段续录、蜂群蜜蜂 × 停车场小车并列驻守。
+> **`v3.1.0` 重大更新速览**（完整记录见 [CHANGELOG.md](./CHANGELOG.md)）
+> - **像素停车场全景实景升级**：换装四方向 AI 像素车队与 10 车位双出口场景，抬杆放行、错峰车队驶离、原地液压砸扁都在 60 帧实景里丝滑完成；回收改后台静默执行不弹窗打断，卡片直接给出放行/回收/复核建议。
+> - **侧边栏自定义分区 + 空白新对话自动回收**：支持自由新建分组与拖拽整理，点开未发消息的空白对话自动收走不留垃圾。
+> - **官方 Gemini 桌面端直连桥（可选）+ 更省额度**：装有本地桥接即可直连 Gemini 桌面端并查看实时额度（未装自动隐藏）；超长工具输出自动落盘只留首尾摘要，每轮自动提醒资源水位。
+> - **果断做减法 + 跨机开箱加固**：砍掉易眩晕的 3D/4D 舞台回归清晰平面流程图，根治玻璃闪烁与光标乱跳，新增 [试错与避坑笔记](./LESSONS_LEARNED.md)，并通过 8 组自动化测试与全新空机冷启动验证。
 
 ---
 
-## 六、3 行命令零依赖安装
+## 七、3 行命令零依赖安装
 
 ### 前置条件
 1. 已安装 **DeepSeek Harness** 并至少启动过一次。
@@ -580,5 +623,5 @@ cd ~/Tools/dsh-antigravity-mode
 
 <sub>
 <b>相关关键词：</b>
-#Antigravity #Antigravity桌面端替代 #Antigravity客户端 #AntigravityCLI #agy #DeepSeekHarness #DSH插件 #DSH扩展 #像素停车场 #PixelParking #信息整理 #知识蒸馏 #安全保险箱 #scene4d #Gemini桌面端 #AI工作台 #AI桌面客户端 #macOS效率工具 #Mac开源工具 #本地离线语音 #SenseVoice #AI语音纠错 #多Agent协作 #AgentSwarm #蜂群看板 #MCP工具箱 #Mermaid流程图 #LocalFirst #VibeCoding
+#Antigravity #Antigravity桌面端替代 #Antigravity客户端 #AntigravityCLI #agy #DeepSeekHarness #DSH插件 #DSH扩展 #像素停车场 #PixelParking #信息整理 #知识蒸馏 #安全保险箱 #自定义分区 #Gemini桌面端 #AI工作台 #AI桌面客户端 #macOS效率工具 #Mac开源工具 #本地离线语音 #SenseVoice #AI语音纠错 #多Agent协作 #AgentSwarm #蜂群看板 #MCP工具箱 #Mermaid流程图 #LocalFirst #VibeCoding
 </sub>

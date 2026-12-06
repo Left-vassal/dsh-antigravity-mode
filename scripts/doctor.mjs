@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath } from 'node:url';
-import { AGY_BIN, CLI_STATE_DIR, DATA_DIR, HISTORY_DB, HOME_DIR, ROOT_DIR, WORKBENCH_VERSION } from '../config.mjs';
+import { AGY_BIN, CLI_INSTALL_DIR, CLI_STATE_DIR, DATA_DIR, HISTORY_DB, HOME_DIR, ROOT_DIR, WORKBENCH_VERSION } from '../config.mjs';
 
 const HOME = HOME_DIR;
 const DSH_APP = '/Applications/DeepSeek Harness.app';
@@ -584,6 +584,53 @@ if (speechMissing.length === 0) {
       'FAIL',
       issues.join('；'),
       '参照 AGENTS.md 与 web/tokens.css / web/ui-kit.js 的三层统一设计契约修复'
+    );
+  }
+}
+
+// 11. Always-loaded AGENTS.md & scaffold anti-pollution gate (Rule Hygiene)
+{
+  const hygieneIssues = [];
+  const pollutionRules = [
+    { name: '负面刷新禁词/宿主背景泄漏', re: /(?:Cmd|⌘)\s*\+\s*R|非浏览器|不是浏览器|不是网站|刷新无效/i },
+    { name: '后台停车场/规则改写诱导泄漏', re: /项目分级停车场|固定三桶|整理停车场|apply_memory_curation|均视为未生效/ }
+  ];
+  const ruleTargets = [
+    ['AGENTS.md', path.join(ROOT_DIR, 'AGENTS.md')],
+    ['profile/AGENTS.md', path.join(CLI_INSTALL_DIR, 'profile/AGENTS.md')]
+  ];
+  let checkedFiles = 0;
+  for (const [label, filePath] of ruleTargets) {
+    if (!fs.existsSync(filePath)) continue;
+    checkedFiles++;
+    const lines = fs.readFileSync(filePath, 'utf8').split(/\r?\n/);
+    for (let i = 0; i < lines.length; i++) {
+      for (const rule of pollutionRules) {
+        if (rule.re.test(lines[i])) {
+          hygieneIssues.push(`${label}:${i + 1} 存在${rule.name}`);
+        }
+      }
+    }
+  }
+  const serverText = fs.readFileSync(path.join(ROOT_DIR, 'server.mjs'), 'utf8');
+  const scaffoldSlice = serverText.match(/function buildDefaultProjectRules[\s\S]*?\n\}/)?.[0] || '';
+  if (/整理停车场|固定三桶|_INDEX\.md/.test(scaffoldSlice)) {
+    hygieneIssues.push('server.mjs buildDefaultProjectRules 仍向新建项目写入后台停车场术语');
+  }
+  if (hygieneIssues.length === 0) {
+    record(
+      'rule-hygiene',
+      '常驻规则防污染门禁',
+      'PASS',
+      `已检查 ${checkedFiles} 份常驻 AGENTS.md 与新建项目脚手架模板，0 条负面禁词/后台流程泄漏`
+    );
+  } else {
+    record(
+      'rule-hygiene',
+      '常驻规则防污染门禁',
+      'FAIL',
+      hygieneIssues.join('；'),
+      '常驻规则只保留正向动作要求，禁止写入负面禁词或后台分拣流程'
     );
   }
 }

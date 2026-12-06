@@ -625,6 +625,7 @@ export function buildCurationLlmPrompt({ scope, existingCards = [], ancestorGuar
     '4. kind 只能是 guardrail（硬红线）或 preference（偏好/习惯）。',
     '5. 禁止输出任何客户资料、具体报价、项目业务细节到 suggestGlobal=true；只有纯跨项目个人口味或通用安全红线才能标 suggestGlobal=true。',
     '6. 严禁改写上级/全局已有的 guardrail topic。',
+    '7. 规则写法卫生：只提炼正向可执行的动作要求，严禁写入内部技术原因、事故背景或“严禁提到某按键/某词”等负面禁词，也严禁写入后台分拣或自动改规则流程，防止后续对话复读背景。',
     '仅输出一个 JSON 对象，不要 markdown 代码块或多余解释：',
     '{"proposals":[{"topic":"...","kind":"preference","body":"...","sourceChatId":"...","suggestGlobal":false}]}',
     '',
@@ -739,4 +740,52 @@ export function buildCurationPreview({
     suggestedGlobal,
     blocked
   };
+}
+
+export const MEMORY_RETRIEVAL_STOPWORDS = new Set([
+  '这个', '那个', '这么', '那么', '现在', '已经', '还是', '因为', '所以',
+  '感觉', '觉得', '如果', '只是', '不是', '就是', '东西', '问题', '对话',
+  '然后', '其实', '这样', '那样', '顺便', '没有', '这种', '这里', '那里',
+  '之前', '上次', '前面', '以前', '记得', '一个', '几个', '一些', '有点',
+  '有些', '时候', '地方', '方面', '情况', '样子', '不能', '能不能', '怎么回事',
+  '看看', '帮我', '我想', '我要', '我们', '你们', '他们', '出来', '进去', '一下吧'
+]);
+
+const MEMORY_RECALL_CUE_RE = /(之前|上次|前面|历史|以前|记得|哪个对话|另一[个条]对话|之前提过)/;
+const DELEGATED_PHASE_PREFIX_RE = /^\[子对话分阶段推进/;
+const DELEGATED_PROTOCOL_TAIL_RE = /\n*\[子对话自主规划协议\][\s\S]*$/;
+
+export function extractMemoryQueryText(rawText) {
+  let text = String(rawText || '').trim();
+  if (!text) return '';
+  if (DELEGATED_PHASE_PREFIX_RE.test(text)) return '';
+  text = text
+    .replace(DELEGATED_PROTOCOL_TAIL_RE, '')
+    .replace(/\[(?:子对话初始任务简报|来自父对话[^\]]*)\]/g, ' ')
+    .replace(/\[资源状态\][^\r\n]*/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  return text;
+}
+
+export function shouldRetrieveMemoryHistory(userText, { isFirstTurn = false, isCurationChat = false } = {}) {
+  if (isCurationChat) return false;
+  const cleanQuery = extractMemoryQueryText(userText);
+  if (cleanQuery.length < 6) return false;
+  return Boolean(isFirstTurn) || MEMORY_RECALL_CUE_RE.test(cleanQuery);
+}
+
+export function passesMemoryRetrievalGate({
+  raw = '',
+  primaryTitleLower = '',
+  contentScore = 0,
+  bestMsgScore = 0,
+  snippet = ''
+} = {}) {
+  if (!String(snippet || '').trim()) return false;
+  const cleanRaw = String(raw || '').trim().toLowerCase();
+  const titleLower = String(primaryTitleLower || '').toLowerCase();
+  const directTitleHit = cleanRaw.length >= 4 && titleLower.includes(cleanRaw);
+  if (directTitleHit) return bestMsgScore >= 3.6;
+  return contentScore >= 14 && bestMsgScore >= 7.2;
 }

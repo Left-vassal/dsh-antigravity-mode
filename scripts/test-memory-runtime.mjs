@@ -7,17 +7,21 @@ import { DatabaseSync } from 'node:sqlite';
 import {
   MAX_CARD_BODY_CHARS,
   MemoryValidationError,
+  buildCurationLlmPrompt,
   buildCurationPreview,
   buildMemoryCardPromptBlocks,
   buildMemoryCardPromptResult,
   charLen,
   collectAncestorGuardrails,
   computeScopeForDir,
+  extractMemoryQueryText,
   generateAutoTopic,
   getFolderMemoryFile,
   parseCurationLlmResponse,
+  passesMemoryRetrievalGate,
   readMemoryCardsFile,
   recomputeMovedMemoryScopes,
+  shouldRetrieveMemoryHistory,
   supersedeMemoryCard,
   upsertMemoryCard
 } from '../memory-runtime.mjs';
@@ -300,7 +304,23 @@ try {
   assert.equal(traceNoProj.trace.cards.some(c => !c.isGlobal), false);
   assert.ok(traceNoProj.trace.cards.some(c => c.isGlobal));
 
-  console.log('ALL MEMORY RUNTIME TESTS PASSED (10/10)');
+  const curationPrompt = buildCurationLlmPrompt({ scope: '.', chats: [] });
+  assert.ok(curationPrompt.includes('规则写法卫生'), '提炼提示词应强制包含规则写法防污染约束');
+
+  // 11. Precision gate for cross-conversation history retrieval (prevents generic/recency noise)
+  assert.equal(extractMemoryQueryText('[子对话分阶段推进 · 第 1/2 阶段]\n之前的问题'), '');
+  assert.equal(extractMemoryQueryText('改[资源状态] 第 5 轮 | 上下文 221k / 1049k'), '改');
+  assert.equal(shouldRetrieveMemoryHistory('改[资源状态] 第 5 轮', { isFirstTurn: true }), false);
+  assert.equal(shouldRetrieveMemoryHistory('感觉有些变复杂了。', { isFirstTurn: false }), false);
+  assert.equal(shouldRetrieveMemoryHistory('给我Gemini桌面端的下载地址。', { isFirstTurn: true }), true);
+  assert.equal(shouldRetrieveMemoryHistory('之前报错 openChat is not defined 是怎么修的？', { isFirstTurn: false }), true);
+  assert.equal(shouldRetrieveMemoryHistory('之前报错 openChat is not defined', { isFirstTurn: false, isCurationChat: true }), false);
+
+  assert.equal(passesMemoryRetrievalGate({ raw: '桌面端下载', primaryTitleLower: '虚拟机', contentScore: 1.8, bestMsgScore: 1.8, snippet: '…桌面…' }), false);
+  assert.equal(passesMemoryRetrievalGate({ raw: '桌面端下载', primaryTitleLower: '桌面端下载地址', contentScore: 20, bestMsgScore: 8, snippet: '' }), false);
+  assert.equal(passesMemoryRetrievalGate({ raw: 'openchat is not defined', primaryTitleLower: '修复记忆依据抽屉崩溃', contentScore: 18, bestMsgScore: 9.2, snippet: '…openChat is not defined…' }), true);
+
+  console.log('ALL MEMORY RUNTIME TESTS PASSED (11/11)');
 } finally {
   rmSync(sandbox, { recursive: true, force: true });
 }

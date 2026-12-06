@@ -47,7 +47,6 @@ export function classifyMcpSource(id = '', cfg = {}) {
     name === 'workbench_fast' ||
     name === 'workbench_chats' ||
     joined.includes('/antigravity-cli/builtin/') ||
-    joined.includes('/dsh-antigravity-mode/') ||
     joined.includes('/antigravity-workbench/')
   ) {
     return { source: 'antigravity', sourceLabel: SOURCE_LABELS.antigravity };
@@ -67,6 +66,10 @@ const MCP_FALLBACK_META = {
   'chrome-devtools': {
     displayName: 'Chrome DevTools 调试',
     description: '连接本机 Chrome 检查网页、DOM 与网络请求'
+  },
+  'gemini-desktop': {
+    displayName: 'Gemini 桌面端桥接',
+    description: '通过辅助功能调用本机已登录 Gemini Desktop（消耗 Gemini 独立额度，支持对话、任务与额度查询）'
   }
 };
 
@@ -407,26 +410,29 @@ export async function listTree(cwd, relDir = '', showHidden = false) {
   });
 
   const enriched = [];
-  for (const e of filtered) {
-    if (enriched.length >= 500) break;
-    const full = join(target, e.name);
-    let isDir = e.isDirectory();
-    let size = 0;
-    let mtime = 0;
-    try {
-      const resolved = e.isSymbolicLink() ? await realpath(full) : full;
-      const rRel = relative(root, resolved);
-      if (rRel.startsWith('..') || isAbsolute(rRel)) continue;
-      const st = await stat(resolved);
-      isDir = st.isDirectory();
-      size = st.size;
-      mtime = Math.round(st.mtimeMs);
-    } catch {
-      continue;
+  const BATCH_SIZE = 16;
+  for (let i = 0; i < filtered.length && enriched.length < 500; i += BATCH_SIZE) {
+    const slice = filtered.slice(i, i + BATCH_SIZE);
+    const resolvedBatch = await Promise.all(slice.map(async (e) => {
+      const full = join(target, e.name);
+      try {
+        const resolved = e.isSymbolicLink() ? await realpath(full) : full;
+        const rRel = relative(root, resolved);
+        if (rRel.startsWith('..') || isAbsolute(rRel)) return null;
+        const st = await stat(resolved);
+        const isDir = st.isDirectory();
+        const entryRel = relative(root, full);
+        const ext = isDir ? '' : extname(e.name).toLowerCase().slice(1);
+        return { name: e.name, path: entryRel, isDir, size: st.size, ext, mtime: Math.round(st.mtimeMs) };
+      } catch {
+        return null;
+      }
+    }));
+    for (const item of resolvedBatch) {
+      if (!item) continue;
+      enriched.push(item);
+      if (enriched.length >= 500) break;
     }
-    const entryRel = relative(root, full);
-    const ext = isDir ? '' : extname(e.name).toLowerCase().slice(1);
-    enriched.push({ name: e.name, path: entryRel, isDir, size, ext, mtime });
   }
 
   enriched.sort((a, b) => {
@@ -543,11 +549,13 @@ async function gitCommand(cwd, args, timeout = 3000) {
 
 export async function workspaceChanges(cwd, touchedPaths = []) {
   const root = await realpath(cwd);
-  let isGit = false;
-  try {
-    const res = await gitCommand(root, ['rev-parse', '--is-inside-work-tree'], 3000);
-    isGit = res.trim() === 'true';
-  } catch {}
+  const [treeRes, headRes, statusRes, numHeadRes] = await Promise.allSettled([
+    gitCommand(root, ['rev-parse', '--is-inside-work-tree'], 3000),
+    gitCommand(root, ['rev-parse', '--verify', 'HEAD'], 2000),
+    gitCommand(root, ['status', '--porcelain=v1', '-uall', '-z'], 4000),
+    gitCommand(root, ['diff', 'HEAD', '--numstat', '-z'], 4000)
+  ]);
+  const isGit = treeRes.status === 'fulfilled' && treeRes.value.trim() === 'true';
 
   if (!isGit) {
     const seen = new Set();
@@ -572,13 +580,8 @@ export async function workspaceChanges(cwd, touchedPaths = []) {
     return { isGit: false, files: fallbackFiles };
   }
 
-  let hasHead = false;
-  try {
-    await gitCommand(root, ['rev-parse', '--verify', 'HEAD'], 2000);
-    hasHead = true;
-  } catch {}
-
-  const statusRaw = await gitCommand(root, ['status', '--porcelain=v1', '-uall', '-z'], 4000).catch(() => '');
+  const hasHead = headRes.status === 'fulfilled';
+  const statusRaw = statusRes.status === 'fulfilled' ? statusRes.value : '';
   const parts = statusRaw.split('\0');
   const changed = [];
   for (let i = 0; i < parts.length; i++) {
@@ -593,50 +596,58 @@ export async function workspaceChanges(cwd, touchedPaths = []) {
 
   const statMap = new Map();
   if (hasHead) {
-    const numOut = await gitCommand(root, ['diff', 'HEAD', '--numstat', '-z'], 4000).catch(() => '');
+    const numOut = numHeadRes.status === 'fulfilled' ? numHeadRes.value : '';
     parseNumstatZ(numOut, statMap);
   } else {
     const stagedOut = await gitCommand(root, ['diff', '--cached', '--numstat', '-z'], 4000).catch(() => '');
     parseNumstatZ(stagedOut, statMap);
   }
 
-  const filesOut = [];
-  for (const item of changed.slice(0, 60)) {
-    const counts = statMap.get(item.path) || { added: 0, deleted: 0 };
-    let diff = '';
-    if (item.status === '?') {
-      try {
-        const full = await realpath(join(root, item.path));
-        const rel = relative(root, full);
-        if (!rel.startsWith('..') && !isAbsolute(rel)) {
-          const st = await stat(full);
-          if (st.isFile() && st.size <= 256000) {
-            const buf = await readFile(full);
-            if (!buf.includes(0)) {
-              const text = new TextDecoder('utf-8', { fatal: true }).decode(buf);
-              const lines = text.split(/\r?\n/);
-              counts.added = lines.length;
-              diff = `--- /dev/null\n+++ b/${item.path}\n@@ -0,0 +1,${lines.length} @@\n` +
-                lines.map(l => '+' + l).join('\n');
+  const limited = changed.slice(0, 60);
+  const filesOut = new Array(limited.length);
+  const CONCURRENCY = 6;
+  let nextIdx = 0;
+  const runDiffWorker = async () => {
+    while (nextIdx < limited.length) {
+      const idx = nextIdx++;
+      const item = limited[idx];
+      const counts = statMap.get(item.path) || { added: 0, deleted: 0 };
+      let diff = '';
+      if (item.status === '?') {
+        try {
+          const full = await realpath(join(root, item.path));
+          const rel = relative(root, full);
+          if (!rel.startsWith('..') && !isAbsolute(rel)) {
+            const st = await stat(full);
+            if (st.isFile() && st.size <= 256000) {
+              const buf = await readFile(full);
+              if (!buf.includes(0)) {
+                const text = new TextDecoder('utf-8', { fatal: true }).decode(buf);
+                const lines = text.split(/\r?\n/);
+                counts.added = lines.length;
+                diff = `--- /dev/null\n+++ b/${item.path}\n@@ -0,0 +1,${lines.length} @@\n` +
+                  lines.map(l => '+' + l).join('\n');
+              }
             }
           }
-        }
-      } catch {}
-    } else {
-      const diffArgs = hasHead
-        ? ['diff', 'HEAD', '--', item.path]
-        : ['diff', '--cached', '--', item.path];
-      diff = await gitCommand(root, diffArgs, 4000).catch(() => '');
+        } catch {}
+      } else {
+        const diffArgs = hasHead
+          ? ['diff', 'HEAD', '--', item.path]
+          : ['diff', '--cached', '--', item.path];
+        diff = await gitCommand(root, diffArgs, 4000).catch(() => '');
+      }
+      if (diff.length > 65536) diff = diff.slice(0, 65536) + '\n...（Diff 过长已截断）';
+      filesOut[idx] = {
+        path: item.path,
+        status: item.status,
+        added: counts.added,
+        deleted: counts.deleted,
+        diff
+      };
     }
-    if (diff.length > 65536) diff = diff.slice(0, 65536) + '\n...（Diff 过长已截断）';
-    filesOut.push({
-      path: item.path,
-      status: item.status,
-      added: counts.added,
-      deleted: counts.deleted,
-      diff
-    });
-  }
+  };
+  await Promise.all(Array.from({ length: Math.min(CONCURRENCY, limited.length) }, () => runDiffWorker()));
 
   return { isGit: true, files: filesOut, total: changed.length };
 }
@@ -671,6 +682,82 @@ async function readTextWithBudget(path, remainingBudget) {
     size: meta.size,
     text: `[单轮内联上下文已达预算上限，仅展示开头预览；完整文件共 ${meta.size} 字节，请使用 read_file 工具读取 ${path}]\n${decoded.slice(0, previewLen)}\n…`
   };
+}
+
+const METER_SKIP_SLASH_RE = /^\/(?:compact|usage|clear|help|model|status|login|logout|quit|exit)(?:\s|$)/i;
+
+function formatTokenQty(n) {
+  const num = Math.max(0, Number(n) || 0);
+  if (num < 1000) return String(Math.round(num));
+  if (num < 100_000) return `${(num / 1000).toFixed(1).replace(/\.0$/, '')}k`;
+  return `${Math.round(num / 1000)}k`;
+}
+
+function formatMeterDuration(ms) {
+  const sec = Math.max(1, Math.round(ms / 1000));
+  if (sec < 60) return `${sec}s`;
+  const mins = Math.floor(sec / 60);
+  const remSec = sec % 60;
+  if (mins < 60) return `${mins}m${remSec ? `${remSec}s` : ''}`;
+  const hrs = Math.floor(mins / 60);
+  const remMin = mins % 60;
+  return `${hrs}h${remMin ? `${remMin}m` : ''}`;
+}
+
+/**
+ * Build a compact per-turn Resource Meter block so frontier models can self-regulate
+ * context usage, latency, and turn budget without heavy harness rules.
+ */
+export function buildResourceMeterBlock(chat, text = '') {
+  if (!chat || typeof chat !== 'object') return null;
+  const trimmed = String(text || '').trim();
+  if (METER_SKIP_SLASH_RE.test(trimmed)) return null;
+
+  const msgs = Array.isArray(chat.messages) ? chat.messages : [];
+  let priorUserTurns = 0;
+  let totalDurationMs = 0;
+  let lastDurationMs = 0;
+  let timedAssistantCount = 0;
+  for (const m of msgs) {
+    if (!m) continue;
+    if (m.role === 'user') {
+      priorUserTurns++;
+    } else if (m.role === 'assistant') {
+      const dur = Number(m.meta?.durationMs);
+      if (Number.isFinite(dur) && dur > 0 && dur < 3_600_000) {
+        totalDurationMs += dur;
+        lastDurationMs = dur;
+        timedAssistantCount++;
+      }
+    }
+  }
+
+  const turnIndex = priorUserTurns + 1;
+  const used = Number(chat.usage?.used);
+  const size = Number(chat.usage?.size);
+  const hasUsage = Number.isFinite(used) && used > 0 && Number.isFinite(size) && size > 0;
+
+  if (turnIndex <= 1 && !hasUsage && totalDurationMs <= 0) return null;
+
+  const parts = [`第 ${turnIndex} 轮`];
+  let pct = 0;
+  if (hasUsage) {
+    pct = Math.min(100, Math.max(0, Math.round((used / size) * 100)));
+    parts.push(`上下文 ${formatTokenQty(used)} / ${formatTokenQty(size)} (${pct}%)`);
+  }
+  if (totalDurationMs > 0) {
+    const lastSuffix = timedAssistantCount >= 2 && lastDurationMs > 0 && lastDurationMs !== totalDurationMs
+      ? `（上轮 ${formatMeterDuration(lastDurationMs)}）`
+      : '';
+    parts.push(`累计耗时 ${formatMeterDuration(totalDurationMs)}${lastSuffix}`);
+  }
+  if (hasUsage && pct >= 88) {
+    parts.push('警告：上下文即将触顶，请立即精简动作、避免全量读大文件或长日志，尽快完成收尾并提示 /compact');
+  } else if (hasUsage && pct >= 75) {
+    parts.push('提示：上下文已过 75%，请优先分段或局部读取并减少冗余输出，必要时收尾或提示 /compact');
+  }
+
+  return { type: 'text', text: `[资源状态] ${parts.join(' | ')}` };
 }
 
 export async function makePrompt(chat, text, attachments = [], activeTools = null) {
@@ -780,5 +867,7 @@ export async function makePrompt(chat, text, attachments = [], activeTools = nul
       blocks.push({ type: 'text', text: '用户添加的本地附件：' + path });
     } else throw Error('附件格式无效。');
   }
+  const meterBlock = buildResourceMeterBlock(chat, text);
+  if (meterBlock) blocks.push(meterBlock);
   return blocks;
 }

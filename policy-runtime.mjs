@@ -33,6 +33,10 @@ export function getMcpConfigPath(installDir = CLI_INSTALL_DIR) {
   return process.env.WORKBENCH_MCP_CONFIG || join(installDir, 'profile/.agents/mcp_config.json');
 }
 
+export function getCliMcpConfigPath() {
+  return process.env.WORKBENCH_CLI_MCP_CONFIG || join(homedir(), '.gemini/config/mcp_config.json');
+}
+
 function atomicWriteJson(filePath, obj) {
   mkdirSync(dirname(filePath), { recursive: true, mode: 0o700 });
   const tmp = filePath + '.' + randomUUID() + '.tmp';
@@ -145,5 +149,67 @@ export function setMcpServerEnabled(id, enabled, installDir = CLI_INSTALL_DIR) {
   else servers[targetId].disabled = true;
   parsed.mcpServers = servers;
   atomicWriteJson(configPath, parsed);
+
+  // Sync enable/disable state to terminal agy config when the same server ID is registered there.
+  try {
+    const cliConfigPath = getCliMcpConfigPath();
+    if (cliConfigPath !== configPath && statSync(cliConfigPath, { throwIfNoEntry: false })?.isFile()) {
+      const cliRaw = readFileSync(cliConfigPath, 'utf8').trim();
+      if (cliRaw) {
+        const cliParsed = JSON.parse(cliRaw) || {};
+        const cliServers = cliParsed.mcpServers && typeof cliParsed.mcpServers === 'object' ? cliParsed.mcpServers : {};
+        if (Object.prototype.hasOwnProperty.call(cliServers, targetId)) {
+          cliServers[targetId].disabled = !on;
+          cliParsed.mcpServers = cliServers;
+          atomicWriteJson(cliConfigPath, cliParsed);
+        }
+      }
+    }
+  } catch {}
+
   return { id: targetId, enabled: on, configPath };
+}
+
+/**
+ * Check whether a managed local bridge MCP server (e.g. gemini-desktop) is enabled in mcp_config.json.
+ */
+export function isManagedBridgeMcpEnabled(id = 'gemini-desktop', installDir = CLI_INSTALL_DIR) {
+  const targetId = String(id || '').trim();
+  if (!targetId) return false;
+  try {
+    const configPath = getMcpConfigPath(installDir);
+    if (!statSync(configPath, { throwIfNoEntry: false })?.isFile()) return false;
+    const servers = JSON.parse(readFileSync(configPath, 'utf8'))?.mcpServers || {};
+    const cfg = servers[targetId];
+    return Boolean(cfg && cfg.disabled !== true);
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Build per-session MCP server specs for managed local bridge plugins enabled in the workbench toggle.
+ */
+export function buildManagedBridgeMcpServers(installDir = CLI_INSTALL_DIR) {
+  const managedIds = ['gemini-desktop'];
+  let servers = {};
+  try {
+    const configPath = getMcpConfigPath(installDir);
+    if (statSync(configPath, { throwIfNoEntry: false })?.isFile()) {
+      servers = JSON.parse(readFileSync(configPath, 'utf8'))?.mcpServers || {};
+    }
+  } catch {
+    return [];
+  }
+  const out = [];
+  for (const id of managedIds) {
+    const cfg = servers[id];
+    if (!cfg || cfg.disabled === true) continue;
+    const command = typeof cfg.command === 'string' ? cfg.command.trim() : '';
+    if (!command) continue;
+    const args = Array.isArray(cfg.args) ? cfg.args.map(a => String(a)) : [];
+    if (args[0]?.startsWith('/') && !statSync(args[0], { throwIfNoEntry: false })?.isFile()) continue;
+    out.push({ name: id, command, args, env: [] });
+  }
+  return out;
 }

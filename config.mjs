@@ -12,6 +12,7 @@ export const DATA_DIR = process.env.WORKBENCH_DATA || join(HOME_DIR, 'Library/Ap
 export const LOCAL_WORKSPACE = join(DATA_DIR, 'Workspace');
 export const DRAFTS_DIR = join(DATA_DIR, 'drafts');
 export const ATTACHMENTS_DIR = join(DATA_DIR, 'attachments');
+export const BRIEFS_DIR = join(DATA_DIR, 'briefs');
 export const STATE_FILE = join(DATA_DIR, 'conversations.json');
 export const HISTORY_DB = join(DATA_DIR, 'history.sqlite');
 export const GLOBAL_MEMORY_FILE = join(DATA_DIR, 'memory', 'global-cards.md');

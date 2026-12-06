@@ -53,6 +53,7 @@ export function stripInjectedContextNoise(rawText) {
     .replace(/```[\s\S]*?```/g, ' ')
     .replace(/\[MCP:\s*[^\]]+\]/g, ' ')
     .replace(/@会话\{[^}]+\}/g, ' ')
+    .replace(/@对话「[^」\r\n]*」\(id:[^)\r\n]+\)/g, ' ')
     .replace(/@\{([^}\n]+)\}/g, (_, p) => {
       const parts = String(p).split('/');
       return ' ' + (parts[parts.length - 1] || '') + ' ';

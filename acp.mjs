@@ -1,6 +1,6 @@
 import { spawn } from 'node:child_process';
 import { createInterface } from 'node:readline';
-import { WORKBENCH_VERSION } from './config.mjs';
+import { USER_PATH, WORKBENCH_VERSION } from './config.mjs';
 import { extractUpstreamHttpStatus, sanitizeText } from './errors.mjs';
 
 function makeAcpError(message, extras = {}) {
@@ -30,7 +30,7 @@ export class Antigravity {
     if (this.initialized) return this.initialized;
     this.closing = false;
     this.recentStderr = [];
-    const env = { ...process.env, PATH: `${process.env.HOME || ''}/.local/bin:/opt/homebrew/bin:/usr/local/bin:` + (process.env.PATH || '/usr/bin:/bin') };
+    const env = { ...process.env, PATH: USER_PATH };
     const args = ['acp', '--stdio'];
     if (this.stateDir) args.push('--gemini-dir', this.stateDir);
     else if (this.profile) args.push('--add-dir', this.profile);

@@ -7,7 +7,7 @@
  *
  * Zero side effects: never writes or mutates agent brain directories.
  */
-import { existsSync, readFileSync, readdirSync, realpathSync, statSync } from 'node:fs';
+import { closeSync, existsSync, openSync, readFileSync, readSync, readdirSync, realpathSync, statSync } from 'node:fs';
 import { basename, extname, isAbsolute, join, relative } from 'node:path';
 
 const SAFE_ID_RE = /^[a-f0-9-]{8,}$/i;
@@ -115,25 +115,42 @@ function collectArtifactsInDir(rootDir, currentDir, out, depth = 0) {
   }
 }
 
-function readTranscriptLines(sessionDir, maxBytes = 512 * 1024) {
+function readTranscriptTailLines(sessionDir, maxBytes = 512 * 1024) {
   const filePath = join(sessionDir, '.system_generated/logs/transcript.jsonl');
   try {
     const st = statSync(filePath, { throwIfNoEntry: false });
-    if (!st?.isFile()) return [];
-    const raw = readFileSync(filePath, 'utf8');
-    const slice = raw.length > maxBytes ? raw.slice(-maxBytes) : raw;
-    const lines = slice.split(/\r?\n/);
-    if (raw.length > maxBytes && lines.length) lines.shift();
-    const parsed = [];
-    for (const line of lines) {
-      const trimmed = line.trim();
-      if (!trimmed) continue;
-      try { parsed.push(JSON.parse(trimmed)); } catch {}
+    if (!st?.isFile() || st.size === 0) return [];
+    let slice = '';
+    if (st.size <= maxBytes) {
+      slice = readFileSync(filePath, 'utf8');
+    } else {
+      const readLen = maxBytes;
+      const buf = Buffer.allocUnsafe(readLen);
+      const fd = openSync(filePath, 'r');
+      try {
+        const bytesRead = readSync(fd, buf, 0, readLen, st.size - readLen);
+        slice = buf.subarray(0, bytesRead).toString('utf8');
+      } finally {
+        closeSync(fd);
+      }
+      const firstNl = slice.indexOf('\n');
+      slice = firstNl >= 0 ? slice.slice(firstNl + 1) : '';
     }
-    return parsed;
+    return slice.split(/\r?\n/);
   } catch {
     return [];
   }
+}
+
+function readTranscriptLines(sessionDir, maxBytes = 512 * 1024) {
+  const lines = readTranscriptTailLines(sessionDir, maxBytes);
+  const parsed = [];
+  for (const line of lines) {
+    const trimmed = line.trim();
+    if (!trimmed) continue;
+    try { parsed.push(JSON.parse(trimmed)); } catch {}
+  }
+  return parsed;
 }
 
 function summarizeChildTranscript(brainDirs, childId) {
@@ -167,15 +184,16 @@ function summarizeChildTranscript(brainDirs, childId) {
 }
 
 function discoverSubagents(brainDirs, sessionDir) {
-  const entries = readTranscriptLines(sessionDir, 1024 * 1024);
+  const rawLines = readTranscriptTailLines(sessionDir, 1024 * 1024);
   const byId = new Map();
-  for (const ev of entries) {
-    const raw = JSON.stringify(ev);
-    if (!raw.includes('invoke_subagent')) continue;
+  for (const rawLine of rawLines) {
+    if (!rawLine || !rawLine.includes('invoke_subagent')) continue;
+    let ev = null;
+    try { ev = JSON.parse(rawLine); } catch { continue; }
     const content = typeof ev.content === 'string' ? ev.content : '';
     const args = ev.args && typeof ev.args === 'object' ? ev.args : null;
     const idMatch = content.match(/conversationId["':=\s]+([a-f0-9-]{8,})/i)
-      || raw.match(/conversationId\\?"?\s*[:=]\s*\\?"?([a-f0-9-]{8,})/i);
+      || rawLine.match(/conversationId\\?"?\s*[:=]\s*\\?"?([a-f0-9-]{8,})/i);
     const childId = idMatch?.[1] || '';
     if (!childId || !SAFE_ID_RE.test(childId)) continue;
     const prev = byId.get(childId) || {
@@ -189,11 +207,11 @@ function discoverSubagents(brainDirs, sessionDir) {
     if (args?.TypeName) prev.typeName = String(args.TypeName);
     if (args?.Prompt) prev.prompt = String(args.Prompt).slice(0, 220);
     if (!prev.role) {
-      const rm = raw.match(/"Role"\s*:\s*"([^"]{1,80})"/);
+      const rm = rawLine.match(/"Role"\s*:\s*"([^"]{1,80})"/);
       if (rm) prev.role = rm[1];
     }
     if (!prev.typeName) {
-      const tm = raw.match(/"TypeName"\s*:\s*"([^"]{1,40})"/);
+      const tm = rawLine.match(/"TypeName"\s*:\s*"([^"]{1,40})"/);
       if (tm) prev.typeName = tm[1];
     }
     byId.set(childId, prev);

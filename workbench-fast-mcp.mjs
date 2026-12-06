@@ -15,6 +15,14 @@ import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { readFileSync, readdirSync, realpathSync, statSync, writeFileSync } from 'node:fs';
 import { extname, isAbsolute, join, relative } from 'node:path';
+import {
+  foldBatchReadFilesResult,
+  foldBatchSearchResult,
+  foldCheckCommandLogs,
+  foldWorkspaceOutlineResult,
+  isInsideScratchDir,
+  serializeToolResult
+} from './mcp-scratch.mjs';
 
 const execFileAsync = promisify(execFile);
 const RAW_ROOT = String(process.env.WORKBENCH_CHAT_CWD || process.cwd() || '').trim();
@@ -64,6 +72,16 @@ function resolveWorkspacePath(rawPath, { allowMissing = false } = {}) {
     throw new Error(`路径超出当前工作区边界：${input}`);
   }
   return { abs, rel: rel || '.' };
+}
+
+function resolveReadablePath(rawPath) {
+  try {
+    return resolveWorkspacePath(rawPath);
+  } catch (wsErr) {
+    const scratch = isInsideScratchDir(rawPath);
+    if (scratch) return scratch;
+    throw wsErr;
+  }
 }
 
 function walkWorkspaceFiles(baseDir, { maxFiles = 600, maxDepth = 6 } = {}) {
@@ -132,7 +150,7 @@ function handleBatchReadFiles(args = {}) {
     const rawPath = String(spec.path || '').trim();
     if (!rawPath) continue;
     try {
-      const { abs, rel } = resolveWorkspacePath(rawPath);
+      const { abs, rel } = resolveReadablePath(rawPath);
       const st = statSync(abs);
       if (!st.isFile()) {
         results.push({ path: rel, error: '目标不是普通文件。' });
@@ -292,14 +310,25 @@ async function handleBatchEditAndCheck(args = {}) {
         timeout: 25000,
         maxBuffer: 512 * 1024
       });
-      summary.check = { ok: true, command: checkCmd, stdout: stdout.slice(0, 4000), stderr: stderr.slice(0, 2000) };
+      const foldedLogs = foldCheckCommandLogs(stdout, stderr);
+      summary.check = {
+        ok: true,
+        command: checkCmd,
+        stdout: foldedLogs.stdout,
+        stderr: foldedLogs.stderr,
+        ...(foldedLogs.folded ? { folded: true, fullLogPath: foldedLogs.fullLogPath, totalLogBytes: foldedLogs.totalLogBytes } : {})
+      };
     } catch (err) {
+      const rawOut = String(err.stdout || '');
+      const rawErr = String(err.stderr || err.message || '');
+      const foldedLogs = foldCheckCommandLogs(rawOut, rawErr);
       summary.check = {
         ok: false,
         command: checkCmd,
         code: err.code ?? 1,
-        stdout: String(err.stdout || '').slice(0, 4000),
-        stderr: String(err.stderr || err.message || '').slice(0, 4000)
+        stdout: foldedLogs.stdout,
+        stderr: foldedLogs.stderr,
+        ...(foldedLogs.folded ? { folded: true, fullLogPath: foldedLogs.fullLogPath, totalLogBytes: foldedLogs.totalLogBytes } : {})
       };
     }
   }
@@ -393,9 +422,9 @@ const TOOLS = [
 
 async function callTool(name, args) {
   switch (name) {
-    case 'batch_read_files': return handleBatchReadFiles(args);
-    case 'batch_search': return handleBatchSearch(args);
-    case 'workspace_outline': return handleWorkspaceOutline(args);
+    case 'batch_read_files': return foldBatchReadFilesResult(handleBatchReadFiles(args));
+    case 'batch_search': return foldBatchSearchResult(handleBatchSearch(args));
+    case 'workspace_outline': return foldWorkspaceOutlineResult(handleWorkspaceOutline(args));
     case 'batch_edit_and_check': return await handleBatchEditAndCheck(args);
     default: throw new Error(`未知批处理工具：${name}`);
   }
@@ -423,7 +452,7 @@ async function handleRequest(msg) {
     try {
       const result = await callTool(toolName, toolArgs);
       return sendResult(id, {
-        content: [{ type: 'text', text: JSON.stringify(result, null, 2) }]
+        content: [{ type: 'text', text: serializeToolResult(result) }]
       });
     } catch (err) {
       return sendResult(id, {

@@ -108,7 +108,8 @@ export function sparkIcon(size = 24, { animated = false, className = '' } = {}) 
   if (className) svg.setAttribute('class', className);
   if (animated) svg.style.animation = 'dsh-spark-twinkle 1.6s ease-in-out infinite';
 
-  const starD = 'M12 1.2C12.38 7.38 16.62 11.62 22.8 12C16.62 12.38 12.38 16.62 12 22.8C11.62 16.62 7.38 12.38 1.2 12C7.38 11.62 11.62 7.38 12 1.2Z';
+  // Official Google Gemini Spark silhouette (24x24, derived from Gemini.app GPI_Aurora_Spark)
+  const starD = 'M11.521 1.574C11.352 2.247 11.131 2.901 10.856 3.54C10.139 5.205 9.158 6.661 7.909 7.909C6.661 9.156 5.205 10.139 3.54 10.856C2.902 11.131 2.247 11.352 1.574 11.521C1.355 11.577 1.2 11.773 1.2 12.0C1.2 12.227 1.355 12.423 1.574 12.479C2.247 12.648 2.901 12.869 3.54 13.144C5.205 13.861 6.66 14.842 7.909 16.09C9.158 17.339 10.141 18.795 10.856 20.46C11.131 21.098 11.352 21.753 11.521 22.426C11.577 22.645 11.774 22.8 12.0 22.8C12.227 22.8 12.423 22.645 12.479 22.426C12.648 21.753 12.869 21.099 13.144 20.46C13.861 18.795 14.842 17.34 16.09 16.09C17.339 14.842 18.795 13.859 20.46 13.144C21.098 12.869 21.753 12.648 22.426 12.479C22.645 12.423 22.8 12.226 22.8 12.0C22.8 11.773 22.645 11.577 22.426 11.521C21.753 11.352 21.099 11.131 20.46 10.856C18.795 10.139 17.34 9.158 16.09 7.909C14.842 6.661 13.859 5.205 13.144 3.54C12.869 2.902 12.648 2.247 12.479 1.574C12.423 1.355 12.227 1.2 12.0 1.2C11.773 1.2 11.577 1.355 11.521 1.574Z';
   const defs = document.createElementNS(SVG_NS, 'defs');
 
   const clip = document.createElementNS(SVG_NS, 'clipPath');
@@ -118,8 +119,7 @@ export function sparkIcon(size = 24, { animated = false, className = '' } = {}) 
   clip.append(clipPathEl);
   defs.append(clip);
 
-  // Official Google Gemini 4-color optical radial blend:
-  // Core Gemini Blue (#3186FF) + Green (#00B95C) + Yellow (#FBBC04) + Red (#FC413D)
+  // Official Google Gemini 4-color optical radial blend (Top=Red, Left=Yellow, Bottom=Green, Right/Core=Blue)
   const addRadial = (id, cx, cy, r, stops) => {
     const g = document.createElementNS(SVG_NS, 'radialGradient');
     g.setAttribute('id', id);
@@ -137,20 +137,29 @@ export function sparkIcon(size = 24, { animated = false, className = '' } = {}) 
     defs.append(g);
   };
 
-  addRadial(uid + '-red', 5.2, 19.6, 13.5, [
-    ['0%', '#FC413D', 1],
-    ['52%', '#FC413D', 0.85],
+  addRadial(uid + '-red', 9.4, 2.6, 11.6, [
+    ['0%', '#FF4C48', 1],
+    ['32%', '#FF4C48', 0.92],
+    ['68%', '#FC413D', 0.35],
     ['100%', '#FC413D', 0]
   ]);
-  addRadial(uid + '-yellow', 2.4, 11.2, 12.8, [
-    ['0%', '#FBBC04', 1],
-    ['48%', '#FBBC04', 0.9],
+  addRadial(uid + '-green', 9.2, 21.0, 12.6, [
+    ['0%', '#1FC86E', 1],
+    ['32%', '#22C86E', 0.92],
+    ['68%', '#00B95C', 0.35],
+    ['100%', '#00B95C', 0]
+  ]);
+  addRadial(uid + '-yellow', 1.8, 12.0, 10.8, [
+    ['0%', '#FFE01B', 1],
+    ['28%', '#FFD111', 0.92],
+    ['62%', '#FBBC04', 0.36],
     ['100%', '#FBBC04', 0]
   ]);
-  addRadial(uid + '-green', 12.4, 2.2, 11.8, [
-    ['0%', '#00B95C', 1],
-    ['48%', '#00B95C', 0.85],
-    ['100%', '#00B95C', 0]
+  addRadial(uid + '-blue', 16.4, 12.0, 8.6, [
+    ['0%', '#3186FF', 1],
+    ['44%', '#3186FF', 0.88],
+    ['76%', '#3186FF', 0.35],
+    ['100%', '#3186FF', 0]
   ]);
 
   const group = document.createElementNS(SVG_NS, 'g');
@@ -167,8 +176,9 @@ export function sparkIcon(size = 24, { animated = false, className = '' } = {}) 
   group.append(
     mkRect('#3186FF'),
     mkRect(`url(#${uid}-red)`),
+    mkRect(`url(#${uid}-green)`),
     mkRect(`url(#${uid}-yellow)`),
-    mkRect(`url(#${uid}-green)`)
+    mkRect(`url(#${uid}-blue)`)
   );
 
   svg.append(defs, group);

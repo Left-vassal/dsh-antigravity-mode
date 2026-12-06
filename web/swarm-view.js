@@ -947,6 +947,9 @@ export function createSwarmView({ container, api, getKey, status, onInsertPrompt
         const img = document.createElement('img');
         img.src = src;
         img.alt = fr.caption || `Screenshot #${fr.seq}`;
+        img.dataset.imgName = fr.caption || `看板 #${fr.seq}`;
+        img.dataset.imgFilename = (fr.path || '').split('/').pop() || `screenshot-${fr.seq}.png`;
+        img.draggable = false;
         img.loading = 'lazy';
         const cap = el('span', 'sw-frame-cap', `#${fr.seq} ${fr.caption || fr.agent || ''}`);
         fCard.append(img, cap);
@@ -1360,23 +1363,25 @@ export function createSwarmView({ container, api, getKey, status, onInsertPrompt
     const marker = svgEl('marker', {
       id: 'sw-arrow',
       viewBox: '0 0 10 10',
-      refX: '9',
+      refX: '8',
       refY: '5',
-      markerWidth: '6',
-      markerHeight: '6',
+      markerWidth: '9',
+      markerHeight: '9',
+      markerUnits: 'userSpaceOnUse',
       orient: 'auto-start-reverse'
     });
-    marker.append(svgEl('path', { d: 'M 0 1 L 10 5 L 0 9 z', fill: 'currentColor' }));
+    marker.append(svgEl('path', { d: 'M 1 1.8 L 9 5 L 1 8.2 L 2.8 5 z', fill: 'currentColor' }));
     const activeMarker = svgEl('marker', {
       id: 'sw-arrow-active',
       viewBox: '0 0 10 10',
-      refX: '9',
+      refX: '8',
       refY: '5',
-      markerWidth: '6',
-      markerHeight: '6',
+      markerWidth: '9',
+      markerHeight: '9',
+      markerUnits: 'userSpaceOnUse',
       orient: 'auto-start-reverse'
     });
-    activeMarker.append(svgEl('path', { d: 'M 0 1 L 10 5 L 0 9 z', fill: 'var(--accent, #3b82f6)' }));
+    activeMarker.append(svgEl('path', { d: 'M 1 1.8 L 9 5 L 1 8.2 L 2.8 5 z', fill: 'var(--accent, #3b82f6)' }));
     defs.append(marker, activeMarker);
     svg.append(defs);
 
@@ -1712,11 +1717,13 @@ export function createSwarmView({ container, api, getKey, status, onInsertPrompt
       syncPollLoop();
     },
     setVisible(nextVisible) {
-      visible = Boolean(nextVisible);
+      const next = Boolean(nextVisible);
+      if (visible === next) return;
+      visible = next;
       if (!visible) stopGraphPlay();
       if (visible) {
         if (!snap) render();
-        void refresh(true);
+        void refresh(false);
       }
       syncPollLoop();
     },

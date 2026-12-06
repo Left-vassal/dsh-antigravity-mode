@@ -179,7 +179,8 @@ function renderCsvPreview(container, content, ext, state, { onCopyText }) {
 
   searchInput.oninput = () => {
     state.csvQuery = searchInput.value;
-    renderTable();
+    clearTimeout(state._csvSearchTimer);
+    state._csvSearchTimer = setTimeout(() => renderTable(), 110);
   };
 
   renderTable();
@@ -330,7 +331,8 @@ function renderJsonTreePreview(container, parsedValue, state, { onCopyText }) {
 
   searchInput.oninput = () => {
     state.jsonQuery = searchInput.value;
-    renderTree(null);
+    clearTimeout(state._jsonSearchTimer);
+    state._jsonSearchTimer = setTimeout(() => renderTree(null), 110);
   };
   expandAllBtn.onclick = () => renderTree(true);
   collapseAllBtn.onclick = () => renderTree(false);
@@ -340,22 +342,40 @@ function renderJsonTreePreview(container, parsedValue, state, { onCopyText }) {
   container.append(wrap);
 }
 
-export function createRightbar({ root, api, getKey, status, onInsertReference, onInsertPrompt, onPreviewImage, onOpenCli, onAddWorkspace, onCopyFile, onCopyPath, onCopyText, onFileContextMenu, onLayoutChange, onStartAiTidy, onRecycleChat, onOpenChat, onParkingStateChange }) {
+export function createRightbar({ root, api, getKey, status, onInsertReference, onInsertPrompt, onPreviewImage, onCopyImage, onDownloadImage, onOpenCli, onAddWorkspace, onCopyFile, onCopyPath, onCopyText, onFileContextMenu, onLayoutChange, onStartAiTidy, onRecycleChat, onOpenChat, onParkingStateChange }) {
   let chat = null;
   let open = false;
   let fullscreen = false;
   let activeTab = 'files';
   let showHidden = false;
   let treeQuery = '';
-  let previewState = null; // { path, data, line, mdRaw: false, htmlRaw: false, isArtifact: false, zoom: 1 }
+  let previewState = null; // { _id, path, data, line, mdRaw: false, htmlRaw: false, isArtifact: false, zoom: 1, _parsedJson? }
   let previewLoading = false;
+  let previewRequestSeq = 0;
+  let previewStateSeq = 0;
+  let previewRenderedKey = '';
+  let previewImgMetaEl = null;
+  let previewImgEl = null;
+  let activeCodeView = null;
   let swarmActive = false;
   let changesData = null;
+  let changesFingerprint = '';
+  let changesRenderedFingerprint = '';
+  let changesLastFetchedAt = 0;
+  let changesInFlight = null;
   let overviewData = null;
+  let overviewFingerprint = '';
+  let overviewRenderedFingerprint = '';
+  let overviewLastFetchedAt = 0;
+  let overviewInFlight = null;
+  let filesCacheVersion = 0;
+  let filesRenderedKey = '';
+  let terminalRenderedKey = '';
   const expandedSubagents = new Set();
   const subagentTranscriptCache = new Map(); // subagentId -> { entries }
   const expandedDirsByChat = new Map(); // chatId -> Set(dirPath)
   const dirCache = new Map(); // `${chatId}:${dir}` -> entries
+  const filesQueryCache = new Map(); // chatId -> string[]
   const expandedDiffs = new Set();
   const termHistoryByChat = new Map(); // chatId -> { items: [], cmds: [] }
   let termCmdIndex = -1;
@@ -561,7 +581,7 @@ export function createRightbar({ root, api, getKey, status, onInsertReference, o
   refreshOverviewBtn.className = 'icon-btn';
   refreshOverviewBtn.title = '刷新产物与子代理';
   refreshOverviewBtn.append(icon('refresh-outline', { size: 15 }));
-  refreshOverviewBtn.onclick = () => void refreshOverview(true);
+  refreshOverviewBtn.onclick = () => void refreshOverview(true, true);
   overviewHeader.append(overviewTitle, refreshOverviewBtn);
   const overviewScroll = document.createElement('div');
   overviewScroll.className = 'rb-overview-scroll';
@@ -577,7 +597,16 @@ export function createRightbar({ root, api, getKey, status, onInsertReference, o
     syncTabVisibility();
   }
 
+  function computeOverviewFingerprint(data) {
+    if (!data) return 'null';
+    const arts = (data.artifacts || []).map(a => `${a.path}:${a.mtime}:${a.size}`).join('|');
+    const subs = (data.subagents || []).map(s => `${s.id}:${s.status}:${s.stepCount}:${s.updatedAt}`).join('|');
+    return `${data.sessionId || ''}\n${arts}\n${subs}`;
+  }
+
   function renderOverviewPane() {
+    const nextFp = chat ? `${chat.id}:${computeOverviewFingerprint(overviewData)}:${[...expandedSubagents].sort().join(',')}:${expandedSubagents.size ? subagentTranscriptCache.size : 0}:${changesData?.files?.length || 0}` : 'no-chat';
+    overviewRenderedFingerprint = nextFp;
     overviewScroll.replaceChildren();
     if (!chat) {
       const p = document.createElement('p');
@@ -748,20 +777,37 @@ export function createRightbar({ root, api, getKey, status, onInsertReference, o
     }
   }
 
-  async function refreshOverview(clearSubCache = false) {
+  async function refreshOverview(clearSubCache = false, force = true) {
     if (!chat) return;
+    if (!force && !clearSubCache && overviewInFlight) return overviewInFlight;
     const targetChatId = chat.id;
     if (clearSubCache) subagentTranscriptCache.clear();
+    const run = (async () => {
+      try {
+        const next = await (await api(`chats/${targetChatId}/overview`)).json();
+        if (chat?.id !== targetChatId) return;
+        overviewLastFetchedAt = Date.now();
+        const nextFp = computeOverviewFingerprint(next);
+        const changed = nextFp !== overviewFingerprint;
+        overviewData = next;
+        overviewFingerprint = nextFp;
+        updateOverviewBadge(overviewData);
+        if (open && activeTab === 'overview' && (changed || !overviewRenderedFingerprint)) {
+          renderOverviewPane();
+        }
+      } catch {
+        if (chat?.id !== targetChatId) return;
+        overviewData = null;
+        overviewFingerprint = '';
+        overviewRenderedFingerprint = '';
+        updateOverviewBadge(null);
+      }
+    })();
+    overviewInFlight = run;
     try {
-      const next = await (await api(`chats/${targetChatId}/overview`)).json();
-      if (chat?.id !== targetChatId) return;
-      overviewData = next;
-      updateOverviewBadge(overviewData);
-      if (open && activeTab === 'overview') renderOverviewPane();
-    } catch {
-      if (chat?.id !== targetChatId) return;
-      overviewData = null;
-      updateOverviewBadge(null);
+      await run;
+    } finally {
+      if (overviewInFlight === run) overviewInFlight = null;
     }
   }
 
@@ -787,6 +833,8 @@ export function createRightbar({ root, api, getKey, status, onInsertReference, o
     hiddenBtn.replaceChildren(icon(showHidden ? 'eye-outline' : 'eye-off-outline', { size: 15 }));
     hiddenBtn.setAttribute('aria-pressed', String(showHidden));
     dirCache.clear();
+    filesCacheVersion++;
+    filesRenderedKey = '';
     void renderFilesPane(true);
   };
 
@@ -797,6 +845,9 @@ export function createRightbar({ root, api, getKey, status, onInsertReference, o
   refreshFilesBtn.append(icon('refresh-outline', { size: 15 }));
   refreshFilesBtn.onclick = () => {
     dirCache.clear();
+    filesQueryCache.clear();
+    filesCacheVersion++;
+    filesRenderedKey = '';
     void renderFilesPane(true);
   };
 
@@ -811,6 +862,12 @@ export function createRightbar({ root, api, getKey, status, onInsertReference, o
     clearTimeout(searchTimer);
     searchTimer = setTimeout(() => void renderFilesPane(false), 180);
   };
+
+  function updateFilesActiveRow(activePath = previewState?.path || '') {
+    for (const row of filesList.querySelectorAll('.rb-tree-row')) {
+      row.classList.toggle('is-active', Boolean(activePath) && row.dataset.path === activePath);
+    }
+  }
 
   async function loadDir(dirPath, force = false) {
     if (!chat) return [];
@@ -863,6 +920,7 @@ export function createRightbar({ root, api, getKey, status, onInsertReference, o
     for (const entry of entries) {
       const row = document.createElement('div');
       row.className = 'rb-tree-row' + (previewState?.path === entry.path ? ' is-active' : '');
+      row.dataset.path = entry.path;
       row.style.setProperty('--depth', String(depth));
 
       const isOpen = entry.isDir && expanded.has(entry.path);
@@ -888,6 +946,7 @@ export function createRightbar({ root, api, getKey, status, onInsertReference, o
         if (entry.isDir) {
           if (expanded.has(entry.path)) expanded.delete(entry.path);
           else expanded.add(entry.path);
+          filesRenderedKey = '';
           void renderFilesPane(false);
         } else {
           void openFile(entry.path);
@@ -908,51 +967,75 @@ export function createRightbar({ root, api, getKey, status, onInsertReference, o
   }
 
   async function renderFilesPane(force = false) {
-    filesList.replaceChildren();
     if (!chat) {
+      filesRenderedKey = 'no-chat';
+      filesList.replaceChildren();
       const p = document.createElement('p');
       p.className = 'rb-empty';
       p.textContent = '请先选择一个会话';
       filesList.append(p);
       return;
     }
+    const expanded = expandedDirsByChat.get(chat.id);
+    const expandedSig = expanded && expanded.size ? [...expanded].sort().join(',') : '';
+    const nextKey = `${chat.id}:${showHidden ? 1 : 0}:${treeQuery}:${filesCacheVersion}:${expandedSig}`;
+    if (!force && filesRenderedKey === nextKey && filesList.childElementCount > 0) {
+      updateFilesActiveRow(previewState?.path || '');
+      return;
+    }
+    const targetChatId = chat.id;
     try {
       if (treeQuery) {
-        const allFiles = await (await api(`chats/${chat.id}/files`)).json();
+        let allFiles = !force ? filesQueryCache.get(targetChatId) : null;
+        if (!allFiles) {
+          allFiles = await (await api(`chats/${targetChatId}/files`)).json();
+          if (chat?.id !== targetChatId) return;
+          filesQueryCache.set(targetChatId, allFiles);
+        }
         const q = treeQuery.toLowerCase();
         const matched = allFiles.filter(f => f.toLowerCase().includes(q)).slice(0, 120);
+        const frag = document.createDocumentFragment();
         if (!matched.length) {
           const empty = document.createElement('p');
           empty.className = 'rb-empty';
           empty.textContent = '无匹配文件';
-          filesList.append(empty);
-          return;
+          frag.append(empty);
+        } else {
+          for (const f of matched) {
+            const row = document.createElement('div');
+            row.className = 'rb-tree-row' + (previewState?.path === f ? ' is-active' : '');
+            row.dataset.path = f;
+            row.style.setProperty('--depth', '0');
+            const glyph = document.createElement('span');
+            glyph.className = 'rb-tree-glyph';
+            glyph.append(icon('deliver-doc', { size: 14 }));
+            const label = document.createElement('span');
+            label.className = 'rb-tree-label';
+            label.textContent = f;
+            label.title = f;
+            row.append(glyph, label, createFileActionButtons(f));
+            row.onclick = () => void openFile(f);
+            row.oncontextmenu = (e) => {
+              if (!onFileContextMenu) return;
+              e.preventDefault();
+              e.stopPropagation();
+              onFileContextMenu(e, f);
+            };
+            frag.append(row);
+          }
         }
-        for (const f of matched) {
-          const row = document.createElement('div');
-          row.className = 'rb-tree-row' + (previewState?.path === f ? ' is-active' : '');
-          row.style.setProperty('--depth', '0');
-          const glyph = document.createElement('span');
-          glyph.className = 'rb-tree-glyph';
-          glyph.append(icon('deliver-doc', { size: 14 }));
-          const label = document.createElement('span');
-          label.className = 'rb-tree-label';
-          label.textContent = f;
-          label.title = f;
-          row.append(glyph, label, createFileActionButtons(f));
-          row.onclick = () => void openFile(f);
-          row.oncontextmenu = (e) => {
-            if (!onFileContextMenu) return;
-            e.preventDefault();
-            e.stopPropagation();
-            onFileContextMenu(e, f);
-          };
-          filesList.append(row);
-        }
+        filesList.replaceChildren(frag);
+        filesRenderedKey = nextKey;
       } else {
-        await renderTreeBranch(filesList, '', 0, force);
+        const frag = document.createDocumentFragment();
+        await renderTreeBranch(frag, '', 0, force);
+        if (chat?.id !== targetChatId) return;
+        filesList.replaceChildren(frag);
+        filesRenderedKey = nextKey;
       }
     } catch (err) {
+      filesRenderedKey = '';
+      filesList.replaceChildren();
       const p = document.createElement('p');
       p.className = 'rb-empty is-error';
       p.textContent = err.message;
@@ -971,31 +1054,62 @@ export function createRightbar({ root, api, getKey, status, onInsertReference, o
   refreshChangesBtn.className = 'icon-btn';
   refreshChangesBtn.title = '刷新改动状态';
   refreshChangesBtn.append(icon('refresh-outline', { size: 15 }));
-  refreshChangesBtn.onclick = () => void refreshChanges();
+  refreshChangesBtn.onclick = () => void refreshChanges(true);
   changesHeader.append(changesSummary, refreshChangesBtn);
   const changesList = document.createElement('div');
   changesList.className = 'rb-changes-scroll';
   panes.changes.append(changesHeader, changesList);
 
+  function computeChangesFingerprint(data) {
+    if (!data) return 'null';
+    const files = (data.files || []).map((f) => {
+      const diffLen = f.diff ? f.diff.length : 0;
+      const diffTail = diffLen > 24 ? f.diff.slice(-24) : (f.diff || '');
+      return `${f.path}:${f.status}:${f.added}:${f.deleted}:${diffLen}:${diffTail}`;
+    }).join('|');
+    return `${data.isGit ? 1 : 0}:${data.total || 0}:${files}`;
+  }
+
   function renderDiffLines(diffText) {
     const pre = document.createElement('div');
     pre.className = 'rb-diff-view';
     const lines = diffText.split('\n');
-    for (const line of lines) {
-      if (line.startsWith('diff --git') || line.startsWith('index ')) continue;
-      const row = document.createElement('div');
-      row.className = 'rb-diff-line';
-      if (line.startsWith('+++') || line.startsWith('---')) row.classList.add('is-meta');
-      else if (line.startsWith('@@')) row.classList.add('is-hunk');
-      else if (line.startsWith('+')) row.classList.add('is-add');
-      else if (line.startsWith('-')) row.classList.add('is-del');
-      row.textContent = line || ' ';
-      pre.append(row);
+    const INITIAL_CAP = 420;
+    const appendSlice = (start, end) => {
+      const frag = document.createDocumentFragment();
+      for (let i = start; i < end; i++) {
+        const line = lines[i];
+        if (line.startsWith('diff --git') || line.startsWith('index ')) continue;
+        const row = document.createElement('div');
+        row.className = 'rb-diff-line';
+        if (line.startsWith('+++') || line.startsWith('---')) row.classList.add('is-meta');
+        else if (line.startsWith('@@')) row.classList.add('is-hunk');
+        else if (line.startsWith('+')) row.classList.add('is-add');
+        else if (line.startsWith('-')) row.classList.add('is-del');
+        row.textContent = line || ' ';
+        frag.append(row);
+      }
+      pre.append(frag);
+    };
+    appendSlice(0, Math.min(lines.length, INITIAL_CAP));
+    if (lines.length > INITIAL_CAP) {
+      const moreBtn = document.createElement('button');
+      moreBtn.type = 'button';
+      moreBtn.className = 'rb-pill-btn';
+      moreBtn.style.margin = '6px 10px';
+      moreBtn.textContent = `展开剩余 ${lines.length - INITIAL_CAP} 行 Diff`;
+      moreBtn.onclick = (e) => {
+        e.stopPropagation();
+        moreBtn.remove();
+        appendSlice(INITIAL_CAP, lines.length);
+      };
+      pre.append(moreBtn);
     }
     return pre;
   }
 
   function renderChangesPane() {
+    changesRenderedFingerprint = changesFingerprint || computeChangesFingerprint(changesData);
     changesList.replaceChildren();
     const files = changesData?.files || [];
     const total = files.length;
@@ -1016,6 +1130,7 @@ export function createRightbar({ root, api, getKey, status, onInsertReference, o
       return;
     }
 
+    const frag = document.createDocumentFragment();
     for (const item of files) {
       const card = document.createElement('div');
       card.className = 'rb-change-card';
@@ -1067,25 +1182,59 @@ export function createRightbar({ root, api, getKey, status, onInsertReference, o
 
       head.onclick = () => {
         if (!item.diff) { void openFile(item.path); return; }
-        if (expandedDiffs.has(item.path)) expandedDiffs.delete(item.path);
-        else expandedDiffs.add(item.path);
-        renderChangesPane();
+        if (expandedDiffs.has(item.path)) {
+          expandedDiffs.delete(item.path);
+          const diffEl = card.querySelector('.rb-diff-view');
+          if (diffEl) diffEl.remove();
+        } else {
+          expandedDiffs.add(item.path);
+          card.append(renderDiffLines(item.diff));
+        }
       };
-      changesList.append(card);
+      frag.append(card);
     }
+    changesList.append(frag);
   }
 
-  async function refreshChanges() {
+  async function refreshChanges(force = true) {
     if (!chat) return;
+    if (!force && changesInFlight) return changesInFlight;
     const targetChatId = chat.id;
+    const run = (async () => {
+      try {
+        const next = await (await api(`chats/${targetChatId}/changes`)).json();
+        if (chat?.id !== targetChatId) return;
+        changesLastFetchedAt = Date.now();
+        const nextFp = computeChangesFingerprint(next);
+        const changed = nextFp !== changesFingerprint;
+        changesData = next;
+        changesFingerprint = nextFp;
+        if (changed) {
+          filesQueryCache.delete(targetChatId);
+        }
+        const total = next?.files?.length || 0;
+        if (changesBadge) {
+          changesBadge.hidden = total === 0;
+          changesBadge.textContent = total > 99 ? '99+' : String(total);
+        }
+        syncTabVisibility();
+        if (changed || !changesRenderedFingerprint) {
+          if (open && activeTab === 'changes') {
+            renderChangesPane();
+          } else {
+            changesRenderedFingerprint = '';
+          }
+        }
+      } catch (err) {
+        if (chat?.id !== targetChatId) return;
+        changesSummary.textContent = '无法读取改动：' + err.message;
+      }
+    })();
+    changesInFlight = run;
     try {
-      const next = await (await api(`chats/${targetChatId}/changes`)).json();
-      if (chat?.id !== targetChatId) return;
-      changesData = next;
-      renderChangesPane();
-    } catch (err) {
-      if (chat?.id !== targetChatId) return;
-      changesSummary.textContent = '无法读取改动：' + err.message;
+      await run;
+    } finally {
+      if (changesInFlight === run) changesInFlight = null;
     }
   }
 
@@ -1096,11 +1245,210 @@ export function createRightbar({ root, api, getKey, status, onInsertReference, o
   previewBody.className = 'rb-preview-body';
   panes.preview.append(previewHeader, previewBody);
 
-  function renderPreviewPane() {
+  const CODE_CHUNK_LINES = 120;
+  const CODE_LINE_HEIGHT = 19;
+
+  function abortCodeRender() {
+    if (!activeCodeView) return;
+    activeCodeView.cancelled = true;
+    activeCodeView.observer?.disconnect();
+    if (activeCodeView.idleKind === 'ric' && typeof cancelIdleCallback === 'function') {
+      cancelIdleCallback(activeCodeView.idleId);
+    } else if (activeCodeView.idleId) {
+      clearTimeout(activeCodeView.idleId);
+    }
+    activeCodeView = null;
+  }
+
+  function pauseCodeRender() {
+    if (!activeCodeView || !activeCodeView.idleId) return;
+    if (activeCodeView.idleKind === 'ric' && typeof cancelIdleCallback === 'function') {
+      cancelIdleCallback(activeCodeView.idleId);
+    } else {
+      clearTimeout(activeCodeView.idleId);
+    }
+    activeCodeView.idleId = 0;
+  }
+
+  function showPreviewPlaceholder(text, isError = false) {
     previewHeader.replaceChildren();
     previewBody.replaceChildren();
+    previewImgEl = null;
+    previewImgMetaEl = null;
+    const msg = document.createElement('p');
+    msg.className = 'rb-empty' + (isError ? ' is-error' : '');
+    msg.textContent = text;
+    previewBody.append(msg);
+  }
+
+  function createProgressiveCodeView(container, data, initialLine, stateId) {
+    abortCodeRender();
+    const lines = String(data.content || '').split(/\r?\n/);
+    const codeWrap = document.createElement('div');
+    codeWrap.className = 'rb-code-view';
+    codeWrap.style.setProperty('--rb-line-num-w', Math.max(4, String(lines.length).length) + 'ch');
+
+    const chunkCount = Math.max(1, Math.ceil(lines.length / CODE_CHUNK_LINES));
+    const chunks = new Array(chunkCount);
+    const hydrated = new Uint8Array(chunkCount);
+    let currentLine = initialLine;
+    let highlightedRow = null;
+
+    const fragAll = document.createDocumentFragment();
+    for (let ci = 0; ci < chunkCount; ci++) {
+      const start = ci * CODE_CHUNK_LINES;
+      const end = Math.min(lines.length, start + CODE_CHUNK_LINES);
+      const chunkEl = document.createElement('div');
+      chunkEl.className = 'rb-code-chunk';
+      chunkEl.dataset.chunk = String(ci);
+      const h = (end - start) * CODE_LINE_HEIGHT;
+      chunkEl.style.minHeight = h + 'px';
+      chunkEl.style.setProperty('--rb-chunk-h', h + 'px');
+      chunks[ci] = { el: chunkEl, start, end };
+      fragAll.append(chunkEl);
+    }
+    codeWrap.append(fragAll);
+
+    const ctrl = {
+      stateId,
+      codeWrap,
+      chunks,
+      hydrated,
+      cancelled: false,
+      observer: null,
+      idleId: 0,
+      idleKind: '',
+      nextIdleIdx: 0,
+      hydrateChunk(ci) {
+        if (ctrl.cancelled || ci < 0 || ci >= chunkCount || hydrated[ci]) return;
+        hydrated[ci] = 1;
+        const { el, start, end } = chunks[ci];
+        const frag = document.createDocumentFragment();
+        for (let idx = start; idx < end; idx++) {
+          const ln = idx + 1;
+          const row = document.createElement('div');
+          row.className = 'rb-code-line' + (currentLine === ln ? ' is-highlight' : '');
+          const num = document.createElement('span');
+          num.className = 'rb-line-num';
+          num.textContent = String(ln);
+          const code = document.createElement('span');
+          code.className = 'rb-line-text';
+          code.append(highlightCode(lines[idx] || ' ', data.ext));
+          row.append(num, code);
+          frag.append(row);
+          if (currentLine === ln) highlightedRow = row;
+        }
+        el.append(frag);
+        el.style.minHeight = '';
+        ctrl.observer?.unobserve(el);
+      },
+      focusLine(nextLine) {
+        if (highlightedRow) {
+          highlightedRow.classList.remove('is-highlight');
+          highlightedRow = null;
+        }
+        currentLine = nextLine;
+        if (!Number.isInteger(nextLine) || nextLine < 1 || nextLine > lines.length) return;
+        const ci = Math.floor((nextLine - 1) / CODE_CHUNK_LINES);
+        ctrl.hydrateChunk(ci - 1);
+        ctrl.hydrateChunk(ci);
+        ctrl.hydrateChunk(ci + 1);
+        const chunk = chunks[ci];
+        const row = chunk?.el.children[(nextLine - 1) - chunk.start];
+        if (row) {
+          row.classList.add('is-highlight');
+          highlightedRow = row;
+          row.scrollIntoView({ block: 'center' });
+        }
+      },
+      scheduleIdle() {
+        if (ctrl.cancelled || ctrl.idleId || !open || activeTab !== 'preview' || !codeWrap.isConnected) return;
+        while (ctrl.nextIdleIdx < chunkCount && hydrated[ctrl.nextIdleIdx]) ctrl.nextIdleIdx++;
+        if (ctrl.nextIdleIdx >= chunkCount) {
+          ctrl.observer?.disconnect();
+          return;
+        }
+        const runSlice = () => {
+          ctrl.idleId = 0;
+          if (ctrl.cancelled || !open || activeTab !== 'preview' || !codeWrap.isConnected) return;
+          const t0 = performance.now();
+          while (ctrl.nextIdleIdx < chunkCount) {
+            if (!hydrated[ctrl.nextIdleIdx]) {
+              ctrl.hydrateChunk(ctrl.nextIdleIdx);
+              if (performance.now() - t0 >= 4) {
+                ctrl.nextIdleIdx++;
+                break;
+              }
+            }
+            ctrl.nextIdleIdx++;
+          }
+          if (ctrl.nextIdleIdx < chunkCount) {
+            ctrl.scheduleIdle();
+          } else {
+            ctrl.observer?.disconnect();
+          }
+        };
+        if (typeof requestIdleCallback === 'function') {
+          ctrl.idleKind = 'ric';
+          ctrl.idleId = requestIdleCallback(runSlice, { timeout: 220 });
+        } else {
+          ctrl.idleKind = 'timeout';
+          ctrl.idleId = setTimeout(runSlice, 16);
+        }
+      },
+      resume() {
+        ctrl.scheduleIdle();
+      }
+    };
+
+    if (typeof IntersectionObserver !== 'undefined' && chunkCount > 2) {
+      ctrl.observer = new IntersectionObserver((entries) => {
+        for (const ent of entries) {
+          if (!ent.isIntersecting) continue;
+          const idx = Number(ent.target.dataset.chunk);
+          if (Number.isInteger(idx)) {
+            ctrl.hydrateChunk(idx - 1);
+            ctrl.hydrateChunk(idx);
+            ctrl.hydrateChunk(idx + 1);
+          }
+        }
+      }, { root: container, rootMargin: '800px 0px' });
+      for (const ch of chunks) ctrl.observer.observe(ch.el);
+    }
+
+    container.append(codeWrap);
+
+    if (Number.isInteger(initialLine) && initialLine >= 1 && initialLine <= lines.length) {
+      ctrl.focusLine(initialLine);
+    } else {
+      ctrl.hydrateChunk(0);
+      ctrl.hydrateChunk(1);
+    }
+
+    activeCodeView = ctrl;
+    if (chunkCount > 2) ctrl.scheduleIdle();
+  }
+
+  function buildPreviewRenderKey(ps) {
+    if (!ps) return '';
+    const theme = document.documentElement.dataset.theme === 'light' ? 'light' : 'dark';
+    return `${ps._id || 0}:${ps.mdRaw ? 1 : 0}:${ps.htmlRaw ? 1 : 0}:${ps.svgRaw ? 1 : 0}:${ps.richRaw ? 1 : 0}:${theme}`;
+  }
+
+  function renderPreviewPane() {
+    if (previewLoading && !previewState) {
+      previewRenderedKey = '';
+      showPreviewPlaceholder('正在读取文件…');
+      return;
+    }
 
     if (!previewState) {
+      abortCodeRender();
+      previewRenderedKey = '';
+      previewImgEl = null;
+      previewImgMetaEl = null;
+      previewHeader.replaceChildren();
+      previewBody.replaceChildren();
       previewTabLabel.textContent = '预览';
       const empty = document.createElement('p');
       empty.className = 'rb-empty';
@@ -1108,6 +1456,26 @@ export function createRightbar({ root, api, getKey, status, onInsertReference, o
       previewBody.append(empty);
       return;
     }
+
+    const nextKey = buildPreviewRenderKey(previewState);
+    if (previewRenderedKey === nextKey && previewBody.childElementCount > 0) {
+      if (previewState.data?.kind === 'image' && previewImgEl && previewImgMetaEl) {
+        const zoom = previewState.zoom || 1;
+        previewImgMetaEl.textContent = `${(previewState.data.ext || 'IMG').toUpperCase()} · ${formatBytes(previewState.data.size)} · ${Math.round(zoom * 100)}%`;
+        previewImgEl.style.transform = `scale(${zoom})`;
+      } else if (activeCodeView && activeCodeView.stateId === previewState._id) {
+        if (previewState.line) activeCodeView.focusLine(previewState.line);
+        activeCodeView.resume();
+      }
+      return;
+    }
+
+    abortCodeRender();
+    previewImgEl = null;
+    previewImgMetaEl = null;
+    previewHeader.replaceChildren();
+    previewBody.replaceChildren();
+    previewRenderedKey = nextKey;
 
     const { path, data, line, mdRaw, htmlRaw, svgRaw, richRaw, isArtifact, zoom = 1 } = previewState;
     const targetPath = data.absPath || path;
@@ -1151,12 +1519,15 @@ export function createRightbar({ root, api, getKey, status, onInsertReference, o
     const isSvgFile = data.kind === 'image' && extLower === 'svg' && typeof data.content === 'string';
     const isPdfFile = data.kind !== 'directory' && extLower === 'pdf';
     const isCsvFile = data.kind === 'text' && (extLower === 'csv' || extLower === 'tsv');
-    let parsedJson = undefined;
-    let isJsonFile = false;
-    if (data.kind === 'text' && extLower === 'json' && typeof data.content === 'string') {
+    let parsedJson = previewState._parsedJson;
+    let isJsonFile = Boolean(previewState._isJsonFile);
+    if (!previewState._jsonChecked && data.kind === 'text' && extLower === 'json' && typeof data.content === 'string') {
+      previewState._jsonChecked = true;
       try {
         parsedJson = JSON.parse(data.content);
         isJsonFile = true;
+        previewState._parsedJson = parsedJson;
+        previewState._isJsonFile = true;
       } catch {}
     }
 
@@ -1273,10 +1644,16 @@ export function createRightbar({ root, api, getKey, status, onInsertReference, o
     closePreviewBtn.title = '关闭当前预览';
     closePreviewBtn.append(icon('close-outline', { size: 14 }));
     closePreviewBtn.onclick = () => {
+      previewRequestSeq++;
+      abortCodeRender();
       previewState = null;
       previewLoading = false;
+      previewRenderedKey = '';
+      previewImgEl = null;
+      previewImgMetaEl = null;
       previewTabLabel.textContent = '预览';
       syncTabVisibility();
+      updateFilesActiveRow('');
     };
 
     tools.append(copyFileBtn, copyBtn, finderBtn, openAppBtn, closePreviewBtn);
@@ -1316,6 +1693,7 @@ export function createRightbar({ root, api, getKey, status, onInsertReference, o
         return;
       }
 
+      const frag = document.createDocumentFragment();
       for (const entry of data.entries) {
         const row = document.createElement('div');
         row.className = 'rb-tree-row';
@@ -1335,8 +1713,9 @@ export function createRightbar({ root, api, getKey, status, onInsertReference, o
           e.stopPropagation();
           onFileContextMenu(e, entry.absPath || entry.path);
         };
-        previewBody.append(row);
+        frag.append(row);
       }
+      previewBody.append(frag);
       return;
     }
 
@@ -1381,20 +1760,21 @@ export function createRightbar({ root, api, getKey, status, onInsertReference, o
     }
 
     if (data.kind === 'image' && !(isSvgFile && svgRaw)) {
+      const fileName = path.split('/').pop() || path;
+      const localPath = data.path || path;
       const bar = document.createElement('div');
       bar.className = 'rb-image-toolbar';
       const meta = document.createElement('span');
       meta.textContent = `${(data.ext || 'IMG').toUpperCase()} · ${formatBytes(data.size)} · ${Math.round(zoom * 100)}%`;
       const outBtn = document.createElement('button');
       outBtn.type = 'button'; outBtn.className = 'rb-pill-btn'; outBtn.textContent = '−';
-      outBtn.onclick = () => { previewState.zoom = Math.max(0.25, zoom - 0.25); renderPreviewPane(); };
+      outBtn.onclick = () => { previewState.zoom = Math.max(0.25, (previewState.zoom || 1) - 0.25); renderPreviewPane(); };
       const resetBtn = document.createElement('button');
       resetBtn.type = 'button'; resetBtn.className = 'rb-pill-btn'; resetBtn.textContent = '100%';
       resetBtn.onclick = () => { previewState.zoom = 1; renderPreviewPane(); };
       const inBtn = document.createElement('button');
       inBtn.type = 'button'; inBtn.className = 'rb-pill-btn'; inBtn.textContent = '+';
-      inBtn.onclick = () => { previewState.zoom = Math.min(3, zoom + 0.25); renderPreviewPane(); };
-      bar.append(meta, outBtn, resetBtn, inBtn);
+      inBtn.onclick = () => { previewState.zoom = Math.min(3, (previewState.zoom || 1) + 0.25); renderPreviewPane(); };
 
       const stage = document.createElement('div');
       stage.className = 'rb-image-stage' + (isSvgFile ? ' is-svg-stage' : '');
@@ -1402,17 +1782,47 @@ export function createRightbar({ root, api, getKey, status, onInsertReference, o
       if (data.dataUrl) {
         img.src = data.dataUrl;
       } else if (isArtifact) {
-        const qs = new URLSearchParams({ path: data.path || path, key: typeof getKey === 'function' ? getKey() : '' });
+        const qs = new URLSearchParams({ path: localPath, key: typeof getKey === 'function' ? getKey() : '' });
         img.src = `/api/chats/${encodeURIComponent(chat.id)}/artifact-raw?${qs}`;
       } else {
-        const qs = new URLSearchParams({ path: data.path || path, key: typeof getKey === 'function' ? getKey() : '' });
+        const qs = new URLSearchParams({ path: localPath, key: typeof getKey === 'function' ? getKey() : '' });
         img.src = `/api/chats/${encodeURIComponent(chat.id)}/file-raw?${qs}`;
       }
       img.alt = path;
-      img.title = '点击放大查看';
+      img.dataset.imgName = fileName;
+      img.dataset.imgFilename = fileName;
+      img.dataset.localPath = localPath;
+      img.draggable = false;
+      img.title = '点击放大 · 右键复制/下载';
       img.style.cursor = 'zoom-in';
       img.style.transform = `scale(${zoom})`;
-      img.onclick = () => onPreviewImage?.(img.src, path.split('/').pop() || path);
+      img.onclick = () => onPreviewImage?.(img.src, fileName, { localPath, filename: fileName });
+      previewImgMetaEl = meta;
+      previewImgEl = img;
+
+      const copyBtn = document.createElement('button');
+      copyBtn.type = 'button'; copyBtn.className = 'rb-pill-btn'; copyBtn.title = '复制图片到剪贴板';
+      const copyLbl = document.createTextNode('复制');
+      copyBtn.append(icon('copy-outline', { size: 13 }), copyLbl);
+      let copyResetTimer = 0;
+      copyBtn.onclick = async () => {
+        if (!onCopyImage) return;
+        const ok = await onCopyImage({ src: img.src, name: fileName, filename: fileName, localPath, imgEl: img });
+        if (ok) {
+          clearTimeout(copyResetTimer);
+          copyBtn.replaceChildren(icon('check-outline', { size: 13 }), document.createTextNode('已复制'));
+          copyResetTimer = setTimeout(() => {
+            if (copyBtn.isConnected) copyBtn.replaceChildren(icon('copy-outline', { size: 13 }), document.createTextNode('复制'));
+          }, 1500);
+        }
+      };
+
+      const dlBtn = document.createElement('button');
+      dlBtn.type = 'button'; dlBtn.className = 'rb-pill-btn'; dlBtn.title = '下载原图';
+      dlBtn.append(icon('download-outline', { size: 13 }), document.createTextNode('下载'));
+      dlBtn.onclick = () => void onDownloadImage?.({ src: img.src, name: fileName, filename: fileName, localPath, imgEl: img });
+
+      bar.append(meta, outBtn, resetBtn, inBtn, copyBtn, dlBtn);
       stage.append(img);
       previewBody.append(bar, stage);
       return;
@@ -1466,7 +1876,9 @@ export function createRightbar({ root, api, getKey, status, onInsertReference, o
         theme: document.documentElement.dataset.theme === 'light' ? 'light' : 'dark',
         onOpenFile: (p, l) => void openFile(p, l),
         onOpenArtifact: (p) => void openArtifact(p),
-        onPreviewImage: (src, name) => onPreviewImage?.(src, name),
+        onPreviewImage: (src, name, meta) => onPreviewImage?.(src, name, meta),
+        onCopyImage,
+        onDownloadImage,
         onFileContextMenu: (e, p, l) => onFileContextMenu?.(e, p, l),
         onCopy: (txt) => onCopyText ? onCopyText(txt, '已复制代码') : false
       });
@@ -1474,47 +1886,48 @@ export function createRightbar({ root, api, getKey, status, onInsertReference, o
       return;
     }
 
-    // Line-numbered highlighted code view
-    const codeWrap = document.createElement('div');
-    codeWrap.className = 'rb-code-view';
-    const lines = String(data.content || '').split(/\r?\n/);
-    let targetLineEl = null;
-    lines.forEach((txt, idx) => {
-      const ln = idx + 1;
-      const row = document.createElement('div');
-      row.className = 'rb-code-line' + (line === ln ? ' is-highlight' : '');
-      const num = document.createElement('span');
-      num.className = 'rb-line-num';
-      num.textContent = String(ln);
-      const code = document.createElement('span');
-      code.className = 'rb-line-text';
-      code.append(highlightCode(txt || ' ', data.ext));
-      row.append(num, code);
-      codeWrap.append(row);
-      if (line === ln) targetLineEl = row;
-    });
-    previewBody.append(codeWrap);
-    if (targetLineEl) {
-      requestAnimationFrame(() => targetLineEl.scrollIntoView({ block: 'center' }));
-    }
+    // Progressive viewport-first highlighted code view
+    createProgressiveCodeView(previewBody, data, line, previewState._id);
   }
 
   async function openArtifact(rawPath) {
     if (!chat) return;
-    previewLoading = true;
-    syncTabVisibility();
-    toggle(true);
-    setTab('preview');
-    previewBody.replaceChildren();
-    const loading = document.createElement('p');
-    loading.className = 'rb-empty';
-    loading.textContent = '正在加载产物…';
-    previewBody.append(loading);
+    const reqSeq = ++previewRequestSeq;
+    const targetChatId = chat.id;
+    const sameOpen = Boolean(
+      previewState &&
+      previewState.isArtifact &&
+      (previewState.path === rawPath || previewState.absPath === rawPath || previewState.data?.path === rawPath)
+    );
+    if (!sameOpen) {
+      abortCodeRender();
+      previewState = null;
+      previewRenderedKey = '';
+      previewLoading = true;
+      previewTabLabel.textContent = rawPath.split('/').filter(Boolean).pop() || '预览';
+      syncTabVisibility();
+      showPreviewPlaceholder('正在加载产物…');
+    }
+    activeTab = 'preview';
+    if (!open) toggle(true);
+    else setTab('preview');
     try {
       const qs = new URLSearchParams({ path: rawPath });
-      const data = await (await api(`chats/${chat.id}/artifact?${qs}`)).json();
+      const data = await (await api(`chats/${targetChatId}/artifact?${qs}`)).json();
+      if (reqSeq !== previewRequestSeq || chat?.id !== targetChatId) return;
       previewLoading = false;
+      if (
+        sameOpen &&
+        previewState?.data &&
+        previewState.data.kind === data.kind &&
+        previewState.data.ext === data.ext &&
+        previewState.data.content === data.content &&
+        previewState.data.size === data.size
+      ) {
+        return;
+      }
       previewState = {
+        _id: ++previewStateSeq,
         path: data.path || rawPath,
         absPath: data.absPath || rawPath,
         data,
@@ -1525,47 +1938,92 @@ export function createRightbar({ root, api, getKey, status, onInsertReference, o
         zoom: 1
       };
       syncTabVisibility();
-      renderPreviewPane();
+      if (activeTab === 'preview') renderPreviewPane();
     } catch (err) {
+      if (reqSeq !== previewRequestSeq || chat?.id !== targetChatId) return;
       previewLoading = false;
-      previewState = null;
-      syncTabVisibility();
-      previewBody.replaceChildren();
-      const errP = document.createElement('p');
-      errP.className = 'rb-empty is-error';
-      errP.textContent = err.message;
-      previewBody.append(errP);
+      if (!sameOpen) {
+        previewState = null;
+        previewRenderedKey = '';
+        syncTabVisibility();
+        showPreviewPlaceholder(err.message, true);
+      } else {
+        status(err.message, true);
+      }
     }
   }
 
   async function openFile(relPath, line) {
     if (!chat) return;
-    previewLoading = true;
-    syncTabVisibility();
-    toggle(true);
-    setTab('preview');
-    previewBody.replaceChildren();
-    const loading = document.createElement('p');
-    loading.className = 'rb-empty';
-    loading.textContent = '正在读取文件…';
-    previewBody.append(loading);
+    const reqSeq = ++previewRequestSeq;
+    const targetChatId = chat.id;
+    const sameOpen = Boolean(
+      previewState &&
+      !previewState.isArtifact &&
+      (previewState.path === relPath || previewState.absPath === relPath || previewState.data?.path === relPath)
+    );
+    if (!sameOpen) {
+      abortCodeRender();
+      previewState = null;
+      previewRenderedKey = '';
+      previewLoading = true;
+      previewTabLabel.textContent = relPath.split('/').filter(Boolean).pop() || '预览';
+      syncTabVisibility();
+      showPreviewPlaceholder('正在读取文件…');
+    } else if (line) {
+      previewState.line = line;
+      if (activeCodeView && activeCodeView.stateId === previewState._id) {
+        activeCodeView.focusLine(line);
+      }
+    }
+    activeTab = 'preview';
+    if (!open) toggle(true);
+    else setTab('preview');
+    updateFilesActiveRow(relPath);
     try {
       const qs = new URLSearchParams({ path: relPath });
-      const data = await (await api(`chats/${chat.id}/file?${qs}`)).json();
+      const data = await (await api(`chats/${targetChatId}/file?${qs}`)).json();
+      if (reqSeq !== previewRequestSeq || chat?.id !== targetChatId) return;
       previewLoading = false;
-      previewState = { path: data.path || relPath, absPath: data.absPath || relPath, data, line, mdRaw: false, zoom: 1 };
+      if (
+        sameOpen &&
+        previewState?.data &&
+        previewState.data.kind === data.kind &&
+        previewState.data.ext === data.ext &&
+        previewState.data.content === data.content &&
+        previewState.data.size === data.size
+      ) {
+        previewState.line = line;
+        if (activeCodeView && activeCodeView.stateId === previewState._id) {
+          activeCodeView.focusLine(line);
+        } else if (activeTab === 'preview') {
+          renderPreviewPane();
+        }
+        return;
+      }
+      previewState = {
+        _id: ++previewStateSeq,
+        path: data.path || relPath,
+        absPath: data.absPath || relPath,
+        data,
+        line,
+        mdRaw: false,
+        zoom: 1
+      };
       syncTabVisibility();
-      renderPreviewPane();
-      void renderFilesPane(false);
+      if (activeTab === 'preview') renderPreviewPane();
+      updateFilesActiveRow(previewState.path);
     } catch (err) {
+      if (reqSeq !== previewRequestSeq || chat?.id !== targetChatId) return;
       previewLoading = false;
-      previewState = null;
-      syncTabVisibility();
-      previewBody.replaceChildren();
-      const errP = document.createElement('p');
-      errP.className = 'rb-empty is-error';
-      errP.textContent = err.message;
-      previewBody.append(errP);
+      if (!sameOpen) {
+        previewState = null;
+        previewRenderedKey = '';
+        syncTabVisibility();
+        showPreviewPlaceholder(err.message, true);
+      } else {
+        status(err.message, true);
+      }
     }
   }
 
@@ -1628,6 +2086,10 @@ export function createRightbar({ root, api, getKey, status, onInsertReference, o
     termCwd.textContent = chat?.cwd || '';
     termCwd.title = chat?.cwd || '';
     const store = getTermStore();
+    const last = store.items[store.items.length - 1];
+    const nextKey = `${chat?.id || ''}:${store.items.length}:${last ? (last.pending ? 'p' : `${last.code}:${last.durationMs}`) : ''}`;
+    if (terminalRenderedKey === nextKey && termLog.childElementCount > 0) return;
+    terminalRenderedKey = nextKey;
     termLog.replaceChildren();
     if (!store.items.length) {
       const empty = document.createElement('p');
@@ -1636,6 +2098,7 @@ export function createRightbar({ root, api, getKey, status, onInsertReference, o
       termLog.append(empty);
       return;
     }
+    const frag = document.createDocumentFragment();
     for (const entry of store.items) {
       const item = document.createElement('div');
       item.className = 'rb-term-entry';
@@ -1660,14 +2123,16 @@ export function createRightbar({ root, api, getKey, status, onInsertReference, o
         err.textContent = entry.stderr;
         item.append(err);
       }
-      termLog.append(item);
+      frag.append(item);
     }
+    termLog.append(frag);
     termLog.scrollTop = termLog.scrollHeight;
   }
 
   clearTermBtn.onclick = () => {
     const store = getTermStore();
     store.items = [];
+    terminalRenderedKey = '';
     renderTerminalPane();
   };
 
@@ -1714,7 +2179,7 @@ export function createRightbar({ root, api, getKey, status, onInsertReference, o
       record.stderr = err.message;
     }
     renderTerminalPane();
-    void refreshChanges();
+    void refreshChanges(true);
   };
 
   function setTab(tab) {
@@ -1725,44 +2190,88 @@ export function createRightbar({ root, api, getKey, status, onInsertReference, o
     for (const [id, el] of Object.entries(panes)) {
       el.hidden = id !== tab;
     }
+    if (!open || tab !== 'preview') {
+      pauseCodeRender();
+    }
     swarmView.setVisible(open && tab === 'swarm');
     parkingView.setVisible(open && tab === 'parking');
-    if (tab === 'overview') void refreshOverview(false);
-    else if (tab === 'files') void renderFilesPane(false);
-    else if (tab === 'changes') void refreshChanges();
-    else if (tab === 'preview') renderPreviewPane();
-    else if (tab === 'terminal') {
+    if (tab === 'overview') {
+      if (overviewData && !overviewRenderedFingerprint) renderOverviewPane();
+      if (!overviewData || Date.now() - overviewLastFetchedAt > 2000) {
+        void refreshOverview(false, false);
+      }
+    } else if (tab === 'files') {
+      void renderFilesPane(false);
+    } else if (tab === 'changes') {
+      if (changesData && !changesRenderedFingerprint) renderChangesPane();
+      if (!changesData || Date.now() - changesLastFetchedAt > 2000) {
+        void refreshChanges(false);
+      }
+    } else if (tab === 'preview') {
+      renderPreviewPane();
+    } else if (tab === 'terminal') {
       renderTerminalPane();
-      setTimeout(() => termInput.focus(), 50);
+      requestAnimationFrame(() => {
+        if (open && activeTab === 'terminal') termInput.focus();
+      });
     }
   }
 
   function toggle(force) {
-    open = force === undefined ? !open : !!force;
-    if (!open) fullscreen = false;
+    const nextOpen = force === undefined ? !open : !!force;
+    const nextFullscreen = nextOpen ? fullscreen : false;
+    if (nextOpen === open && nextFullscreen === fullscreen) return;
+    open = nextOpen;
+    fullscreen = nextFullscreen;
+    if (!open) fsBtn.setAttribute('aria-pressed', 'false');
     onLayoutChange?.({ open, fullscreen });
-    swarmView.setVisible(open && activeTab === 'swarm');
-    parkingView.setVisible(open && activeTab === 'parking');
-    if (open) setTab(activeTab);
+    if (!open) {
+      pauseCodeRender();
+      swarmView.setVisible(false);
+      parkingView.setVisible(false);
+      return;
+    }
+    setTab(activeTab);
   }
 
   function setFullscreen(force) {
-    fullscreen = force === undefined ? !fullscreen : !!force;
-    if (fullscreen && !open) open = true;
+    const nextFullscreen = force === undefined ? !fullscreen : !!force;
+    const nextOpen = nextFullscreen ? true : open;
+    if (nextFullscreen === fullscreen && nextOpen === open) return;
+    fullscreen = nextFullscreen;
+    open = nextOpen;
     fsBtn.setAttribute('aria-pressed', String(fullscreen));
     onLayoutChange?.({ open, fullscreen });
-    swarmView.setVisible(open && activeTab === 'swarm');
-    parkingView.setVisible(open && activeTab === 'parking');
+    if (open) {
+      swarmView.setVisible(activeTab === 'swarm');
+      parkingView.setVisible(activeTab === 'parking');
+    }
   }
 
   function setChat(nextChat) {
     const changed = chat?.id !== nextChat?.id;
+    const cwdChanged = (chat?.cwd || '') !== (nextChat?.cwd || '');
     chat = nextChat;
-    if (changed) {
+    if (changed || cwdChanged) {
+      previewRequestSeq++;
+      abortCodeRender();
       previewState = null;
       previewLoading = false;
+      previewRenderedKey = '';
+      previewImgEl = null;
+      previewImgMetaEl = null;
       changesData = null;
+      changesFingerprint = '';
+      changesRenderedFingerprint = '';
+      changesLastFetchedAt = 0;
+      changesInFlight = null;
       overviewData = null;
+      overviewFingerprint = '';
+      overviewRenderedFingerprint = '';
+      overviewLastFetchedAt = 0;
+      overviewInFlight = null;
+      filesRenderedKey = '';
+      terminalRenderedKey = '';
       if (previewTabLabel) previewTabLabel.textContent = '预览';
       if (overviewBadge) overviewBadge.hidden = true;
       if (changesBadge) changesBadge.hidden = true;
@@ -1770,7 +2279,7 @@ export function createRightbar({ root, api, getKey, status, onInsertReference, o
       subagentTranscriptCache.clear();
       expandedDiffs.clear();
       termCmdIndex = -1;
-      if (nextChat?.swarm?.active && activeTab === 'files') {
+      if (changed && nextChat?.swarm?.active && activeTab === 'files') {
         activeTab = 'swarm';
       }
     }
@@ -1779,30 +2288,31 @@ export function createRightbar({ root, api, getKey, status, onInsertReference, o
     swarmView.setChat(nextChat);
     parkingView.setProject(nextChat?.cwd || '', '');
     syncTabVisibility();
-    if (open) {
+    if (open && (changed || cwdChanged)) {
       setTab(activeTab);
     }
-    if (chat) {
-      if (activeTab !== 'changes') void refreshChanges();
-      if (activeTab !== 'overview') void refreshOverview(false);
+    if (chat && (changed || cwdChanged)) {
+      if (activeTab !== 'changes') void refreshChanges(true);
+      if (activeTab !== 'overview') void refreshOverview(false, true);
     }
   }
 
   function openSwarm(subTab) {
     swarmActive = true;
+    activeTab = 'swarm';
     syncTabVisibility();
     if (!open) toggle(true);
-    setTab('swarm');
+    else setTab('swarm');
     if (subTab) swarmView.openSubTab(subTab);
   }
 
   function openParking(cwd, title = '') {
     parkingManaged = true;
+    activeTab = 'parking';
     if (cwd) parkingView.setProject(cwd, title);
     syncTabVisibility();
     if (!open) toggle(true);
-    setTab('parking');
-    void parkingView.refresh();
+    else setTab('parking');
   }
 
   function notifySwarmUpdate(summary) {
@@ -1823,9 +2333,15 @@ export function createRightbar({ root, api, getKey, status, onInsertReference, o
     markParkingTidyStarted: (cwd, chatId, snapshotKeys) => parkingView.markTidyStarted(cwd, chatId, snapshotKeys),
     notifyParkingChatDone: (chatId, hasError) => parkingView.notifyChatTurnDone(chatId, hasError),
     notifySwarmUpdate,
-    refreshChanges,
-    refreshOverview,
-    refreshTree: () => renderFilesPane(true),
+    refreshChanges: () => refreshChanges(true),
+    refreshOverview: (clearSubCache = false) => refreshOverview(clearSubCache, true),
+    refreshTree: () => {
+      dirCache.clear();
+      filesQueryCache.clear();
+      filesCacheVersion++;
+      filesRenderedKey = '';
+      return renderFilesPane(true);
+    },
     setTab,
     activeTab: () => activeTab,
     toggle,

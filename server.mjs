@@ -2,7 +2,7 @@ import { statfsSync } from 'node:fs';
 import { extname } from 'node:path';
 import { createPayloadStore, CHAT_STORAGE_SCHEMA_VERSION } from './payload-store.mjs';
 import { createSseBroadcaster } from './sse-broadcast.mjs';
-import { chatLinks } from './web/chat-links.mjs';
+import { extractChatIds } from './web/chat-links.mjs';
 import { DatabaseSync } from 'node:sqlite';
 import { createServer } from 'node:http';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
@@ -13,7 +13,7 @@ import { createReadStream, createWriteStream, appendFileSync, readFileSync, writ
 import { mkdtemp, mkdir, readFile, writeFile, copyFile, cp, rename, realpath, stat, unlink, rmdir, rm, readdir } from 'node:fs/promises';
 import { pipeline } from 'node:stream/promises';
 import { Readable } from 'node:stream';
-import { homedir } from 'node:os';
+import { homedir, tmpdir } from 'node:os';
 import { join, isAbsolute, basename, dirname, relative, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
@@ -37,28 +37,57 @@ import { createArtifactsRuntime } from './artifacts-runtime.mjs';
 import { listAutomations, upsertAutomation, toggleAutomation, deleteAutomation } from './automations-runtime.mjs';
 import {
   DEFAULT_SECURITY_POLICY, normalizePolicyPatch,
-  readGlobalSecurityPolicy, writeGlobalSecurityPolicy, setMcpServerEnabled
+  readGlobalSecurityPolicy, writeGlobalSecurityPolicy, setMcpServerEnabled,
+  buildManagedBridgeMcpServers, isManagedBridgeMcpEnabled
 } from './policy-runtime.mjs';
 import {
+  isBridgeInstalled, fetchBridgeHealth, fetchBridgeQuota, fetchBridgeModels,
+  releaseBridgeTask, buildBridgeContextDigest, assembleGeminiBridgePrompt, runBridgeTurn
+} from './gemini-bridge-runtime.mjs';
+import {
   MemoryValidationError,
+  MEMORY_RETRIEVAL_STOPWORDS,
   buildCurationLlmPrompt,
   buildCurationPreview,
   buildMemoryCardPromptBlocks,
-  buildMemoryCardPromptResult,
   collectAncestorGuardrails,
   computeScopeForDir,
+  extractMemoryQueryText,
   generateAutoTopic,
   getFolderMemoryFile,
   parseCurationLlmResponse,
+  passesMemoryRetrievalGate,
   readMemoryCardsFile,
   recomputeMovedMemoryScopes,
+  shouldRetrieveMemoryHistory,
   supersedeMemoryCard,
   upsertMemoryCard,
   validateCardDraft
 } from './memory-runtime.mjs';
 import {
+  ChildThreadValidationError,
+  applyCompleteThreadPhase,
+  applySetThreadPlan,
+  buildChildEvent,
+  buildDelegatedTurnPrompt,
+  cleanAssistantReply,
+  computePayloadFingerprint,
+  consumePendingAutoAdvance,
+  consumePendingFeedback,
+  initThreadPlan,
+  isNoOpAckMessage,
+  normalizeAutonomyMode,
+  pauseThreadPlan,
+  prepareDelegatedMessage,
+  queueThreadFeedback,
+  resumeThreadPlan,
+  stripInternalPlanFields,
+  validateFollowupKind
+} from './child-thread-runtime.mjs';
+import {
   AGY_BIN,
   ATTACHMENTS_DIR,
+  BRIEFS_DIR,
   CLI_APP_DIR,
   CLI_INSTALL_DIR,
   CLI_STATE_DIR,
@@ -87,9 +116,11 @@ const dataDir = DATA_DIR;
 const localWorkspace = LOCAL_WORKSPACE;
 const draftsDir = DRAFTS_DIR;
 const attachmentsDir = ATTACHMENTS_DIR;
+const briefsDir = BRIEFS_DIR;
 mkdirSync(localWorkspace, { recursive: true, mode: 0o700 });
 mkdirSync(draftsDir, { recursive: true, mode: 0o700 });
 mkdirSync(attachmentsDir, { recursive: true, mode: 0o700 });
+mkdirSync(briefsDir, { recursive: true, mode: 0o700 });
 const stateFile = STATE_FILE;
 const historyPath = HISTORY_DB;
 const db = new DatabaseSync(historyPath);
@@ -120,6 +151,28 @@ db.exec(`
   CREATE INDEX IF NOT EXISTS idx_chat_meta_cwd ON chat_meta(cwd);
   CREATE INDEX IF NOT EXISTS idx_chat_meta_remote ON chat_meta(remote);
   CREATE INDEX IF NOT EXISTS idx_chat_meta_order ON chat_meta(rowOrder DESC);
+  CREATE TABLE IF NOT EXISTS child_idempotency(
+    scope TEXT NOT NULL,
+    idemKey TEXT NOT NULL,
+    fingerprint TEXT NOT NULL,
+    resultJson TEXT NOT NULL,
+    createdAt INTEGER NOT NULL,
+    PRIMARY KEY (scope, idemKey)
+  );
+  CREATE TABLE IF NOT EXISTS child_events(
+    id TEXT PRIMARY KEY,
+    parentChatId TEXT NOT NULL,
+    childChatId TEXT NOT NULL,
+    childTitle TEXT NOT NULL DEFAULT '',
+    kind TEXT NOT NULL,
+    phaseId TEXT NOT NULL DEFAULT '',
+    versionHash TEXT NOT NULL,
+    summary TEXT NOT NULL DEFAULT '',
+    ackedAt INTEGER NOT NULL DEFAULT 0,
+    createdAt INTEGER NOT NULL
+  );
+  CREATE INDEX IF NOT EXISTS idx_child_events_parent_ack ON child_events(parentChatId, ackedAt, createdAt DESC);
+  CREATE UNIQUE INDEX IF NOT EXISTS idx_child_events_dedup ON child_events(parentChatId, childChatId, versionHash);
 `);
 try {
   const metaCols = db.prepare('PRAGMA table_info(chat_meta)').all();
@@ -215,6 +268,56 @@ const getDraftStmt = db.prepare('SELECT text, attachments, updatedAt FROM drafts
 const upsertDraftStmt = db.prepare('INSERT INTO drafts(chatId, text, attachments, updatedAt) VALUES(?,?,?,?) ON CONFLICT(chatId) DO UPDATE SET text=excluded.text, attachments=excluded.attachments, updatedAt=excluded.updatedAt');
 const deleteDraftStmt = db.prepare('DELETE FROM drafts WHERE chatId=?');
 const hasDraftStmt = db.prepare("SELECT 1 FROM drafts WHERE chatId=? AND (length(text) > 0 OR (attachments != '[]' AND length(attachments) > 2)) LIMIT 1");
+const getIdempotencyStmt = db.prepare('SELECT fingerprint, resultJson, createdAt FROM child_idempotency WHERE scope=? AND idemKey=?');
+const putIdempotencyStmt = db.prepare('INSERT INTO child_idempotency(scope, idemKey, fingerprint, resultJson, createdAt) VALUES(?,?,?,?,?) ON CONFLICT(scope, idemKey) DO UPDATE SET fingerprint=excluded.fingerprint, resultJson=excluded.resultJson, createdAt=excluded.createdAt');
+const insertChildEventStmt = db.prepare('INSERT OR IGNORE INTO child_events(id, parentChatId, childChatId, childTitle, kind, phaseId, versionHash, summary, ackedAt, createdAt) VALUES(?,?,?,?,?,?,?,?,0,?)');
+const listUnackedChildEventsStmt = db.prepare('SELECT ce.id, ce.parentChatId, ce.childChatId, ce.childTitle, ce.kind, ce.phaseId, ce.versionHash, ce.summary, ce.ackedAt, ce.createdAt FROM child_events ce LEFT JOIN chat_meta cm ON cm.id = ce.childChatId WHERE ce.parentChatId=? AND ce.ackedAt=0 AND COALESCE(cm.archived, 0)=0 ORDER BY ce.createdAt DESC LIMIT ?');
+const listAllChildEventsStmt = db.prepare('SELECT id, parentChatId, childChatId, childTitle, kind, phaseId, versionHash, summary, ackedAt, createdAt FROM child_events WHERE parentChatId=? ORDER BY createdAt DESC LIMIT ?');
+const ackChildEventByIdStmt = db.prepare('UPDATE child_events SET ackedAt=? WHERE id=? AND parentChatId=? AND ackedAt=0');
+const ackAllChildEventsStmt = db.prepare('UPDATE child_events SET ackedAt=? WHERE parentChatId=? AND ackedAt=0');
+const ackChildEventsByChildStmt = db.prepare('UPDATE child_events SET ackedAt=? WHERE childChatId=? AND ackedAt=0');
+const listUnackedParentsForChildStmt = db.prepare('SELECT DISTINCT parentChatId FROM child_events WHERE childChatId=? AND ackedAt=0');
+const countAllUnackedChildEventsStmt = db.prepare('SELECT ce.parentChatId, COUNT(*) AS cnt FROM child_events ce LEFT JOIN chat_meta cm ON cm.id = ce.childChatId WHERE ce.ackedAt=0 AND COALESCE(cm.archived, 0)=0 GROUP BY ce.parentChatId');
+const deleteChildEventsForChatStmt = db.prepare('DELETE FROM child_events WHERE parentChatId=? OR childChatId=?');
+
+const unackedChildEventCounts = new Map();
+function refreshUnackedChildCountsFromDb() {
+  unackedChildEventCounts.clear();
+  try {
+    for (const row of countAllUnackedChildEventsStmt.all()) {
+      if (row.parentChatId && row.cnt > 0) {
+        unackedChildEventCounts.set(row.parentChatId, Number(row.cnt));
+      }
+    }
+  } catch {}
+}
+refreshUnackedChildCountsFromDb();
+
+function ackChildEventsForChild(childChatId, fallbackParentChatId = '') {
+  try {
+    const parentIds = new Set();
+    if (fallbackParentChatId && (unackedChildEventCounts.get(fallbackParentChatId) || 0) > 0) {
+      parentIds.add(fallbackParentChatId);
+    }
+    for (const row of listUnackedParentsForChildStmt.all(childChatId)) {
+      if (row?.parentChatId) parentIds.add(row.parentChatId);
+    }
+    const info = ackChildEventsByChildStmt.run(Date.now(), childChatId);
+    refreshUnackedChildCountsFromDb();
+    if (info?.changes > 0 || parentIds.size > 0) {
+      for (const parentChatId of parentIds) {
+        try {
+          broadcast({
+            type: 'child_events_changed',
+            parentChatId,
+            childChatId,
+            unackedCount: unackedChildEventCounts.get(parentChatId) || 0
+          });
+        } catch {}
+      }
+    }
+  } catch {}
+}
 
 const permissionMode = chat => chat.permissionMode ?? 'turbo';
 const HANDOFF_CONTEXT_LIMIT_RATIO = 0.85;
@@ -311,9 +414,13 @@ function buildChatMetaSummary(chat) {
     previousRemotes: Array.isArray(chat.previousRemotes) ? chat.previousRemotes : [],
     messageCount: msgs.length,
     lastPreview,
+    ...(chat.ephemeral ? { ephemeral: true } : {}),
+    ...(chat.parkingMeta ? { parkingMeta: true } : {}),
     ...(chat.createdBy ? { createdBy: chat.createdBy } : {}),
     ...(chat.parentChatId ? { parentChatId: chat.parentChatId } : {}),
-    ...(chat.parentChatTitle ? { parentChatTitle: chat.parentChatTitle } : {})
+    ...(chat.parentChatTitle ? { parentChatTitle: chat.parentChatTitle } : {}),
+    ...(chat.threadPlan ? { threadPlan: stripInternalPlanFields(chat.threadPlan) } : {}),
+    ...(chat.geminiDirect ? { geminiDirect: chat.geminiDirect } : {})
   };
 }
 
@@ -461,6 +568,9 @@ function save(chat, { updateFts = true, touchUpdatedAt = false } = {}) {
       chat.topicTags = latest.topicTags;
     }
     if (latest.customTopicTags && !chat.customTopicTags) chat.customTopicTags = true;
+    if (latest.threadPlan && ((latest.threadPlan.updatedAt || 0) > (chat.threadPlan?.updatedAt || 0))) {
+      chat.threadPlan = latest.threadPlan;
+    }
     chat.rev = latest.rev;
   }
   if (!saved) {
@@ -474,8 +584,24 @@ function save(chat, { updateFts = true, touchUpdatedAt = false } = {}) {
 
 function deleteChatRecord(chatId) {
   delChat.run(chatId);
+  try { deleteDraftStmt.run(chatId); } catch {}
   try { payloadStore.deleteChatPayloads(chatId); } catch {}
   try { removeChatIndex(chatId); } catch {}
+  try {
+    const affectedParents = listUnackedParentsForChildStmt.all(chatId).map(r => r.parentChatId).filter(Boolean);
+    deleteChildEventsForChatStmt.run(chatId, chatId);
+    refreshUnackedChildCountsFromDb();
+    for (const parentChatId of new Set(affectedParents)) {
+      try {
+        broadcast({
+          type: 'child_events_changed',
+          parentChatId,
+          childChatId: chatId,
+          unackedCount: unackedChildEventCounts.get(parentChatId) || 0
+        });
+      } catch {}
+    }
+  } catch {}
 }
 
 // One-time safe cleanup: drop ghost duplicate assistant messages created by historical session/load replay.
@@ -597,7 +723,7 @@ try {
 
 function live(chat) {
   if (!chat.pending) return false;
-  if (chat.pending === process.pid) return active.has(chat.remote);
+  if (chat.pending === process.pid) return active.has(chat.remote) || geminiDirectActive.has(chat.id);
   try { process.kill(chat.pending, 0); return true; } catch { return false; }
 }
 
@@ -681,9 +807,9 @@ function buildDefaultProjectRules(name, { isSubfolder = false, parentPath = null
   if (custom) return `${header}\n\n${custom}\n`;
   if (isSubfolder) {
     const parentName = parentPath ? basename(parentPath) : '上级项目';
-    return `${header}\n\n本目录是「${parentName}」的子文件夹，自动继承上级项目规则与上级 \`docs/contracts/\` 契约。可在此补充本子模块专属要求。\n\n## 停车场与契约同步\n- 非代码杂物与临时素材统一先放本目录 \`_inbox/\`，对话归档后通过「整理停车场」归位并更新 \`_INDEX.md\`。\n- 凡变更对外接口、共享数据结构或全局状态，收尾前必须同步更新上级 \`docs/contracts/\`。\n`;
+    return `${header}\n\n本目录是「${parentName}」的子文件夹，自动继承上级项目规则。可在此补充本子模块专属要求。\n\n- 非代码临时文件与下载资料可放本目录 \`_inbox/\`，代码仓与技能目录保持原位。\n`;
   }
-  return `${header}\n\n在此填写本项目的工作要求。\n\n## 停车场与跨模块契约\n- 非代码杂物、下载资料与临时素材统一先放本目录 \`_inbox/\`，对话归档后通过「整理停车场」归位到 \`docs/\`、\`assets/\`、\`archive/\` 并更新 \`_INDEX.md\`。\n- 跨子模块共享的接口、数据结构与全局状态统一维护在 \`docs/contracts/\`，作为全项目唯一真相源。\n`;
+  return `${header}\n\n在此填写本项目的工作要求。\n\n- 非代码临时文件、下载资料与未定稿素材可放本目录 \`_inbox/\`，代码仓与技能目录保持原位。\n`;
 }
 
 function ensureProjectScaffold(dirPath, { isSubfolder = false, parentPath = null, customRules = '' } = {}) {
@@ -854,7 +980,7 @@ function listWorkspacesWithHierarchy() {
   const result = [];
 
   const pendingChats = listChatMetaStmt.all().filter(
-    m => m && m.messageCount > 0 && (m.updatedAt || 0) > (m.lastCuratedAt || 0) && m.cwd
+    m => m && !isParkingMetaChat(m) && m.messageCount > 0 && (m.updatedAt || 0) > (m.lastCuratedAt || 0) && m.cwd
   );
 
   for (const ws of byPath.values()) {
@@ -1115,22 +1241,23 @@ function parseSearchInput(rawInput) {
   return { cleanQuery: text.replace(/\s+/g, ' ').trim(), ...parsed };
 }
 
-function tokenizeSearchQuery(rawQuery) {
+function tokenizeSearchQuery(rawQuery, extraStopwords = null) {
   const q = String(rawQuery || '').trim().toLowerCase();
   if (!q) return { raw: '', phrases: [], tokens: [], highlightTerms: [] };
+  const isStop = (tok) => SEARCH_STOPWORDS.has(tok) || Boolean(extraStopwords && extraStopwords.has(tok));
   const phrases = q.split(/\s+/).filter(Boolean).slice(0, 8);
   const tokens = new Set();
   const highlightSet = new Set();
   if (q.length >= 2 && q.length <= 32) highlightSet.add(q);
   for (const p of phrases) {
-    if (p.length >= 2 && !SEARCH_STOPWORDS.has(p)) {
+    if (p.length >= 2 && !isStop(p)) {
       tokens.add(p);
       highlightSet.add(p);
     }
   }
   // English / numeric / code identifiers (length >= 2)
   for (const m of q.matchAll(/[a-z0-9_./:-]{2,}/g)) {
-    if (!SEARCH_STOPWORDS.has(m[0])) {
+    if (!isStop(m[0])) {
       tokens.add(m[0]);
       highlightSet.add(m[0]);
     }
@@ -1138,22 +1265,22 @@ function tokenizeSearchQuery(rawQuery) {
   // CJK segments -> full segment + bigrams + trigrams
   for (const m of q.matchAll(/[\p{Script=Han}]{2,}/gu)) {
     const seg = m[0];
-    if (!SEARCH_STOPWORDS.has(seg)) {
+    if (!isStop(seg)) {
       if (seg.length <= 8) tokens.add(seg);
       highlightSet.add(seg);
     }
     for (let i = 0; i < seg.length - 1; i++) {
       const bi = seg.slice(i, i + 2);
-      if (!SEARCH_STOPWORDS.has(bi)) tokens.add(bi);
+      if (!isStop(bi)) tokens.add(bi);
     }
     if (seg.length >= 3) {
       for (let i = 0; i < seg.length - 2; i++) {
         const tri = seg.slice(i, i + 3);
-        if (!SEARCH_STOPWORDS.has(tri)) tokens.add(tri);
+        if (!isStop(tri)) tokens.add(tri);
       }
     }
   }
-  if (!tokens.size && q.length >= 1) {
+  if (!tokens.size && !extraStopwords && q.length >= 1) {
     tokens.add(q);
     highlightSet.add(q);
   }
@@ -1234,8 +1361,11 @@ function searchChatsEngine({
       ? now - 30 * 86400 * 1000
       : 0;
 
-  const { raw, phrases, tokens, highlightTerms } = tokenizeSearchQuery(parsed.cleanQuery);
-  if (!raw && !tokens.length) {
+  const { raw, phrases, tokens, highlightTerms } = tokenizeSearchQuery(
+    parsed.cleanQuery,
+    forMemory ? MEMORY_RETRIEVAL_STOPWORDS : null
+  );
+  if ((!raw && !tokens.length) || (forMemory && tokens.length < 2)) {
     return { results: [], folders: [], highlightTerms: [], totalHits: 0, durationMs: Date.now() - startedAt };
   }
 
@@ -1333,6 +1463,8 @@ function searchChatsEngine({
   const sourceChats = candidateChats || listAllChats.all().map(readChat).filter(Boolean);
   for (const c of sourceChats) {
     if (!c) continue;
+    if (isBlankDiscardableChat(c)) continue;
+    if (forMemory && isParkingMetaChat(c)) continue;
     if (excludeChatId && c.id === excludeChatId) continue;
     if (!matchesStatus(c.archived)) continue;
     if (minUpdatedAt && (c.updatedAt || 0) < minUpdatedAt) continue;
@@ -1419,14 +1551,22 @@ function searchChatsEngine({
     if (phrases.length >= 2 && coveredPhrases.size === phrases.length) {
       score += 16;
     }
-    // Recency boost (smooth tie-breaker favoring recent conversations)
+    const contentScore = score;
+    const bestMsgScore = msgMatches.length ? msgMatches[0].score : 0;
+    // Recency boost (tie-breaker only; must not inflate weak memory-retrieval matches past the gate)
     const ageMs = Math.max(0, now - (c.updatedAt || 0));
     if (ageMs < 86400 * 1000) score += 5;
     else if (ageMs < 7 * 86400 * 1000) score += 3.5;
     else if (ageMs < 30 * 86400 * 1000) score += 1.5;
     if (!c.archived) score += 2;
 
-    if (forMemory && score < 8 && !primaryTitleLower.includes(raw)) continue;
+    if (forMemory && !passesMemoryRetrievalGate({
+      raw,
+      primaryTitleLower,
+      contentScore,
+      bestMsgScore,
+      snippet: msgMatches[0]?.snippet || ''
+    })) continue;
 
     const breadcrumbs = getFolderBreadcrumbs(chatCwd, allWs);
     const folderLabel = chatCwd === local
@@ -1506,7 +1646,7 @@ function readStoredPreferences() {
   }
 }
 
-function buildProjectMemoryBlocks(chat, userText, traceOut = null) {
+function buildProjectMemoryBlocks(chat, userText) {
   const storedPrefs = readStoredPreferences();
   const globalMemoryEnabled = storedPrefs.memoryGlobalEnabled !== false;
   const projectMemoryGlobalToggle = storedPrefs.memoryProjectEnabled !== false;
@@ -1522,24 +1662,16 @@ function buildProjectMemoryBlocks(chat, userText, traceOut = null) {
   const chain = hasProjectTree ? getFolderBreadcrumbs(chat.cwd, allWs) : [];
 
   const blocks = [];
-  if (traceOut && typeof traceOut === 'object') {
-    traceOut.cards = [];
-    traceOut.ancestorRules = [];
-    traceOut.historySnippets = [];
-  }
 
   // 0. Deterministic memory cards injection: Global guardrails -> Project guardrails -> Nearest preferences (<=3 cards / <=600 chars)
-  const cardResult = buildMemoryCardPromptResult({
+  const cardBlocks = buildMemoryCardPromptBlocks({
     globalMemoryFile,
     chain,
     rootProjectPath: hasProjectTree ? rootProj : '',
     includeGlobal: globalMemoryEnabled,
     includeProject: hasProjectTree
   });
-  if (cardResult.blocks.length) blocks.push(...cardResult.blocks);
-  if (traceOut && cardResult.trace?.cards?.length) {
-    traceOut.cards.push(...cardResult.trace.cards);
-  }
+  if (cardBlocks.length) blocks.push(...cardBlocks);
 
   if (!hasProjectTree) return blocks;
 
@@ -1563,6 +1695,7 @@ function buildProjectMemoryBlocks(chat, userText, traceOut = null) {
   };
 
   const isFirstTurn = !chat.messages || chat.messages.length === 0;
+  const isCurationChat = isParkingMetaChat(chat);
 
   // 1. On first turn in a nested subfolder, inject ancestor project AGENTS.md rules
   if (isFirstTurn) {
@@ -1575,12 +1708,9 @@ function buildProjectMemoryBlocks(chat, userText, traceOut = null) {
         type: 'text',
         text: '以下是当前子文件夹继承的上级项目规则（硬约束/红线只能新增不得改写上级；局部约定与口味以当前目录为准）：\n\n' + combined
       });
-      if (traceOut) {
-        traceOut.ancestorRules.push(...ancestorRules.map(r => ({ title: r.title, file: r.file })));
-      }
     }
 
-    // 1.5 Auto-inject shared HQ contracts (docs/contracts/, docs/status.md) & unified _INDEX.md pointers
+    // 1.5 Auto-inject shared HQ contracts (docs/contracts/, docs/status.md); _INDEX.md is reserved for curation chats only
     const contractLines = [];
     const indexLines = [];
     for (const node of chain) {
@@ -1610,12 +1740,14 @@ function buildProjectMemoryBlocks(chat, userText, traceOut = null) {
         const mtime = st ? new Date(st.mtimeMs).toISOString().slice(0, 16).replace('T', ' ') : '';
         contractLines.push(`- [${label}] status.md（更新：${mtime}，路径：${statusFile}）`);
       }
-      const idxFile = join(nodeDir, '_INDEX.md');
-      if (statSync(idxFile, { throwIfNoEntry: false })?.isFile()) {
-        const st = statSync(idxFile, { throwIfNoEntry: false });
-        if (st && st.size > 0) {
-          const mtime = new Date(st.mtimeMs).toISOString().slice(0, 16).replace('T', ' ');
-          indexLines.push(`- [${label}] _INDEX.md（更新：${mtime}，路径：${idxFile}）`);
+      if (isCurationChat) {
+        const idxFile = join(nodeDir, '_INDEX.md');
+        if (statSync(idxFile, { throwIfNoEntry: false })?.isFile()) {
+          const st = statSync(idxFile, { throwIfNoEntry: false });
+          if (st && st.size > 0) {
+            const mtime = new Date(st.mtimeMs).toISOString().slice(0, 16).replace('T', ' ');
+            indexLines.push(`- [${label}] _INDEX.md（更新：${mtime}，路径：${idxFile}）`);
+          }
         }
       }
     }
@@ -1636,7 +1768,7 @@ function buildProjectMemoryBlocks(chat, userText, traceOut = null) {
     // 2. Provide compact project conversation directory from lightweight chat_meta (scoped to department + ancestor HQ)
     const siblings = [];
     for (const m of listChatMetaStmt.all()) {
-      if (!m || m.id === chat.id || m.archived) continue;
+      if (!m || m.id === chat.id || m.archived || isParkingMetaChat(m)) continue;
       if (!isInDepartmentMemoryScope(m.cwd || '')) continue;
       if (!m.messageCount) continue;
       const relDir = relative(canonicalRootProj, m.cwd);
@@ -1664,37 +1796,33 @@ function buildProjectMemoryBlocks(chat, userText, traceOut = null) {
     }
   }
 
-  // 3. Dynamic cross-conversation retrieval for the current user message (isolated to department + ancestor HQ)
-  if (userText && userText.trim().length >= 2) {
+  // 3. Dynamic cross-conversation retrieval (first turn or explicit recall cues, high-relevance snippets only)
+  const memoryQueryText = extractMemoryQueryText(userText);
+  if (shouldRetrieveMemoryHistory(memoryQueryText, { isFirstTurn, isCurationChat })) {
     const { results } = searchChatsEngine({
-      q: userText,
+      q: memoryQueryText,
       scopeCwd: canonicalRootProj,
       includeSubfolders: true,
       excludeChatId: chat.id,
       limit: 12,
       forMemory: true
     });
-    const scopedResults = results.filter(r => isInDepartmentMemoryScope(r.cwd)).slice(0, 4);
+    const scopedResults = results.filter(r => isInDepartmentMemoryScope(r.cwd)).slice(0, 2);
     if (scopedResults.length) {
-      let budget = 2600;
+      let budget = 1200;
       const snippets = [];
-      const usedResults = [];
       for (const r of scopedResults) {
-        if (!r.snippet && !r.title) continue;
-        const entry = `- 会话「${r.title}」（位于 ${r.folderLabel}，归档：${join(r.cwd, '对话记录', r.id + '.md')}）：\n  ${r.snippet || '（标题匹配）'}`;
+        if (!r.snippet || !r.title) continue;
+        const entry = `- 会话「${r.title}」（位于 ${r.folderLabel}，归档：${join(r.cwd, '对话记录', r.id + '.md')}）：\n  ${r.snippet}`;
         if (entry.length > budget) break;
         budget -= entry.length;
         snippets.push(entry);
-        usedResults.push({ id: r.id, title: r.title || '历史对话', folderLabel: r.folderLabel || '' });
       }
       if (snippets.length) {
         blocks.push({
           type: 'text',
-          text: '以下是从当前作用域历史对话中自动检索到的相关参考片段（以当前用户最新消息为准，如需完整上下文可读取对应归档文件）：\n' + snippets.join('\n')
+          text: '以下是从当前作用域历史对话中自动检索到的高相关参考片段（以当前用户最新消息为准，如需完整上下文可读取对应归档文件）：\n' + snippets.join('\n')
         });
-        if (traceOut) {
-          traceOut.historySnippets.push(...usedResults);
-        }
       }
     }
   }
@@ -1834,6 +1962,7 @@ async function purgeChatLocalFiles(chat, openedSessionId) {
       if (error.code !== 'ENOENT') warnings.push('managed-md: ' + error.message);
     }
   }
+  await rm(draftChatDir(chat.id), { recursive: true, force: true }).catch(() => {});
 
   // Clean up any unsent staged attachments belonging to this chat.
   for (const [uploadId, item] of Array.from(stagedAttachments.entries())) {
@@ -1843,9 +1972,20 @@ async function purgeChatLocalFiles(chat, openedSessionId) {
     await rmdir(dirname(item.localPath)).catch(() => {});
   }
 
-  // Clean up any persisted composer draft, draft attachments, and sent attachments.
+  // Clean up any persisted composer draft, draft attachments, sent attachments, and delegated briefs.
   await clearChatDraft(chat.id).catch(() => {});
   await rm(sentAttachmentDir(chat.id), { recursive: true, force: true }).catch(() => {});
+  if (safeSessionIdPattern.test(chat.id)) {
+    try {
+      const briefFiles = await readdir(briefsDir).catch(() => []);
+      const briefPrefix = chat.id + '-';
+      for (const fn of briefFiles) {
+        if (fn.startsWith(briefPrefix) && fn.endsWith('.md')) {
+          await rm(join(briefsDir, fn), { force: true }).catch(() => {});
+        }
+      }
+    } catch {}
+  }
 
   diagnostics(`删除会话 ${chat.id}，已清理 CLI 本地会话: ${removedSessions.join(',') || '无'}${warnings.length ? '（警告: ' + warnings.join('; ') + '）' : ''}`);
   return { removedSessions, warnings };
@@ -1860,6 +2000,46 @@ const questions = new Map();
 const sessionCache = new Map(); // sessionId -> { commands, usage }
 const sseClients = new Set();
 const chatQueues = new Map(); // chatId -> Array<{ id, text, attachments, attachmentsMeta, createdAt }>
+const discardedChatIds = new Set();
+
+function isBlankDiscardableChat(chatOrMeta, { ignoreDraft = false } = {}) {
+  if (!chatOrMeta?.id) return false;
+  const msgCount = Array.isArray(chatOrMeta.messages)
+    ? chatOrMeta.messages.length
+    : (Number(chatOrMeta.messageCount) || 0);
+  if (msgCount > 0) return false;
+  if (chatOrMeta.archived || chatOrMeta.pinned || chatOrMeta.projectPinned) return false;
+  if (normalizeChatColorTag(chatOrMeta.colorTag)) return false;
+  if (chatOrMeta.customTitle) return false;
+  const title = String(chatOrMeta.title || '').trim();
+  if (title && title !== '新对话') return false;
+  if (chatOrMeta.createdBy === 'ai' || chatOrMeta.parentChatId) return false;
+  if (String(chatOrMeta.notes || '').trim() || chatOrMeta.successor || chatOrMeta.threadPlan) return false;
+  if (live(chatOrMeta) || opened.get(chatOrMeta.id)?.busy || (chatQueues.get(chatOrMeta.id)?.length || 0) > 0) return false;
+  if (!ignoreDraft && hasDraftStmt.get(chatOrMeta.id)) return false;
+  return true;
+}
+
+async function discardEmptyChat(chatId, { clearDraft = false, broadcastChange = true } = {}) {
+  if (!SAFE_UUID_RE.test(String(chatId || ''))) {
+    return { ok: true, discarded: false, reason: 'invalid_id' };
+  }
+  const current = readChat(get.get(chatId));
+  if (!current) return { ok: true, discarded: false, reason: 'missing' };
+  if (!isBlankDiscardableChat(current, { ignoreDraft: clearDraft })) {
+    return { ok: true, discarded: false, reason: 'not_empty' };
+  }
+  const wasEphemeral = Boolean(current.ephemeral);
+  if (connecting.has(chatId)) discardedChatIds.add(chatId);
+  const openedEntry = opened.get(chatId);
+  opened.delete(chatId);
+  chatQueues.delete(chatId);
+  if (clearDraft) await clearChatDraft(chatId).catch(() => {});
+  deleteChatRecord(chatId);
+  const cleanup = await purgeChatLocalFiles(current, openedEntry?.sessionId);
+  if (broadcastChange && !wasEphemeral) broadcast({ type: 'chats_changed' });
+  return { ok: true, discarded: true, cleanup };
+}
 
 function publicQueue(chatId) {
   return (chatQueues.get(chatId) || []).map(({ id, text, attachmentsMeta, toolsMeta, createdAt }) => ({
@@ -2385,6 +2565,331 @@ function scheduleQuotaRefreshAfterTurn() {
   }, QUOTA_TURN_DEBOUNCE_MS);
 }
 
+// --- Gemini Desktop Bridge Quota, Models & Direct Execution State ---
+const GEMINI_BRIDGE_KV_KEY = 'gemini_bridge_state_v1';
+const geminiDirectActive = new Map(); // chatId -> AbortController
+
+function loadGeminiBridgeCache() {
+  try {
+    const raw = getKv.get(GEMINI_BRIDGE_KV_KEY)?.value;
+    const parsed = raw ? JSON.parse(raw) : null;
+    if (parsed && typeof parsed === 'object') {
+      return {
+        quota: parsed.quota || null,
+        modelsByMode: parsed.modelsByMode && typeof parsed.modelsByMode === 'object' ? parsed.modelsByMode : {}
+      };
+    }
+  } catch {}
+  return { quota: null, modelsByMode: {} };
+}
+
+const geminiBridgeState = {
+  ...loadGeminiBridgeCache(),
+  refreshingQuota: false,
+  refreshingModels: false
+};
+
+function persistGeminiBridgeCache() {
+  try {
+    setKv.run(GEMINI_BRIDGE_KV_KEY, JSON.stringify({
+      quota: geminiBridgeState.quota,
+      modelsByMode: geminiBridgeState.modelsByMode
+    }));
+  } catch {}
+}
+
+function isGeminiBridgeAvailable() {
+  return isBridgeInstalled() && isManagedBridgeMcpEnabled('gemini-desktop', install);
+}
+
+function getPublicGeminiBridgeState() {
+  const available = isGeminiBridgeAvailable();
+  return {
+    installed: available,
+    mcpEnabled: isManagedBridgeMcpEnabled('gemini-desktop', install),
+    quota: geminiBridgeState.quota,
+    modelsByMode: geminiBridgeState.modelsByMode,
+    refreshingQuota: geminiBridgeState.refreshingQuota,
+    refreshingModels: geminiBridgeState.refreshingModels,
+    busy: geminiDirectActive.size > 0
+  };
+}
+
+function broadcastGeminiBridgeState() {
+  broadcast({ type: 'gemini_bridge_update', state: getPublicGeminiBridgeState() });
+}
+
+async function refreshGeminiBridgeQuota() {
+  if (geminiBridgeState.refreshingQuota) return getPublicGeminiBridgeState();
+  geminiBridgeState.refreshingQuota = true;
+  broadcastGeminiBridgeState();
+  try {
+    const [health, quota] = await Promise.all([
+      fetchBridgeHealth().catch(() => null),
+      fetchBridgeQuota()
+    ]);
+    geminiBridgeState.quota = {
+      ...quota,
+      ...(health ? { healthStatus: health.status } : {})
+    };
+    persistGeminiBridgeCache();
+  } catch (err) {
+    geminiBridgeState.quota = {
+      ...(geminiBridgeState.quota || {}),
+      status: 'error',
+      fetchedAt: Date.now(),
+      error: err?.message || '查询 Gemini 桌面端额度失败。'
+    };
+  } finally {
+    geminiBridgeState.refreshingQuota = false;
+    broadcastGeminiBridgeState();
+  }
+  return getPublicGeminiBridgeState();
+}
+
+async function refreshGeminiBridgeModels(mode = 'chat') {
+  const safeMode = mode === 'task' ? 'task' : 'chat';
+  if (geminiBridgeState.refreshingModels) return getPublicGeminiBridgeState();
+  geminiBridgeState.refreshingModels = true;
+  broadcastGeminiBridgeState();
+  try {
+    const data = await fetchBridgeModels(safeMode);
+    geminiBridgeState.modelsByMode[safeMode] = { ...data, error: '' };
+    persistGeminiBridgeCache();
+  } catch (err) {
+    const prev = geminiBridgeState.modelsByMode[safeMode];
+    geminiBridgeState.modelsByMode[safeMode] = {
+      mode: safeMode,
+      selected: prev?.selected || '',
+      models: Array.isArray(prev?.models) ? prev.models : [],
+      fetchedAt: Date.now(),
+      error: err?.message || '读取 Gemini 桌面端模型失败。'
+    };
+  } finally {
+    geminiBridgeState.refreshingModels = false;
+    broadcastGeminiBridgeState();
+  }
+  return getPublicGeminiBridgeState();
+}
+
+function disconnectGeminiBridgeLink(chat) {
+  if (!chat?.geminiDirect) return false;
+  const activeCtrl = geminiDirectActive.get(chat.id);
+  if (activeCtrl) {
+    try { activeCtrl.abort(); } catch {}
+  }
+  const hadLink = Boolean(
+    chat.geminiDirect.enabled ||
+    chat.geminiDirect.lastTaskId ||
+    chat.geminiDirect.pendingReleaseTaskId
+  );
+  if (!hadLink) return false;
+  chat.geminiDirect = {
+    ...chat.geminiDirect,
+    enabled: false,
+    lastTaskId: '',
+    pendingReleaseTaskId: ''
+  };
+  return true;
+}
+
+async function runGeminiDirectTurn(req, res, chat, { text, data }) {
+  if (!isGeminiBridgeAvailable()) {
+    throw Error('Gemini 桌面端桥接未开启或未安装，请在「规则与工具 → MCP」开启 gemini-desktop 后再试。');
+  }
+  if (geminiDirectActive.has(chat.id)) {
+    return json(res, 409, { error: '当前对话正在等待 Gemini 桌面端回复。' });
+  }
+  if (geminiDirectActive.size > 0) {
+    return json(res, 409, { error: '另一个对话正在使用 Gemini 桌面端，请稍候完成后再发。' });
+  }
+
+  const directCfg = {
+    enabled: true,
+    mode: chat.geminiDirect?.mode === 'task' ? 'task' : 'chat',
+    model: typeof chat.geminiDirect?.model === 'string' ? chat.geminiDirect.model : '',
+    lastTaskId: typeof chat.geminiDirect?.lastTaskId === 'string' ? chat.geminiDirect.lastTaskId : ''
+  };
+  const startedAt = Date.now();
+  const taskId = `wb_${String(chat.id || '').replace(/[^a-z0-9]/gi, '').slice(0, 12)}_${startedAt.toString(36)}`;
+  const continueFromTaskId = directCfg.lastTaskId || '';
+  const isContinuingBridge = Boolean(continueFromTaskId);
+
+  const activeTools = normalizeActiveTools(data.tools);
+  const toolsMeta = await buildToolsMeta(activeTools);
+  const attachments = await resolveAttachments(chat, data.attachments);
+  const attachmentsMeta = await persistSentAttachments(chat.id, attachments);
+  for (const file of attachments) if (file.uploadId) stagedAttachments.delete(file.uploadId);
+
+  // Gemini Desktop maps 1-to-1 to a persistent conversation (continue_from_task_id);
+  // inject project rules/memory cards only on its opening turn, never on Turn 2+.
+  const promptBlocks = await buildPromptForMessage(chat, text, attachments, activeTools, {
+    includeProjectMemory: !isContinuingBridge,
+    includeCarryoverHistory: false
+  });
+
+  let projectAgentsText = '';
+  let historyText = '';
+  const priorMsgs = Array.isArray(chat.messages) ? chat.messages : [];
+  const lastAssistant = [...priorMsgs].reverse().find(m => m?.role === 'assistant');
+  const needsHistoryCarryover = !continueFromTaskId
+    ? priorMsgs.length > 0
+    : Boolean(lastAssistant && lastAssistant.meta?.source !== 'gemini-desktop');
+
+  if (!continueFromTaskId && chat.cwd && chat.cwd !== canonicalLocalWorkspace()) {
+    try {
+      const agentsFile = join(chat.cwd, 'AGENTS.md');
+      if (statSync(agentsFile, { throwIfNoEntry: false })?.isFile()) {
+        projectAgentsText = readFileSync(agentsFile, 'utf8');
+      }
+    } catch {}
+  }
+
+  if (needsHistoryCarryover) {
+    if (!continueFromTaskId) {
+      historyText = formatDualAnchoredHistory(priorMsgs, { totalBudget: 6000, headMsgCount: 2, headBudget: 1600 });
+    } else {
+      let lastBridgeIdx = -1;
+      for (let i = priorMsgs.length - 1; i >= 0; i--) {
+        if (priorMsgs[i]?.role === 'assistant' && priorMsgs[i]?.meta?.source === 'gemini-desktop') {
+          lastBridgeIdx = i;
+          break;
+        }
+      }
+      const deltaMsgs = priorMsgs.slice(lastBridgeIdx + 1);
+      if (deltaMsgs.length > 0) {
+        historyText = formatDualAnchoredHistory(deltaMsgs, { totalBudget: 4500, headMsgCount: 2, headBudget: 1200 });
+      }
+    }
+  }
+
+  const messageToSend = assembleGeminiBridgePrompt({
+    promptBlocks,
+    projectAgentsText,
+    historyText,
+    userText: text
+  });
+
+  if (!chat.messages.length && !chat.customTitle) chat.title = buildInstantFallbackTitle(text);
+  const userMsg = {
+    role: 'user',
+    text,
+    time: startedAt,
+    ...(attachmentsMeta.length ? { attachmentsMeta } : {}),
+    ...(toolsMeta.length ? { toolsMeta } : {}),
+    meta: { route: 'gemini-desktop', bridgeMode: directCfg.mode }
+  };
+  chat.messages.push(userMsg);
+  chat.pending = process.pid;
+  delete chat.lastError;
+  const wasEphemeral = Boolean(chat.ephemeral);
+  if (wasEphemeral) delete chat.ephemeral;
+  save(chat, { touchUpdatedAt: true });
+  if (wasEphemeral) {
+    try { archiveChat(chat); } catch {}
+    broadcast({ type: 'chats_changed' });
+  }
+  if (data.summary !== true) await clearChatDraft(chat.id, text).catch(() => {});
+
+  const ctrl = new AbortController();
+  geminiDirectActive.set(chat.id, ctrl);
+
+  if (data.background === true) {
+    json(res, 202, { title: chat.title, userMessage: userMsg, messageCount: chat.messages.length });
+  } else {
+    res.writeHead(200, { 'Content-Type': 'application/x-ndjson; charset=utf-8', 'Cache-Control': 'no-store' });
+  }
+
+  broadcast({ type: 'turn_started', ...turnSsePayload(chat, { userMessage: userMsg }) });
+  broadcast({
+    type: 'turn_update',
+    chatId: chat.id,
+    seq: 1,
+    kind: 'text',
+    mode: 'block_set',
+    blockIndex: 0,
+    blockCount: 1,
+    block: { type: 'text', text: '' },
+    activity: '正在通过 Gemini 桌面端提交（消耗 Gemini 独立额度，0 Antigravity 消耗）…'
+  });
+
+  let seq = 1;
+  try {
+    const result = await runBridgeTurn({
+      taskId,
+      message: messageToSend,
+      mode: directCfg.mode,
+      directory: directCfg.mode === 'task' ? chat.cwd : '',
+      model: directCfg.model,
+      continueFromTaskId,
+      onPoll: ({ elapsedSec }) => {
+        seq++;
+        broadcast({
+          type: 'turn_update',
+          chatId: chat.id,
+          seq,
+          kind: 'text',
+          mode: 'block_set',
+          blockIndex: 0,
+          blockCount: 1,
+          block: { type: 'text', text: '' },
+          activity: `Gemini 桌面端正在生成…（已用 ${elapsedSec}s，未消耗 Antigravity 额度）`
+        });
+      },
+      signal: ctrl.signal
+    });
+
+    const endedAt = Date.now();
+    const modelName = directCfg.model ? `${directCfg.model} · Gemini 桌面端` : 'Gemini 桌面端';
+    const assistantMsg = {
+      role: 'assistant',
+      text: result.reply,
+      time: endedAt,
+      meta: {
+        model: modelName,
+        source: 'gemini-desktop',
+        quotaSource: 'gemini-desktop',
+        bridgeMode: directCfg.mode,
+        taskId: result.taskId,
+        stopReason: 'end_turn',
+        durationMs: endedAt - startedAt,
+        endedAt
+      }
+    };
+    chat.messages.push(assistantMsg);
+    chat.geminiDirect = {
+      ...directCfg,
+      enabled: true,
+      lastTaskId: result.taskId,
+      pendingReleaseTaskId: ''
+    };
+    delete chat.lastError;
+  } catch (err) {
+    if (err?.name === 'AbortError') {
+      chat.lastError = '已停止等待 Gemini 桌面端回复。';
+      chat.geminiDirect = { ...directCfg, enabled: true, pendingReleaseTaskId: taskId };
+    } else {
+      chat.lastError = err?.message || 'Gemini 桌面端运行失败。';
+      if (err?.taskId) {
+        chat.geminiDirect = { ...directCfg, enabled: true, pendingReleaseTaskId: err.taskId };
+      }
+      broadcast({ type: 'turn_error', chatId: chat.id, error: chat.lastError });
+    }
+  } finally {
+    geminiDirectActive.delete(chat.id);
+    delete chat.pending;
+    const latestChat = readChat(get.get(chat.id));
+    if (latestChat?.archived) {
+      chat.archived = true;
+      disconnectGeminiBridgeLink(chat);
+    }
+    save(chat, { touchUpdatedAt: true });
+    archiveChat(chat);
+    broadcast({ type: 'turn_done', ...turnSsePayload(chat) });
+    if (data.background !== true && !res.writableEnded) res.end();
+  }
+}
+
 function findEntryByRemote(sessionId) {
   for (const [chatId, entry] of opened.entries()) {
     if (entry.sessionId === sessionId) return { chatId, entry };
@@ -2455,6 +2960,16 @@ function buildChatTurnOutline(msgs) {
   return outline;
 }
 
+const PARKING_META_TITLE_RE = /^(整理停车场|回收提炼\s*\[|记忆整理|整理记忆)/;
+function isParkingMetaChat(row) {
+  if (!row) return false;
+  if (row.parkingMeta) return true;
+  const title = String(row.title || '').trim();
+  if (PARKING_META_TITLE_RE.test(title)) return true;
+  if (typeof row.summaryJson === 'string' && row.summaryJson.includes('"parkingMeta":true')) return true;
+  return false;
+}
+
 const parkingStatusCache = new Map();
 function computeParkingStatus(cwd) {
   if (!cwd || !isSafeProjectScaffoldDir(cwd)) {
@@ -2479,7 +2994,7 @@ function computeParkingStatus(cwd) {
   let pendingArchivedCount = 0;
   try {
     for (const row of listChatMetaStmt.all()) {
-      if (!row || !row.archived) continue;
+      if (!row || !row.archived || isParkingMetaChat(row)) continue;
       if ((row.cwd || '') !== target) continue;
       if ((Number(row.messageCount) || 0) > 0 && (Number(row.updatedAt) || 0) > (Number(row.lastCuratedAt) || 0)) {
         pendingArchivedCount++;
@@ -2487,7 +3002,7 @@ function computeParkingStatus(cwd) {
     }
   } catch {}
   const total = inboxCount + pendingArchivedCount;
-  const heat = total >= 6 ? 'overheat' : total >= 3 ? 'hot' : total >= 1 ? 'warm' : 'calm';
+  const heat = total >= 12 ? 'overheat' : total >= 6 ? 'hot' : total >= 1 ? 'warm' : 'calm';
   const value = { inboxCount, pendingArchivedCount, total, heat, managed: true };
   parkingStatusCache.set(target, { at: now, value });
   return value;
@@ -2510,6 +3025,7 @@ function plain(chat, { includeMessages = true, tailLimit = 0 } = {}) {
     }
     slicedMessages = msgs.slice(messagesStart);
   }
+  const unackedChildEvents = unackedChildEventCounts.get(chat.id) || 0;
   const out = {
     id: chat.id,
     permissionMode: permissionMode(chat),
@@ -2539,9 +3055,14 @@ function plain(chat, { includeMessages = true, tailLimit = 0 } = {}) {
     interrupted: !!chat.pending && !isWorking,
     resumable: !isWorking && Boolean(detectInterruptedTask(chat, { wasInterrupted: !!chat.pending && !isWorking, prevError: chat.lastError || '' })),
     lastError: chat.lastError || '',
+    ...(chat.ephemeral ? { ephemeral: true } : {}),
+    ...(chat.parkingMeta ? { parkingMeta: true } : {}),
     ...(chat.createdBy ? { createdBy: chat.createdBy } : {}),
     ...(chat.parentChatId ? { parentChatId: chat.parentChatId } : {}),
     ...(chat.parentChatTitle ? { parentChatTitle: chat.parentChatTitle } : {}),
+    ...(chat.threadPlan ? { threadPlan: stripInternalPlanFields(chat.threadPlan) } : {}),
+    ...(chat.geminiDirect ? { geminiDirect: chat.geminiDirect } : {}),
+    ...(unackedChildEvents > 0 ? { unackedChildEvents } : {}),
     hasDraft: Boolean(hasDraftStmt.get(chat.id)),
     queue: publicQueue(chat.id),
     swarm: publicSwarmSummary(swarmRuntime.getSummaryForChat(chat)),
@@ -2565,6 +3086,7 @@ function plainFromMeta(meta) {
   const activeTurn = meta.remote ? active.get(meta.remote) : null;
   const isWorking = live(meta);
   const handoff = meta.handoff || computeHandoffState(meta);
+  const unackedChildEvents = unackedChildEventCounts.get(meta.id) || 0;
   return {
     id: meta.id,
     permissionMode: meta.permissionMode ?? 'turbo',
@@ -2594,9 +3116,14 @@ function plainFromMeta(meta) {
     interrupted: !!meta.pending && !isWorking,
     resumable: !isWorking && Boolean(meta.resumable || (!!meta.pending && !isWorking)),
     lastError: meta.lastError || '',
+    ...(meta.ephemeral ? { ephemeral: true } : {}),
+    ...(meta.parkingMeta ? { parkingMeta: true } : {}),
     ...(meta.createdBy ? { createdBy: meta.createdBy } : {}),
     ...(meta.parentChatId ? { parentChatId: meta.parentChatId } : {}),
     ...(meta.parentChatTitle ? { parentChatTitle: meta.parentChatTitle } : {}),
+    ...(meta.threadPlan ? { threadPlan: stripInternalPlanFields(meta.threadPlan) } : {}),
+    ...(meta.geminiDirect ? { geminiDirect: meta.geminiDirect } : {}),
+    ...(unackedChildEvents > 0 ? { unackedChildEvents } : {}),
     hasDraft: Boolean(hasDraftStmt.get(meta.id)),
     queue: publicQueue(meta.id),
     swarm: publicSwarmSummary(swarmRuntime.getSummaryForChat(meta)),
@@ -2627,7 +3154,9 @@ async function sendChatList(res, { full = false } = {}) {
     const items = [];
     for (const row of listChatMetaStmt.all()) {
       try {
-        items.push(plainFromMeta(JSON.parse(row.summaryJson)));
+        const meta = JSON.parse(row.summaryJson);
+        if (isBlankDiscardableChat(meta)) continue;
+        items.push(plainFromMeta(meta));
       } catch {}
     }
     return json(res, 200, { chats: items, ...workspacePayload });
@@ -2648,7 +3177,9 @@ async function sendChatList(res, { full = false } = {}) {
       yield '{"chats":[';
       let separator = '';
       for (const row of rows.iterate()) {
-        yield separator + JSON.stringify(plain(readChat(row), { includeMessages: true }));
+        const parsed = readChat(row);
+        if (!parsed || isBlankDiscardableChat(parsed)) continue;
+        yield separator + JSON.stringify(plain(parsed, { includeMessages: true }));
         separator = ',';
       }
       yield '],' + workspaceData.slice(1);
@@ -2791,14 +3322,6 @@ function emit(turn, event) {
 
 function ensurePartial(turn) {
   if (!turn.partial) {
-    const trace = turn.memoryTrace;
-    const hasTrace = Boolean(
-      trace && (
-        (trace.cards && trace.cards.length) ||
-        (trace.ancestorRules && trace.ancestorRules.length) ||
-        (trace.historySnippets && trace.historySnippets.length)
-      )
-    );
     turn.partial = {
       role: 'assistant',
       text: '',
@@ -2808,8 +3331,7 @@ function ensurePartial(turn) {
         model: turn.modelName || '',
         thoughtLevel: turn.thoughtLevelName || '',
         permissionMode: turn.permissionMode,
-        startedAt: turn.startedAt || Date.now(),
-        ...(hasTrace ? { memoryTrace: trace } : {})
+        startedAt: turn.startedAt || Date.now()
       }
     };
     turn.chat.messages.push(turn.partial);
@@ -2887,6 +3409,67 @@ function hasPendingToolsInTurn(turn) {
   return blocks.some(b => b.type === 'tool' && (b.status === 'in_progress' || b.status === 'pending'));
 }
 
+function syncActiveTurnThreadPlan(chatId, threadPlan) {
+  for (const turn of active.values()) {
+    if (turn?.chat?.id === chatId) {
+      turn.chat.threadPlan = threadPlan;
+    }
+  }
+}
+
+function recordChildLifecycleEvent(childChat, kind, { phaseId = '', summary = '' } = {}) {
+  try {
+    if (!childChat || childChat.archived || childChat.createdBy !== 'ai' || !childChat.parentChatId) return false;
+    const ev = buildChildEvent({ parentChatId: childChat.parentChatId, childChat, kind, phaseId, summary });
+    if (!ev.parentChatId || !ev.childChatId) return false;
+    const info = insertChildEventStmt.run(
+      randomUUID(),
+      ev.parentChatId,
+      ev.childChatId,
+      ev.childTitle,
+      ev.kind,
+      ev.phaseId,
+      ev.versionHash,
+      ev.summary,
+      ev.createdAt
+    );
+    if (info?.changes === 1) {
+      const nextCount = (unackedChildEventCounts.get(ev.parentChatId) || 0) + 1;
+      unackedChildEventCounts.set(ev.parentChatId, nextCount);
+      broadcast({
+        type: 'child_events_changed',
+        parentChatId: ev.parentChatId,
+        childChatId: ev.childChatId,
+        kind: ev.kind,
+        unackedCount: nextCount
+      });
+      return true;
+    }
+  } catch {}
+  return false;
+}
+
+function maybeAutoAdvanceThreadPlan(chat) {
+  if (!chat?.threadPlan) return false;
+  const res = consumePendingAutoAdvance(chat.threadPlan);
+  if (!res.changed) return false;
+  try {
+    save(chat);
+    broadcast({ type: 'chat_updated', chatId: chat.id, chat: plain(chat, { includeMessages: false }) });
+  } catch {}
+  if (res.blockedByFeedback || res.capped) {
+    recordChildLifecycleEvent(chat, 'awaiting_review', {
+      phaseId: chat.threadPlan?.awaitingPhaseId,
+      summary: chat.threadPlan?.awaitingReason
+    });
+  }
+  if (res.queued && res.queueItem) {
+    setImmediate(() => void runQueuedItem(chat.id, res.queueItem));
+    return true;
+  }
+  return false;
+}
+
 function finalizeBackgroundTurn(sessionId, { cancelled = false } = {}) {
   const turn = active.get(sessionId);
   if (!turn || !turn.backgroundWakeup || turn.finished) return false;
@@ -2929,6 +3512,9 @@ function finalizeBackgroundTurn(sessionId, { cancelled = false } = {}) {
   scheduleQuotaRefreshAfterTurn();
   pollActiveSwarms();
 
+  if (!cancelled && turn.chat.lastError && turn.chat.createdBy === 'ai' && turn.chat.parentChatId) {
+    recordChildLifecycleEvent(turn.chat, 'failed', { summary: turn.chat.lastError });
+  }
   if (!cancelled && !turn.chat.successor && !turn.chat.lastError) {
     const q = chatQueues.get(turn.chat.id);
     if (q?.length) {
@@ -2936,6 +3522,8 @@ function finalizeBackgroundTurn(sessionId, { cancelled = false } = {}) {
       if (!q.length) chatQueues.delete(turn.chat.id);
       broadcastQueue(turn.chat.id);
       setImmediate(() => void runQueuedItem(turn.chat.id, nextItem));
+    } else {
+      maybeAutoAdvanceThreadPlan(turn.chat);
     }
   }
   return true;
@@ -3678,9 +4266,21 @@ const initialSpeechWarmTimer = setTimeout(() => {
 }, 4000);
 initialSpeechWarmTimer.unref?.();
 
+const silentBgSessions = new Set();
+const activeBgRecycles = new Map();
+
 acp.onPermission = (id, { sessionId, options = [], toolCall = {} }) => {
   if (refineCollectors.has(sessionId)) {
     acp.send({ id, result: { outcome: { outcome: 'cancelled' } } });
+    return;
+  }
+  if (silentBgSessions.has(sessionId)) {
+    const allowed = options.find(option => option.kind === 'allow_once') || options.find(option => option.kind === 'allow_always');
+    if (allowed) {
+      acp.send({ id, result: { outcome: { outcome: 'selected', optionId: allowed.optionId } } });
+    } else {
+      acp.send({ id, result: { outcome: { outcome: 'cancelled' } } });
+    }
     return;
   }
   const turn = active.get(sessionId) || ensureBackgroundTurn(sessionId);
@@ -3822,7 +4422,8 @@ function buildWorkbenchMcpServers(chat) {
           { name: 'WORKBENCH_API_URL', value: `http://127.0.0.1:${addr.port}` },
           { name: 'WORKBENCH_API_KEY', value: token },
           { name: 'WORKBENCH_CHAT_ID', value: chat.id },
-          { name: 'WORKBENCH_CHAT_CWD', value: chat.cwd || '' }
+          { name: 'WORKBENCH_CHAT_CWD', value: chat.cwd || '' },
+          { name: 'WORKBENCH_CHAT_ROLE', value: isParkingMetaChat(chat) ? 'curation' : 'normal' }
         ]
       });
     }
@@ -3840,6 +4441,7 @@ function buildWorkbenchMcpServers(chat) {
       });
     }
   }
+  servers.push(...buildManagedBridgeMcpServers(install));
   return servers;
 }
 
@@ -4217,6 +4819,18 @@ async function openChat(chat) {
   if (existing) return existing;
   if (connecting.has(chat.id)) return connecting.get(chat.id);
   const work = (async () => {
+    const abortIfDiscarded = (orphanSid = '') => {
+      if (!discardedChatIds.has(chat.id) && get.get(chat.id)) return;
+      const sid = orphanSid || chat.remote || '';
+      if (sid) {
+        void purgeChatLocalFiles({ ...chat, remote: sid }, sid).catch(() => {});
+      }
+      const err = new Error('该空白新对话已取消。');
+      err.statusCode = 404;
+      err.code = 'AG_CHAT_DISCARDED';
+      err.skipIncident = true;
+      throw err;
+    };
     await acp.start();
     const params = { cwd: chat.cwd, mcpServers: buildWorkbenchMcpServers(chat) };
     const isNew = !chat.remote;
@@ -4231,6 +4845,7 @@ async function openChat(chat) {
     } else {
       result = await acp.call('session/new', params);
     }
+    abortIfDiscarded(result?.sessionId);
     chat.remote ||= result.sessionId;
     if (!chat.remote) throw Error('无法创建 Antigravity 会话。');
     if (isNew) save(chat);
@@ -4261,11 +4876,15 @@ async function openChat(chat) {
         try { save(chat); } catch {}
       }
     }
+    abortIfDiscarded(entry.sessionId);
     opened.set(chat.id, entry);
     return entry;
   })();
   connecting.set(chat.id, work);
-  try { return await work; } finally { connecting.delete(chat.id); }
+  try { return await work; } finally {
+    connecting.delete(chat.id);
+    discardedChatIds.delete(chat.id);
+  }
 }
 
 function normalMode() {
@@ -4469,6 +5088,36 @@ try {
     if (lastUser && String(lastUser.text || '').trim() === trimmed &&
         Math.abs((Number(d.updatedAt) || 0) - (Number(lastUser.time) || 0)) <= 5000) {
       deleteDraftStmt.run(d.chatId);
+    }
+  }
+} catch {}
+
+// Auto-clean abandoned blank new chats (0 messages, no draft, unarchived, unpinned, default title, non-AI) on startup.
+try {
+  for (const row of listChatMetaStmt.all()) {
+    if (Number(row.messageCount) > 0 || row.archived || row.pinned) continue;
+    const full = readChat(get.get(row.id), { lazyMigrate: false });
+    if (!full || !isBlankDiscardableChat(full)) continue;
+    deleteChatRecord(full.id);
+    void purgeChatLocalFiles(full, null).catch(() => {});
+  }
+} catch {}
+
+// Auto-prune stale hashed workbench_{chats,fast}_<8hex> MCP schema cache dirs on startup (keep newest 5 + active <2h).
+try {
+  const mcpCacheRoot = join(CLI_APP_DIR, 'mcp');
+  if (statSync(mcpCacheRoot, { throwIfNoEntry: false })?.isDirectory()) {
+    const cutoff = Date.now() - 2 * 3600 * 1000;
+    const hashed = [];
+    for (const ent of readdirSync(mcpCacheRoot, { withFileTypes: true })) {
+      if (!ent.isDirectory() || !/^workbench_(chats|fast)_[0-9a-f]{8}$/i.test(ent.name)) continue;
+      const fullPath = join(mcpCacheRoot, ent.name);
+      const st = statSync(fullPath, { throwIfNoEntry: false });
+      hashed.push({ fullPath, mtimeMs: st?.mtimeMs || 0 });
+    }
+    hashed.sort((a, b) => b.mtimeMs - a.mtimeMs);
+    for (let i = 5; i < hashed.length; i++) {
+      if (hashed[i].mtimeMs < cutoff) rmSync(hashed[i].fullPath, { recursive: true, force: true });
     }
   }
 } catch {}
@@ -4915,8 +5564,14 @@ function formatDualAnchoredHistory(messages, { totalBudget = 60_000, headMsgCoun
   return headItems.join('\n') + bridge + tailItems.join('\n');
 }
 
-async function buildPromptForMessage(chat, text, attachments, activeTools = null, traceOut = null) {
-  const linked = new Set(Array.from(text.matchAll(chatLinks()), match => match[1] || match[2]));
+async function buildPromptForMessage(
+  chat,
+  text,
+  attachments,
+  activeTools = null,
+  { includeProjectMemory = true, includeCarryoverHistory = true } = {}
+) {
+  const linked = new Set(extractChatIds(text));
   const related = [];
   if (linked.size > 5) throw Error('一次最多引用五条会话。');
   for (const id of linked) {
@@ -4927,27 +5582,31 @@ async function buildPromptForMessage(chat, text, attachments, activeTools = null
   }
   const prompt = await makePrompt(chat, text, attachments, activeTools);
   prompt.push(...related);
-  try {
-    const projectMemoryBlocks = buildProjectMemoryBlocks(chat, text, traceOut);
-    if (projectMemoryBlocks.length) prompt.push(...projectMemoryBlocks);
-  } catch (err) {
-    diagnostics('项目记忆检索跳过：' + (err?.message || err));
+  if (includeProjectMemory) {
+    try {
+      const projectMemoryBlocks = buildProjectMemoryBlocks(chat, text);
+      if (projectMemoryBlocks.length) prompt.push(...projectMemoryBlocks);
+    } catch (err) {
+      diagnostics('项目记忆检索跳过：' + (err?.message || err));
+    }
   }
   const isSlashCommand = /^\s*\/[a-zA-Z0-9_-]+/.test(text);
   const pushContextBlock = (block) => {
     if (isSlashCommand) prompt.push(block);
     else prompt.unshift(block);
   };
-  if (chat.recoveryCount) {
-    const history = formatDualAnchoredHistory(chat.messages, { totalBudget: 60_000, headMsgCount: 4, headBudget: 12_000 });
-    pushContextBlock({ type: 'text', text: '以下是同一对话换到新的 CLI 会话前保存的历史消息（含初始任务要求与最近进展，以当前用户消息为准）。\n' + history });
-  } else if (chat.branchLength && chat.messages.length === chat.branchLength) {
-    const branchHistory = formatDualAnchoredHistory(chat.messages, { totalBudget: 60_000, headMsgCount: 4, headBudget: 12_000 });
-    pushContextBlock({ type: 'text', text: '分支创建时的历史对话记录（含初始任务要求与最近进展）：\n' + branchHistory });
-  }
-  const hasPriorUserTurn = (chat.messages || []).some(m => m?.role === 'user');
-  if (chat.notes && (!hasPriorUserTurn || chat.recoveryCount)) {
-    pushContextBlock({ type: 'text', text: '本会话保存的接续摘要（以最新用户消息为准）：\n' + chat.notes });
+  if (includeCarryoverHistory) {
+    if (chat.recoveryCount) {
+      const history = formatDualAnchoredHistory(chat.messages, { totalBudget: 60_000, headMsgCount: 4, headBudget: 12_000 });
+      pushContextBlock({ type: 'text', text: '以下是同一对话换到新的 CLI 会话前保存的历史消息（含初始任务要求与最近进展，以当前用户消息为准）。\n' + history });
+    } else if (chat.branchLength && chat.messages.length === chat.branchLength) {
+      const branchHistory = formatDualAnchoredHistory(chat.messages, { totalBudget: 60_000, headMsgCount: 4, headBudget: 12_000 });
+      pushContextBlock({ type: 'text', text: '分支创建时的历史对话记录（含初始任务要求与最近进展）：\n' + branchHistory });
+    }
+    const hasPriorUserTurn = (chat.messages || []).some(m => m?.role === 'user');
+    if (chat.notes && (!hasPriorUserTurn || chat.recoveryCount)) {
+      pushContextBlock({ type: 'text', text: '本会话保存的接续摘要（以最新用户消息为准）：\n' + chat.notes });
+    }
   }
   return prompt;
 }
@@ -5014,7 +5673,7 @@ function detectInterruptedTask(chat, { wasInterrupted = false, prevError = '' } 
     return { userIdx: lastUserIdx, userMsg, tailAssistant: null };
   }
   const hasFinalText = Boolean(String(tailAssistant.text || '').trim());
-  const finishedCleanly = tailAssistant.meta?.stopReason === 'end_turn' && hasFinalText && !tailAssistant.meta?.interrupted;
+  const finishedCleanly = (tailAssistant.meta?.stopReason === 'end_turn' || tailAssistant.meta?.source === 'gemini-desktop') && hasFinalText && !tailAssistant.meta?.interrupted;
   if (finishedCleanly && !wasInterrupted) return null;
   return { userIdx: lastUserIdx, userMsg, tailAssistant };
 }
@@ -5252,6 +5911,9 @@ async function executeTurn(entry, turn, prompt, { summary = false, isSteer = fal
       }
       scheduleQuotaRefreshAfterTurn();
       if (turn.res?.headersSent && !turn.res.writableEnded) turn.res.end();
+      if (!turn.cancelRequested && chat.lastError && chat.createdBy === 'ai' && chat.parentChatId) {
+        recordChildLifecycleEvent(chat, 'failed', { summary: chat.lastError });
+      }
       if (!turn.cancelRequested && !chat.successor && !chat.lastError) {
         const q = chatQueues.get(chat.id);
         if (q?.length) {
@@ -5259,6 +5921,8 @@ async function executeTurn(entry, turn, prompt, { summary = false, isSteer = fal
           if (!q.length) chatQueues.delete(chat.id);
           broadcastQueue(chat.id);
           setImmediate(() => void runQueuedItem(chat.id, nextItem));
+        } else {
+          maybeAutoAdvanceThreadPlan(chat);
         }
       }
     }
@@ -5267,8 +5931,18 @@ async function executeTurn(entry, turn, prompt, { summary = false, isSteer = fal
 
 async function performSteer(entry, prevTurn, { text, attachments, attachmentsMeta, tools = null, toolsMeta = [] }) {
   const targetChat = prevTurn.chat;
-  const memoryTrace = {};
-  const prompt = await buildPromptForMessage(targetChat, text, attachments, tools, memoryTrace);
+  let promptText = text;
+  if (targetChat.threadPlan && targetChat.threadPlan.status !== 'completed') {
+    targetChat.threadPlan.autoStreak = 0;
+    if (['awaiting_review', 'paused'].includes(targetChat.threadPlan.status)) {
+      targetChat.threadPlan.status = 'running';
+      delete targetChat.threadPlan.awaitingPhaseId;
+      delete targetChat.threadPlan.awaitingReason;
+    }
+    targetChat.threadPlan.updatedAt = Date.now();
+    promptText = buildDelegatedTurnPrompt({ chat: targetChat, item: { text, meta: { humanReply: true } } });
+  }
+  const prompt = await buildPromptForMessage(targetChat, promptText, attachments, tools);
   const userMsg = { role: 'user', text, time: Date.now(), steered: true };
   if (attachmentsMeta?.length) userMsg.attachmentsMeta = attachmentsMeta;
   if (toolsMeta?.length) userMsg.toolsMeta = toolsMeta;
@@ -5290,7 +5964,6 @@ async function performSteer(entry, prevTurn, { text, attachments, attachmentsMet
     modelName: prevTurn.modelName || '',
     thoughtLevelName: prevTurn.thoughtLevelName || '',
     prevPartial: prevTurn.partial || null,
-    memoryTrace,
     persisted: true
   };
   void executeTurn(entry, nextTurn, prompt, {
@@ -5418,12 +6091,21 @@ async function runQueuedItem(chatId, item) {
   };
   try {
     await applyTurnOptions(entry, turn, {});
-    const promptText = item.meta?.fromChatTitle
-      ? `[来自其他对话「${item.meta.fromChatTitle}」(ID: ${item.meta.fromChatId || ''}) 的消息]\n${item.text}`
-      : item.text;
-    const memoryTrace = {};
-    const prompt = await buildPromptForMessage(chat, promptText, item.attachments || [], item.tools || null, memoryTrace);
-    turn.memoryTrace = memoryTrace;
+    let promptItem = item;
+    if (
+      chat.threadPlan &&
+      chat.threadPlan.status !== 'completed' &&
+      !item.meta?.autoPhaseId &&
+      Array.isArray(chat.threadPlan.pendingFeedback) &&
+      chat.threadPlan.pendingFeedback.length
+    ) {
+      const digestedFeedback = consumePendingFeedback(chat.threadPlan);
+      if (digestedFeedback.length) {
+        promptItem = { ...item, meta: { ...(item.meta || {}), digestedFeedback } };
+      }
+    }
+    const promptText = buildDelegatedTurnPrompt({ chat, item: promptItem });
+    const prompt = await buildPromptForMessage(chat, promptText, item.attachments || [], item.tools || null);
     if (!chat.messages.length && !chat.customTitle) chat.title = buildInstantFallbackTitle(item.text);
     const userMsg = { role: 'user', text: item.text, time: Date.now() };
     if (item.attachmentsMeta?.length) userMsg.attachmentsMeta = item.attachmentsMeta;
@@ -5432,7 +6114,13 @@ async function runQueuedItem(chatId, item) {
     chat.messages.push(userMsg);
     chat.pending = process.pid;
     delete chat.lastError;
+    const wasEphemeral = Boolean(chat.ephemeral);
+    if (wasEphemeral) delete chat.ephemeral;
     save(chat, { touchUpdatedAt: true });
+    if (wasEphemeral) {
+      try { archiveChat(chat); } catch {}
+      broadcast({ type: 'chats_changed' });
+    }
     turn.persisted = true;
     await executeTurn(entry, turn, prompt, { userMsg });
   } catch (err) {
@@ -5450,6 +6138,9 @@ async function sendTurn(req, res, chat) {
   const data = await body(req);
   const text = String(data.text || '').trim();
   if (!text) throw Error('请先输入消息。');
+  if (isGeminiBridgeAvailable() && chat.geminiDirect?.enabled && data.summary !== true) {
+    return await runGeminiDirectTurn(req, res, chat, { text, data });
+  }
   const activeTools = normalizeActiveTools(data.tools);
   const toolsMeta = await buildToolsMeta(activeTools);
   const mode = ['queue', 'steer'].includes(data.mode) ? data.mode : 'normal';
@@ -5471,8 +6162,21 @@ async function sendTurn(req, res, chat) {
       const attachmentsMeta = await persistSentAttachments(chat.id, attachments);
       for (const file of attachments) if (file.uploadId) stagedAttachments.delete(file.uploadId);
       const q = chatQueues.get(chat.id) || [];
-      q.push({ id: randomUUID(), text, attachments, attachmentsMeta, tools: activeTools, toolsMeta, createdAt: Date.now() });
+      q.push({ id: randomUUID(), text, attachments, attachmentsMeta, tools: activeTools, toolsMeta, meta: { humanReply: true }, createdAt: Date.now() });
       chatQueues.set(chat.id, q);
+      if (chat.threadPlan && chat.threadPlan.status !== 'completed') {
+        try {
+          queueThreadFeedback(chat.threadPlan, { text, source: 'human' });
+          syncActiveTurnThreadPlan(chat.id, chat.threadPlan);
+          save(chat);
+          broadcast({ type: 'chat_updated', chatId: chat.id, chat: plain(chat, { includeMessages: false }) });
+        } catch {}
+      }
+      if (chat.ephemeral) {
+        delete chat.ephemeral;
+        save(chat, { touchUpdatedAt: false });
+        broadcast({ type: 'chats_changed' });
+      }
       if (data.summary !== true) await clearChatDraft(chat.id, text).catch(() => {});
       broadcastQueue(chat.id);
       return json(res, 202, { queued: true, queue: publicQueue(chat.id) });
@@ -5522,9 +6226,22 @@ async function sendTurn(req, res, chat) {
       writeDefaultSelection(activeSelection);
     }
     const attachments = await resolveAttachments(chat, data.attachments);
-    const memoryTrace = {};
-    const prompt = await buildPromptForMessage(chat, text, attachments, activeTools, memoryTrace);
-    turn.memoryTrace = memoryTrace;
+    let promptText = text;
+    if (chat.threadPlan && chat.threadPlan.status !== 'completed') {
+      const digestedFeedback = consumePendingFeedback(chat.threadPlan);
+      chat.threadPlan.autoStreak = 0;
+      if (['awaiting_review', 'paused'].includes(chat.threadPlan.status)) {
+        chat.threadPlan.status = 'running';
+        delete chat.threadPlan.awaitingPhaseId;
+        delete chat.threadPlan.awaitingReason;
+      }
+      chat.threadPlan.updatedAt = Date.now();
+      promptText = buildDelegatedTurnPrompt({
+        chat,
+        item: { text, meta: { humanReply: true, ...(digestedFeedback.length ? { digestedFeedback } : {}) } }
+      });
+    }
+    const prompt = await buildPromptForMessage(chat, promptText, attachments, activeTools);
 
     if (!chat.messages.length && !chat.customTitle) chat.title = buildInstantFallbackTitle(text);
 
@@ -5535,7 +6252,13 @@ async function sendTurn(req, res, chat) {
     chat.messages.push(userMsg);
     chat.pending = process.pid;
     delete chat.lastError;
+    const wasEphemeral = Boolean(chat.ephemeral);
+    if (wasEphemeral) delete chat.ephemeral;
     save(chat, { touchUpdatedAt: true });
+    if (wasEphemeral) {
+      try { archiveChat(chat); } catch {}
+      broadcast({ type: 'chats_changed' });
+    }
     turn.persisted = true;
     for (const file of attachments) if (file.uploadId) stagedAttachments.delete(file.uploadId);
     if (data.summary !== true) await clearChatDraft(chat.id, text).catch(() => {});
@@ -5563,10 +6286,10 @@ const assets = new Map([
   ['/speech-patch.js', ['speech-patch.js', 'application/javascript']],
   ['/icons.js', ['icons.js', 'application/javascript']],
   ['/markdown.js', ['markdown.js', 'application/javascript']],
-  ['/scene4d.js', ['scene4d.js', 'application/javascript']],
   ['/rightbar.js', ['rightbar.js', 'application/javascript']],
   ['/swarm-view.js', ['swarm-view.js', 'application/javascript']],
   ['/parking-view.js', ['parking-view.js', 'application/javascript']],
+  ['/parking/sequence-player.js', ['parking/sequence-player.js', 'application/javascript']],
   ['/references.js', ['references.js', 'application/javascript']],
   ['/safe-guard.js', ['safe-guard.js', 'application/javascript']],
   ['/liquid-glass.js', ['liquid-glass.js', 'application/javascript']],
@@ -5598,6 +6321,37 @@ const server = createServer(async (req, res) => {
         'X-Content-Type-Options': 'nosniff'
       });
       return res.end(readFileSync(join(root, 'web', file)));
+    }
+    if (req.method === 'GET' && path.startsWith('/parking/')) {
+      const rel = path.slice('/parking/'.length);
+      if (!rel || rel.includes('..') || rel.includes('\\') || !/^[a-zA-Z0-9._/-]+$/.test(rel)) {
+        return json(res, 400, { error: '无效的停车场素材路径。' });
+      }
+      const fp = join(root, 'web', 'parking', rel);
+      if (!statSync(fp, { throwIfNoEntry: false })?.isFile()) {
+        res.writeHead(404);
+        return res.end('not found');
+      }
+      const ext = extname(fp).toLowerCase();
+      const mimeMap = {
+        '.js': 'application/javascript; charset=utf-8',
+        '.json': 'application/json; charset=utf-8',
+        '.png': 'image/png',
+        '.jpg': 'image/jpeg',
+        '.jpeg': 'image/jpeg',
+        '.webp': 'image/webp'
+      };
+      const ct = mimeMap[ext];
+      if (!ct) {
+        res.writeHead(403);
+        return res.end('forbidden');
+      }
+      res.writeHead(200, {
+        'Content-Type': ct,
+        'Cache-Control': ext === '.js' || ext === '.json' ? 'no-store' : 'public, max-age=3600',
+        'X-Content-Type-Options': 'nosniff'
+      });
+      return res.end(readFileSync(fp));
     }
     if (req.method === 'GET' && path === '/favicon.ico') {
       res.writeHead(204, { 'Cache-Control': 'no-store' });
@@ -5660,6 +6414,9 @@ const server = createServer(async (req, res) => {
       const data = await body(req);
       const result = setMcpServerEnabled(data.id, data.enabled, install);
       invalidateMcpCatalogCache();
+      if (String(data.id || '').trim() === 'gemini-desktop') {
+        broadcastGeminiBridgeState();
+      }
       return json(res, 200, { ok: true, ...result, mcp: await mcpCatalog(install) });
     }
     if (path === '/api/automations' && req.method === 'GET') {
@@ -5771,6 +6528,49 @@ const server = createServer(async (req, res) => {
       return json(res, ok ? 200 : 500, ok ? { ok: true } : { error: '无法写入系统剪贴板。' });
     }
 
+    if (path === '/api/clipboard-image' && req.method === 'POST') {
+      const ctype = String(req.headers['content-type'] || '').toLowerCase();
+      if (!ctype.startsWith('image/png') && !ctype.startsWith('application/octet-stream')) {
+        return json(res, 415, { error: '仅支持 PNG 格式图片写入剪贴板。' });
+      }
+      const maxBytes = 25 * 1024 * 1024;
+      const declaredLen = Number(req.headers['content-length'] || 0);
+      if (Number.isFinite(declaredLen) && declaredLen > maxBytes) {
+        return json(res, 413, { error: '图片体积过大，无法写入剪贴板。' });
+      }
+      const chunks = [];
+      let totalBytes = 0;
+      for await (const chunk of req) {
+        totalBytes += chunk.length;
+        if (totalBytes > maxBytes) {
+          return json(res, 413, { error: '图片体积过大，无法写入剪贴板。' });
+        }
+        chunks.push(chunk);
+      }
+      const buf = Buffer.concat(chunks);
+      const isPng = buf.length >= 8 &&
+        buf[0] === 0x89 && buf[1] === 0x50 && buf[2] === 0x4e && buf[3] === 0x47 &&
+        buf[4] === 0x0d && buf[5] === 0x0a && buf[6] === 0x1a && buf[7] === 0x0a;
+      if (!isPng) {
+        return json(res, 400, { error: '仅支持有效的 PNG 图片数据。' });
+      }
+      const tmpFile = join(tmpdir(), `ag-clip-${randomUUID()}.png`);
+      try {
+        await writeFile(tmpFile, buf, { mode: 0o600 });
+        await runFile('/usr/bin/osascript', [
+          '-l', 'JavaScript',
+          '-e',
+          'function run(argv) { ObjC.import("AppKit"); ObjC.import("Foundation"); var data = $.NSData.dataWithContentsOfFile(argv[0]); if (!data || data.length === 0) throw new Error("empty"); var img = $.NSImage.alloc.initWithData(data); if (!img) throw new Error("invalid"); var pb = $.NSPasteboard.generalPasteboard; pb.clearContents; var ok = pb.setDataForType(data, $.NSPasteboardTypePNG); var tiff = img.TIFFRepresentation; if (tiff) pb.setDataForType(tiff, $.NSPasteboardTypeTIFF); if (!ok) throw new Error("setData failed"); return "ok"; }',
+          tmpFile
+        ], { timeout: 8000 });
+        return json(res, 200, { ok: true });
+      } catch {
+        return json(res, 500, { error: '无法复制图片到系统剪贴板。' });
+      } finally {
+        await unlink(tmpFile).catch(() => {});
+      }
+    }
+
     if (path === '/api/open-cli' && req.method === 'POST') {
       const data = await body(req).catch(() => ({}));
       const rawCwd = String(data.cwd || '').trim() || localWorkspace;
@@ -5839,6 +6639,25 @@ const server = createServer(async (req, res) => {
         reason: 'manual'
       });
       return json(res, 200, result);
+    }
+
+    if (path === '/api/gemini-bridge/status' && req.method === 'GET') {
+      return json(res, 200, getPublicGeminiBridgeState());
+    }
+    if (path === '/api/gemini-bridge/quota' && req.method === 'POST') {
+      return json(res, 200, await refreshGeminiBridgeQuota());
+    }
+    if (path === '/api/gemini-bridge/models' && req.method === 'POST') {
+      const data = await body(req).catch(() => ({}));
+      const state = await refreshGeminiBridgeModels(data.mode === 'task' ? 'task' : 'chat');
+      return json(res, 200, state);
+    }
+    if (path === '/api/gemini-bridge/release' && req.method === 'POST') {
+      const data = await body(req).catch(() => ({}));
+      const taskId = String(data.taskId || '').trim();
+      if (!taskId) return json(res, 400, { error: '请提供要释放的 taskId。' });
+      const released = await releaseBridgeTask(taskId);
+      return json(res, 200, { ok: true, released });
     }
 
     if (path === '/api/workspaces') {
@@ -5945,7 +6764,7 @@ const server = createServer(async (req, res) => {
         const limit = Math.max(1, Math.min(100, Number(reqUrl.searchParams.get('limit')) || 30));
         const pending = [];
         for (const m of listChatMetaStmt.all()) {
-          if (!m || !m.messageCount) continue;
+          if (!m || !m.messageCount || isParkingMetaChat(m)) continue;
           if ((m.updatedAt || 0) <= (m.lastCuratedAt || 0)) continue;
           if (target && !isSameOrSubpathOf(m.cwd || '', target.folderPath)) continue;
           pending.push({
@@ -6627,17 +7446,44 @@ const server = createServer(async (req, res) => {
       const archivedChats = [];
       try {
         for (const row of listChatMetaStmt.all()) {
-          if (!row || !row.archived) continue;
+          if (!row || !row.archived || isParkingMetaChat(row)) continue;
           if ((row.cwd || '') !== target) continue;
           const msgCount = Number(row.messageCount) || 0;
           if (msgCount <= 0) continue;
           if ((Number(row.updatedAt) || 0) <= (Number(row.lastCuratedAt) || 0)) continue;
           const draftEntry = curationDrafts[row.id] || curationDrafts[row.id.slice(0, 8)] || null;
+          const sanitizePlainReason = (raw) => String(raw || '')
+            .replace(/`[^`]*`/g, '')
+            .replace(/(?:file:\/\/)?\/(?:Users|Applications|Library|tmp|var)\/[^\s，。；、）】]+/g, '')
+            .replace(/\b[a-zA-Z0-9_-]+\.(?:mjs|js|ts|css|json|py|md|yaml|yml|sqlite)\b/g, '')
+            .replace(/\b[a-z]+[A-Z][a-zA-Z0-9]*\b/g, '')
+            .replace(/\b[a-z][a-z0-9]*(?:_[a-z0-9]+)+\b/g, '')
+            .replace(/\s{2,}/g, ' ')
+            .replace(/[（(]\s*[）)]/g, '')
+            .trim()
+            .slice(0, 320);
           const curatedNote = typeof draftEntry === 'string'
             ? draftEntry.trim().slice(0, 180)
             : String(draftEntry?.summary || draftEntry?.proposal || '').trim().slice(0, 180);
+          const curatedReason = sanitizePlainReason(
+            (typeof draftEntry === 'object' && draftEntry ? (draftEntry.reason || draftEntry.detail || '') : '') || curatedNote
+          );
           const curatedTarget = typeof draftEntry === 'object' && draftEntry ? String(draftEntry.target || '').trim() : '';
           const curatedStatus = typeof draftEntry === 'object' && draftEntry ? String(draftEntry.status || '').trim() : '';
+          const rawAction = typeof draftEntry === 'object' && draftEntry ? String(draftEntry.action || '').trim().toLowerCase() : '';
+          let curatedAction = '';
+          if (rawAction === 'recycle' || rawAction === 'release' || rawAction === 'review') {
+            curatedAction = rawAction;
+          } else if (curatedStatus || curatedNote || curatedTarget) {
+            const sig = `${curatedStatus} ${curatedNote}`;
+            if (/放行|过时|冲突|丢弃|忽略|无有效|无需|跳过|重复|零增量|release|dismiss|skip/i.test(sig)) {
+              curatedAction = 'release';
+            } else if (/拍板|待定|疑似|待确认|review/i.test(sig)) {
+              curatedAction = 'review';
+            } else if (/新增|回收|采纳|写入|提炼|入库|recycle|keep/i.test(sig) || curatedTarget) {
+              curatedAction = 'recycle';
+            }
+          }
           archivedChats.push({
             id: row.id,
             title: row.title || '新对话',
@@ -6645,8 +7491,10 @@ const server = createServer(async (req, res) => {
             turnCount: Math.max(1, Math.floor(msgCount / 2)),
             updatedAt: Number(row.updatedAt) || 0,
             curatedNote,
+            curatedReason: curatedReason || curatedNote,
             curatedTarget,
             curatedStatus,
+            curatedAction,
             vehicle: classifyChatVehicle(msgCount)
           });
         }
@@ -6654,7 +7502,7 @@ const server = createServer(async (req, res) => {
       archivedChats.sort((a, b) => b.messageCount - a.messageCount || b.updatedAt - a.updatedAt);
 
       const total = inboxItems.length + archivedChats.length;
-      const heat = total >= 6 ? 'overheat' : total >= 3 ? 'hot' : total >= 1 ? 'warm' : 'calm';
+      const heat = total >= 12 ? 'overheat' : total >= 6 ? 'hot' : total >= 1 ? 'warm' : 'calm';
       parkingStatusCache.set(target, {
         at: Date.now(),
         value: { inboxCount: inboxItems.length, pendingArchivedCount: archivedChats.length, total, heat, managed: true }
@@ -6752,6 +7600,84 @@ const server = createServer(async (req, res) => {
       return json(res, 200, { ok: true, count });
     }
 
+    if (path === '/api/parking/recycle-chat' && req.method === 'POST') {
+      const data = await body(req);
+      const targetRaw = String(data.cwd || '').trim();
+      const chatId = String(data.chatId || '').trim();
+      const title = String(data.title || '归档对话').trim();
+      const bayCode = String(data.bayCode || '').trim();
+      const recheck = Boolean(data.recheck);
+      if (!targetRaw || !isSafeProjectScaffoldDir(targetRaw) || !chatId) {
+        return json(res, 400, { error: '无效的回收参数。' });
+      }
+      const target = realpathSync(targetRaw);
+      if (activeBgRecycles.has(chatId)) {
+        return json(res, 202, { ok: true, queued: true, alreadyRunning: true });
+      }
+      const archiveFile = join(target, '对话记录', `${chatId}.md`);
+      const draftPath = join(target, '_inbox', 'curation-draft.json');
+      const task = (async () => {
+        let sessionId = '';
+        try {
+          await acp.start();
+          const created = await acp.call('session/new', { cwd: target, mcpServers: [] });
+          sessionId = created?.sessionId || '';
+          if (!sessionId) throw new Error('后台 CLI 会话启动失败');
+          silentBgSessions.add(sessionId);
+          const bgPrompt = [
+            `[后台静默回收任务] 项目目录：${target}；目标归档对话：${bayCode ? `[${bayCode}] ` : ''}「${title}」（ID: ${chatId}）。`,
+            `请全程静默执行文件读写，无需寒暄：`,
+            `1. 读取当前 \`AGENTS.md\`、上级 \`docs/contracts/\`（若存在）、\`${draftPath}\`（若存在）与归档原文 \`${archiveFile}\`。`,
+            recheck
+              ? `2. 用户对原本建议放行的这条对话点了复核回收，请仔细复查原文是否有漏掉的高价值长期规矩；若确认确实无新增有效增量，**严禁为了凑数硬编废话写入任何规则或文档**，直接结束即可。`
+              : `2. 现行规则永远大于历史对话，凡已过时或与现行规则冲突的旧内容直接丢弃；仅将真正有长期复用价值的规矩/契约分层落盘（高频硬行为要求写进 \`AGENTS.md\`，长篇背景进 \`docs/\`；写常驻规则只写正向可执行动作，严禁写入内部事故背景、负面禁词或分拣流程）。`,
+            `3. 若写入了文档或规则，顺手更新 \`_INDEX.md\` 与 \`_inbox/tidy-log.md\`。完成后回复“已完成”即可（消号由后端自动执行）。`
+          ].join('\n');
+          await acp.call('session/prompt', { sessionId, prompt: [{ type: 'text', text: bgPrompt }] }, 210000);
+          const now = Date.now();
+          const row = get.get(chatId);
+          const c = row ? readChat(row) : null;
+          const ts = Math.max(now, Number(c?.updatedAt) || 0);
+          markChatCuratedStmt.run(ts, chatId);
+          pruneCurationDraftEntries(target, [chatId]);
+          parkingStatusCache.delete(target);
+          broadcast({ type: 'parking_recycle_done', cwd: target, chatId, title, ok: true });
+          broadcast({ type: 'chats_changed' });
+        } catch (err) {
+          broadcast({ type: 'parking_recycle_done', cwd: target, chatId, title, ok: false, error: err?.message || '后台回收失败' });
+        } finally {
+          if (sessionId) silentBgSessions.delete(sessionId);
+          activeBgRecycles.delete(chatId);
+        }
+      })();
+      activeBgRecycles.set(chatId, task);
+      return json(res, 202, { ok: true, queued: true });
+    }
+
+    if (path === '/api/parking/unarchive-chat' && req.method === 'POST') {
+      const data = await body(req);
+      const targetRaw = String(data.cwd || '').trim();
+      const chatId = String(data.chatId || '').trim();
+      if (!targetRaw || !isSafeProjectScaffoldDir(targetRaw) || !chatId) {
+        return json(res, 400, { error: '无效的退回参数。' });
+      }
+      const target = realpathSync(targetRaw);
+      const row = get.get(chatId);
+      const current = row ? readChat(row) : null;
+      if (!current) return json(res, 404, { error: '未找到该对话。' });
+      if (current.archived) {
+        current.archived = false;
+        const activeTurn = current.remote ? active.get(current.remote) : null;
+        if (activeTurn?.chat && activeTurn.chat.id === current.id) activeTurn.chat.archived = false;
+        save(current);
+      }
+      pruneCurationDraftEntries(target, [chatId]);
+      parkingStatusCache.delete(target);
+      broadcast({ type: 'chat_updated', chatId: current.id, chat: plain(current, { includeMessages: false }) });
+      broadcast({ type: 'chats_changed' });
+      return json(res, 200, { ok: true, chatId: current.id });
+    }
+
     if (path === '/api/parking/export' && req.method === 'GET') {
       const targetRaw = (reqUrl.searchParams.get('cwd') || '').trim();
       if (!targetRaw || !isSafeProjectScaffoldDir(targetRaw)) {
@@ -6790,6 +7716,7 @@ const server = createServer(async (req, res) => {
         if (!row || (row.cwd || '') !== target) continue;
         if (row.archived) {
           totalArchivedChats++;
+          if (isParkingMetaChat(row)) continue;
           const msgCount = Number(row.messageCount) || 0;
           if (msgCount > 0 && (Number(row.updatedAt) || 0) > (Number(row.lastCuratedAt) || 0)) {
             archivedChats.push({
@@ -6809,7 +7736,7 @@ const server = createServer(async (req, res) => {
       archivedChats.sort((a, b) => b.messageCount - a.messageCount || b.updatedAt - a.updatedAt);
 
       const totalPending = inboxItems.length + archivedChats.length;
-      const heat = totalPending >= 6 ? '红温冒烟 (overheat)' : totalPending >= 3 ? '偏热 (hot)' : totalPending >= 1 ? '微温 (warm)' : '冷静 (calm)';
+      const heat = totalPending >= 12 ? '红温冒烟 (overheat)' : totalPending >= 6 ? '偏热 (hot)' : totalPending >= 1 ? '微温 (warm)' : '冷静 (calm)';
 
       const agentsFile = join(target, 'AGENTS.md');
       const agentsLines = statSync(agentsFile, { throwIfNoEntry: false })?.isFile()
@@ -6923,7 +7850,7 @@ const server = createServer(async (req, res) => {
         const cPath = row.cwd || localCwd;
         if (!isSameOrSubpathOf(cPath, target)) continue;
         if (row.archived) {
-          if (cPath === target && (Number(row.messageCount) || 0) > 0 && (Number(row.updatedAt) || 0) > (Number(row.lastCuratedAt) || 0)) {
+          if (!isParkingMetaChat(row) && cPath === target && (Number(row.messageCount) || 0) > 0 && (Number(row.updatedAt) || 0) > (Number(row.lastCuratedAt) || 0)) {
             pendingArchivedCount++;
           }
           try {
@@ -6938,12 +7865,13 @@ const server = createServer(async (req, res) => {
           }
           continue;
         }
+        let summary = null;
+        try { summary = JSON.parse(row.summaryJson); } catch {}
+        if (summary && isBlankDiscardableChat(summary)) continue;
         totalChats++;
         indexedMessages += Number(row.messageCount) || 0;
-        if (cPath === target) {
-          try {
-            directChats.push(plainFromMeta(JSON.parse(row.summaryJson)));
-          } catch {}
+        if (cPath === target && summary) {
+          directChats.push(plainFromMeta(summary));
         }
         // Accumulate count for direct subfolder children
         for (const ws of allWs) {
@@ -7455,12 +8383,20 @@ const server = createServer(async (req, res) => {
         if (!current) { missing.push(id); continue; }
         if (hasArchive) {
           current.archived = data.archived;
-          if (data.archived === true) quarantineSensitiveOnArchive(current);
+          if (data.archived === true) {
+            quarantineSensitiveOnArchive(current);
+            disconnectGeminiBridgeLink(current);
+          }
         }
         if (hasPin) current.pinned = data.pinned;
         const activeTurn = current.remote ? active.get(current.remote) : null;
         if (activeTurn?.chat && activeTurn.chat.id === current.id) {
-          if (hasArchive) activeTurn.chat.archived = data.archived;
+          if (hasArchive) {
+            activeTurn.chat.archived = data.archived;
+            if (data.archived === true && current.geminiDirect) {
+              activeTurn.chat.geminiDirect = { ...current.geminiDirect };
+            }
+          }
           if (hasPin) activeTurn.chat.pinned = data.pinned;
         }
         save(current);
@@ -7487,26 +8423,74 @@ const server = createServer(async (req, res) => {
       const parentChatTitle = parentChatId
         ? (String(data.parentChatTitle || parentChat?.title || '').trim().slice(0, 80) || undefined)
         : undefined;
+      const inheritedSelection = createdBy === 'ai'
+        ? (parentChat?.selection || defaultSelection)
+        : defaultSelection;
+      const inheritedPermission = createdBy === 'ai' && parentChat?.permissionMode
+        ? parentChat.permissionMode
+        : undefined;
+      const threadMode = createdBy === 'ai' ? normalizeAutonomyMode(data.threadMode) : undefined;
+      const idempotencyKey = String(data.idempotencyKey || '').trim().slice(0, 160);
+      const idemScope = `create:${parentChatId || 'global'}`;
+      const idemFingerprint = idempotencyKey
+        ? computePayloadFingerprint({
+            cwd: realCwd,
+            title: customTitle,
+            createdBy: createdBy || '',
+            parentChatId: parentChatId || '',
+            threadMode: threadMode || ''
+          })
+        : '';
+      if (idempotencyKey) {
+        const existingIdem = getIdempotencyStmt.get(idemScope, idempotencyKey);
+        if (existingIdem) {
+          if (existingIdem.fingerprint !== idemFingerprint) {
+            return json(res, 409, {
+              error: '该 idempotencyKey 已绑定到不同的子对话创建参数，请检查原对话或更换新键。',
+              code: 'IDEMPOTENCY_CONFLICT'
+            });
+          }
+          try {
+            const parsed = JSON.parse(existingIdem.resultJson);
+            const existingChat = parsed?.chatId ? readChat(get.get(parsed.chatId)) : null;
+            if (existingChat) return json(res, 200, { ...plain(existingChat), reused: true });
+          } catch {}
+        }
+      }
+      const initialThreadPlan = createdBy === 'ai'
+        ? initThreadPlan({ mode: threadMode, goal: customTitle })
+        : null;
+      const isParkingMeta = data.parkingMeta === true || PARKING_META_TITLE_RE.test(customTitle);
+      const isEphemeral = !isParkingMeta && (data.ephemeral === true || (!customTitle && !createdBy && !parentChatId && data.ephemeral !== false));
       const chat = {
         id: randomUUID(),
         title: customTitle || '新对话',
+        ...(isEphemeral ? { ephemeral: true } : {}),
+        ...(isParkingMeta ? { parkingMeta: true } : {}),
         ...(customTitle ? { customTitle: true } : {}),
         ...(createdBy ? { createdBy } : {}),
         ...(parentChatId ? { parentChatId } : {}),
         ...(parentChatTitle ? { parentChatTitle } : {}),
+        ...(inheritedPermission ? { permissionMode: inheritedPermission } : {}),
+        ...(initialThreadPlan ? { threadPlan: initialThreadPlan } : {}),
         messages: [],
         cwd: realCwd,
-        ...(defaultSelection ? { selection: defaultSelection } : {}),
+        ...(inheritedSelection ? { selection: inheritedSelection } : {}),
         updatedAt: Date.now()
       };
       const sibling = db.prepare("SELECT 1 FROM chat_meta WHERE cwd=? AND json_extract(summaryJson,'$.managed')=1 LIMIT 1").get(chat.cwd);
       if (sibling || isProjectManagedDir(realCwd)) {
         chat.managed = true;
-        archiveChat(chat);
+        if (!isEphemeral) archiveChat(chat);
       }
       insertChat(chat);
+      if (idempotencyKey) {
+        try {
+          putIdempotencyStmt.run(idemScope, idempotencyKey, idemFingerprint, JSON.stringify({ chatId: chat.id }), Date.now());
+        } catch {}
+      }
       addWorkspace.run(realCwd, realCwd === canonicalLocalWorkspace() ? '默认工作区' : (basename(realCwd) || realCwd), Date.now());
-      broadcast({ type: 'chats_changed' });
+      if (!isEphemeral) broadcast({ type: 'chats_changed' });
       return json(res, 201, plain(chat));
     }
 
@@ -7645,7 +8629,17 @@ const server = createServer(async (req, res) => {
       return json(res, 200, snap);
     }
 
-    const route = path.match(/^\/api\/chats\/([a-f0-9-]+)\/(options|send|cancel|permission|question|permission-mode|files|dirs|snapshot|messages|dispatch|trim|rules|title|branch|rewind|context-breakdown|flags|move|reconnect|commands|tree|file|file-raw|changes|open-in|copy-file|exec|upload|queue|swarm|swarm-member|swarm-frame|overview|artifact|artifact-raw|subagent)$/);
+    const discardEmptyRoute = path.match(/^\/api\/chats\/([a-f0-9-]+)\/discard-empty$/i);
+    if (discardEmptyRoute && req.method === 'POST') {
+      const data = await body(req).catch(() => ({}));
+      const result = await discardEmptyChat(discardEmptyRoute[1], {
+        clearDraft: data.clearDraft === true,
+        broadcastChange: true
+      });
+      return json(res, 200, result);
+    }
+
+    const route = path.match(/^\/api\/chats\/([a-f0-9-]+)\/(options|send|cancel|permission|question|permission-mode|gemini-direct|files|dirs|snapshot|messages|dispatch|trim|plan|brief-raw|child-events|rules|title|branch|rewind|context-breakdown|flags|move|reconnect|commands|tree|file|file-raw|changes|open-in|copy-file|exec|upload|queue|swarm|swarm-member|swarm-frame|overview|artifact|artifact-raw|subagent)$/);
     if (!route) return json(res, 404, { error: `请求的接口不存在：${path}`, code: 'AG_HTTP_404' });
     const chat = readChat(get.get(route[1]));
     if (!chat) return json(res, 404, { error: '找不到该会话。', code: 'AG_HTTP_404' });
@@ -7769,6 +8763,7 @@ const server = createServer(async (req, res) => {
       const tail = reqUrl.searchParams.get('tail') !== '0';
       const offsetParam = reqUrl.searchParams.get('offset');
       const includeToolCalls = reqUrl.searchParams.get('includeToolCalls') === '1';
+      const cleanReplies = reqUrl.searchParams.get('cleanReplies') === '1';
       let startIdx;
       if (offsetParam !== null && offsetParam !== '') {
         startIdx = Math.max(0, Math.min(total, Number(offsetParam) || 0));
@@ -7778,10 +8773,11 @@ const server = createServer(async (req, res) => {
         startIdx = 0;
       }
       const slice = allMsgs.slice(startIdx, startIdx + limit).map((m, i) => {
+        const rawMsgText = String(m.text || '');
         const entry = {
           index: startIdx + i,
           role: m.role || 'unknown',
-          text: String(m.text || ''),
+          text: (cleanReplies && m.role === 'assistant') ? cleanAssistantReply(rawMsgText) : rawMsgText,
           time: m.time || null
         };
         if (m.meta?.fromChatId) {
@@ -7801,6 +8797,7 @@ const server = createServer(async (req, res) => {
           working: live(chat),
           queueCount: (chatQueues.get(chat.id) || []).length
         },
+        threadPlan: stripInternalPlanFields(chat.threadPlan) || null,
         totalMessages: total,
         offset: startIdx,
         limit,
@@ -7842,18 +8839,91 @@ const server = createServer(async (req, res) => {
 
     if (action === 'dispatch' && req.method === 'POST') {
       const data = await body(req);
-      const text = String(data.text || '').trim();
-      if (!text) return json(res, 400, { error: '请提供要发送的消息内容。' });
+      const rawText = String(data.text || '').trim();
+      if (!rawText) return json(res, 400, { error: '请提供要发送的消息内容。' });
       const fromChatId = String(data.fromChatId || '').trim();
       if (fromChatId && fromChatId === chat.id) {
         return json(res, 400, { error: '不能给当前对话自己发送跨对话消息。' });
       }
-      const fromChat = fromChatId ? readChat(get.get(fromChatId)) : null;
-      const meta = fromChatId
-        ? { fromChatId, fromChatTitle: String(data.fromChatTitle || fromChat?.title || '其他对话') }
-        : null;
-      const unarchiveIfNeeded = data.unarchiveIfNeeded !== false;
       const current = readChat(get.get(chat.id));
+      let followupKind = 'context';
+      try {
+        followupKind = validateFollowupKind(data.reroute === true ? undefined : data.followupKind);
+      } catch (err) {
+        if (err instanceof ChildThreadValidationError) {
+          return json(res, err.status || 400, { error: err.message, code: err.code });
+        }
+        throw err;
+      }
+      if (
+        fromChatId &&
+        data.reroute !== true &&
+        !String(data.brief || '').trim() &&
+        !(Array.isArray(data.references) && data.references.length) &&
+        isNoOpAckMessage(rawText)
+      ) {
+        return json(res, 400, {
+          error: '禁止向其他对话发送“收到/正在处理”等纯确认回执，以免引发无意义循环；仅在需要对方继续行动或交付成果时发送具体内容。',
+          code: 'NOOP_ACK_BLOCKED'
+        });
+      }
+      const idempotencyKey = String(data.idempotencyKey || '').trim().slice(0, 160);
+      const idemScope = `dispatch:${current.id}`;
+      const idemFingerprint = idempotencyKey
+        ? computePayloadFingerprint({
+            text: rawText,
+            brief: String(data.brief || ''),
+            constraints: Array.isArray(data.constraints) ? data.constraints : [],
+            references: Array.isArray(data.references) ? data.references : [],
+            fromChatId,
+            followupKind
+          })
+        : '';
+      if (idempotencyKey) {
+        const existingIdem = getIdempotencyStmt.get(idemScope, idempotencyKey);
+        if (existingIdem) {
+          if (existingIdem.fingerprint !== idemFingerprint) {
+            return json(res, 409, {
+              error: '该 idempotencyKey 已绑定到不同的跨对话消息内容，请核对原投递状态或更换新键。',
+              code: 'IDEMPOTENCY_CONFLICT'
+            });
+          }
+          try {
+            const cachedResp = JSON.parse(existingIdem.resultJson);
+            return json(res, 200, { ...cachedResp, reused: true });
+          } catch {}
+        }
+      }
+      let prepared;
+      try {
+        prepared = prepareDelegatedMessage({
+          text: rawText,
+          brief: data.brief,
+          constraints: data.constraints,
+          references: data.references,
+          chatId: current.id,
+          briefsDir,
+          isFirstTurn: !(current.messages?.length),
+          bypassLengthGuard: data.reroute === true
+        });
+      } catch (err) {
+        if (err instanceof ChildThreadValidationError) {
+          return json(res, err.status || 400, { error: err.message, code: err.code });
+        }
+        throw err;
+      }
+      const fromChat = fromChatId ? readChat(get.get(fromChatId)) : null;
+      const baseMeta = fromChatId
+        ? { fromChatId, fromChatTitle: String(data.fromChatTitle || fromChat?.title || '其他对话') }
+        : {};
+      const meta = {
+        ...baseMeta,
+        delegatedTurn: true,
+        ...(prepared.briefFile ? { briefFile: prepared.briefFile } : {}),
+        ...(prepared.constraints?.length ? { constraints: prepared.constraints } : {}),
+        ...(prepared.references?.length ? { references: prepared.references } : {})
+      };
+      const unarchiveIfNeeded = data.unarchiveIfNeeded !== false;
       let unarchived = false;
       if (current.archived && unarchiveIfNeeded) {
         current.archived = false;
@@ -7863,9 +8933,42 @@ const server = createServer(async (req, res) => {
         broadcast({ type: 'chat_updated', chatId: current.id, chat: plain(current, { includeMessages: false }) });
         unarchived = true;
       }
+      if (current.createdBy === 'ai') {
+        const hadMessages = Boolean(current.messages?.length);
+        if (!current.threadPlan && !hadMessages && normalizeAutonomyMode(data.threadMode) !== 'quick') {
+          current.threadPlan = initThreadPlan({
+            mode: data.threadMode,
+            goal: current.title !== '新对话' ? current.title : ''
+          });
+        }
+        if (current.threadPlan) {
+          if (prepared.briefFile) {
+            current.threadPlan.briefFile = prepared.briefFile;
+            const prevFiles = Array.isArray(current.threadPlan.briefFiles) ? current.threadPlan.briefFiles : [];
+            current.threadPlan.briefFiles = [...new Set([...prevFiles, prepared.briefFile])];
+          }
+          if (!current.threadPlan.goal) {
+            current.threadPlan.goal = String(
+              current.title && current.title !== '新对话' ? current.title : prepared.text
+            ).trim().slice(0, 200);
+          }
+          if (hadMessages || current.threadPlan.status !== 'needs_plan') {
+            current.threadPlan.autoStreak = 0;
+            if (['awaiting_review', 'paused'].includes(current.threadPlan.status)) {
+              current.threadPlan.status = 'running';
+              delete current.threadPlan.awaitingPhaseId;
+              delete current.threadPlan.awaitingReason;
+            }
+          }
+          current.threadPlan.updatedAt = Date.now();
+          syncActiveTurnThreadPlan(current.id, current.threadPlan);
+          save(current);
+          broadcast({ type: 'chat_updated', chatId: current.id, chat: plain(current, { includeMessages: false }) });
+        }
+      }
       const item = {
         id: randomUUID(),
-        text,
+        text: prepared.text,
         attachments: [],
         attachmentsMeta: [],
         meta,
@@ -7878,41 +8981,265 @@ const server = createServer(async (req, res) => {
         q.push(item);
         chatQueues.set(current.id, q);
         broadcastQueue(current.id);
-        return json(res, 202, {
+        const queuedResp = {
           ok: true,
           status: 'queued',
           chatId: current.id,
           title: current.title,
           unarchived,
+          redactedSecrets: prepared.redactedCount || 0,
           queueLength: q.length
-        });
+        };
+        if (idempotencyKey) {
+          try { putIdempotencyStmt.run(idemScope, idempotencyKey, idemFingerprint, JSON.stringify(queuedResp), Date.now()); } catch {}
+        }
+        return json(res, 202, queuedResp);
       }
       const waitForReply = data.waitForReply === true;
       const timeoutMs = Number(data.timeoutMs) || 120000;
       const waitPromise = waitForReply ? waitForChatTurnDone(current.id, timeoutMs) : null;
+      const startedResp = {
+        ok: true,
+        status: 'started',
+        chatId: current.id,
+        title: current.title,
+        unarchived,
+        redactedSecrets: prepared.redactedCount || 0
+      };
+      if (idempotencyKey) {
+        try { putIdempotencyStmt.run(idemScope, idempotencyKey, idemFingerprint, JSON.stringify(startedResp), Date.now()); } catch {}
+      }
       setImmediate(() => void runQueuedItem(current.id, item));
       if (!waitPromise) {
-        return json(res, 202, {
-          ok: true,
-          status: 'started',
-          chatId: current.id,
-          title: current.title,
-          unarchived
-        });
+        return json(res, 202, startedResp);
       }
       const done = await waitPromise;
       const finalChat = done.chat || readChat(get.get(current.id));
       const lastAssistant = [...(finalChat?.messages || [])].reverse().find(m => m.role === 'assistant');
-      return json(res, 200, {
+      const rawReply = lastAssistant?.text || '';
+      const completedResp = {
         ok: true,
         status: done.timedOut ? 'running' : 'completed',
         timedOut: done.timedOut,
         chatId: current.id,
         title: finalChat?.title || current.title,
         unarchived,
+        redactedSecrets: prepared.redactedCount || 0,
         lastError: finalChat?.lastError || null,
-        replyText: lastAssistant?.text || ''
-      });
+        replyText: rawReply,
+        cleanedReplyText: cleanAssistantReply(rawReply)
+      };
+      if (idempotencyKey) {
+        try { putIdempotencyStmt.run(idemScope, idempotencyKey, idemFingerprint, JSON.stringify(completedResp), Date.now()); } catch {}
+      }
+      return json(res, 200, completedResp);
+    }
+
+    if (action === 'plan') {
+      if (req.method === 'GET') {
+        return json(res, 200, { threadPlan: stripInternalPlanFields(chat.threadPlan) || null });
+      }
+      if (req.method === 'POST') {
+        const data = await body(req).catch(() => ({}));
+        const planAction = String(data.action || '').trim();
+        const current = readChat(get.get(chat.id));
+        if (!current) return json(res, 404, { error: '找不到该会话。' });
+        try {
+          if (planAction === 'set') {
+            current.threadPlan = applySetThreadPlan(current.threadPlan, {
+              goal: data.goal,
+              phases: data.phases,
+              replaceAll: data.replaceAll === true,
+              mode: data.mode
+            });
+            syncActiveTurnThreadPlan(current.id, current.threadPlan);
+            save(current);
+            const cleanPlan = stripInternalPlanFields(current.threadPlan);
+            broadcast({ type: 'chat_updated', chatId: current.id, chat: plain(current, { includeMessages: false }) });
+            recordChildLifecycleEvent(
+              current,
+              current.threadPlan.status === 'awaiting_review' ? 'awaiting_review' : 'plan_ready',
+              { summary: current.threadPlan.awaitingReason || `已规划 ${current.threadPlan.phases?.length || 0} 个阶段` }
+            );
+            return json(res, 200, { ok: true, threadPlan: cleanPlan });
+          }
+          if (planAction === 'complete_phase') {
+            if (!current.threadPlan) {
+              throw new ChildThreadValidationError('PLAN_NOT_FOUND', '当前对话尚未设置阶段计划（请先调用 set_thread_plan）。');
+            }
+            current.threadPlan = applyCompleteThreadPhase(current.threadPlan, {
+              phaseId: data.phaseId,
+              summary: data.summary,
+              artifacts: data.artifacts,
+              needsReview: data.needsReview === true,
+              reviewNote: data.reviewNote,
+              cwd: current.cwd || '',
+              verifyArtifacts: data.verifyArtifacts !== false
+            });
+            syncActiveTurnThreadPlan(current.id, current.threadPlan);
+            save(current);
+            const cleanPlan = stripInternalPlanFields(current.threadPlan);
+            broadcast({ type: 'chat_updated', chatId: current.id, chat: plain(current, { includeMessages: false }) });
+            if (['awaiting_review', 'completed'].includes(current.threadPlan.status)) {
+              recordChildLifecycleEvent(current, current.threadPlan.status, {
+                phaseId: data.phaseId,
+                summary: current.threadPlan.awaitingReason || data.summary
+              });
+            }
+            return json(res, 200, { ok: true, threadPlan: cleanPlan });
+          }
+          if (planAction === 'queue_feedback') {
+            if (!current.threadPlan) {
+              throw new ChildThreadValidationError('PLAN_NOT_FOUND', '当前对话尚未创建阶段计划。');
+            }
+            const feedback = queueThreadFeedback(current.threadPlan, {
+              text: data.text,
+              source: data.source === 'parent' ? 'parent' : 'human',
+              id: data.feedbackId
+            });
+            syncActiveTurnThreadPlan(current.id, current.threadPlan);
+            save(current);
+            const cleanPlan = stripInternalPlanFields(current.threadPlan);
+            broadcast({ type: 'chat_updated', chatId: current.id, chat: plain(current, { includeMessages: false }) });
+            return json(res, 200, { ok: true, feedback, threadPlan: cleanPlan });
+          }
+          if (planAction === 'accept_phase') {
+            if (!current.threadPlan?.phases?.length) {
+              throw new ChildThreadValidationError('PLAN_NOT_FOUND', '当前对话尚未创建阶段计划。');
+            }
+            const pid = String(data.phaseId || current.threadPlan.awaitingPhaseId || '').trim();
+            const targetPhase = pid
+              ? current.threadPlan.phases.find(p => p.id === pid)
+              : [...current.threadPlan.phases].reverse().find(p => p.status === 'done');
+            if (!targetPhase) {
+              throw new ChildThreadValidationError('PHASE_NOT_FOUND', '找不到可标记已验收的阶段。');
+            }
+            targetPhase.acceptanceStatus = 'accepted';
+            targetPhase.acceptedAt = Date.now();
+            current.threadPlan.updatedAt = Date.now();
+            syncActiveTurnThreadPlan(current.id, current.threadPlan);
+            save(current);
+            const cleanPlan = stripInternalPlanFields(current.threadPlan);
+            broadcast({ type: 'chat_updated', chatId: current.id, chat: plain(current, { includeMessages: false }) });
+            return json(res, 200, { ok: true, phase: targetPhase, threadPlan: cleanPlan });
+          }
+          if (planAction === 'continue') {
+            const isBusy = live(current) || !!opened.get(current.id)?.busy || connecting.has(current.id);
+            if (isBusy) return json(res, 409, { error: '当前回合仍在运行，请等待完成后再继续下一阶段。' });
+            const resumed = resumeThreadPlan(current.threadPlan, { note: data.note });
+            syncActiveTurnThreadPlan(current.id, current.threadPlan);
+            save(current);
+            const cleanPlan = stripInternalPlanFields(current.threadPlan);
+            broadcast({ type: 'chat_updated', chatId: current.id, chat: plain(current, { includeMessages: false }) });
+            setImmediate(() => void runQueuedItem(current.id, resumed.queueItem));
+            return json(res, 202, { ok: true, status: 'started', phase: resumed.phase, threadPlan: cleanPlan });
+          }
+          if (planAction === 'pause') {
+            current.threadPlan = pauseThreadPlan(current.threadPlan);
+            syncActiveTurnThreadPlan(current.id, current.threadPlan);
+            save(current);
+            const cleanPlan = stripInternalPlanFields(current.threadPlan);
+            broadcast({ type: 'chat_updated', chatId: current.id, chat: plain(current, { includeMessages: false }) });
+            return json(res, 200, { ok: true, threadPlan: cleanPlan });
+          }
+          if (planAction === 'toggle_auto') {
+            if (!current.threadPlan) {
+              throw new ChildThreadValidationError('PLAN_NOT_FOUND', '当前对话尚未创建阶段计划。');
+            }
+            const nextAuto = typeof data.autoAdvance === 'boolean'
+              ? data.autoAdvance
+              : !current.threadPlan.autoAdvance;
+            if (!nextAuto) {
+              current.threadPlan = pauseThreadPlan(current.threadPlan);
+            } else {
+              current.threadPlan.autoAdvance = true;
+              current.threadPlan.updatedAt = Date.now();
+            }
+            syncActiveTurnThreadPlan(current.id, current.threadPlan);
+            save(current);
+            const cleanPlan = stripInternalPlanFields(current.threadPlan);
+            broadcast({ type: 'chat_updated', chatId: current.id, chat: plain(current, { includeMessages: false }) });
+            return json(res, 200, { ok: true, threadPlan: cleanPlan });
+          }
+          return json(res, 400, { error: `不支持的计划操作：${planAction}` });
+        } catch (err) {
+          if (err instanceof ChildThreadValidationError) {
+            return json(res, err.status || 400, { error: err.message, code: err.code });
+          }
+          throw err;
+        }
+      }
+    }
+
+    if (action === 'brief-raw' && req.method === 'GET') {
+      const requested = String(reqUrl.searchParams.get('file') || '').trim();
+      const rawName = requested ? basename(requested) : basename(String(chat.threadPlan?.briefFile || ''));
+      const validBriefRe = new RegExp(`^${chat.id.replace(/[-]/g, '\\-')}-[a-f0-9]{12}\\.md$`, 'i');
+      if (!rawName || requested.includes('..') || !validBriefRe.test(rawName)) {
+        return json(res, 404, { error: '找不到匹配的背景资料文件。' });
+      }
+      const fullPath = join(briefsDir, rawName);
+      if (!statSync(fullPath, { throwIfNoEntry: false })?.isFile()) {
+        return json(res, 404, { error: '背景资料文件不存在。' });
+      }
+      const content = readFileSync(fullPath, 'utf8');
+      return json(res, 200, { filename: rawName, path: fullPath, content });
+    }
+
+    if (action === 'child-events') {
+      if (req.method === 'GET') {
+        const includeAcked = reqUrl.searchParams.get('includeAcked') === '1';
+        const limit = Math.max(1, Math.min(100, Number(reqUrl.searchParams.get('limit')) || 20));
+        const rows = (includeAcked ? listAllChildEventsStmt : listUnackedChildEventsStmt).all(chat.id, limit);
+        const events = rows.map((row) => {
+          const child = readChat(get.get(row.childChatId));
+          return {
+            id: row.id,
+            parentChatId: row.parentChatId,
+            childChatId: row.childChatId,
+            childTitle: child?.title || row.childTitle || '新对话',
+            kind: row.kind,
+            phaseId: row.phaseId || '',
+            summary: row.summary || '',
+            acked: Number(row.ackedAt) > 0,
+            ackedAt: Number(row.ackedAt) || 0,
+            createdAt: Number(row.createdAt) || 0,
+            childWorking: child ? live(child) : false,
+            childPlanStatus: child?.threadPlan?.status || null
+          };
+        });
+        return json(res, 200, {
+          parentChatId: chat.id,
+          unackedCount: unackedChildEventCounts.get(chat.id) || 0,
+          events
+        });
+      }
+      if (req.method === 'POST') {
+        const data = await body(req).catch(() => ({}));
+        const evAction = String(data.action || 'ack').trim();
+        if (evAction !== 'ack') {
+          return json(res, 400, { error: `不支持的子事件操作：${evAction}` });
+        }
+        const now = Date.now();
+        let ackedCount = 0;
+        if (data.all === true) {
+          ackedCount = Number(ackAllChildEventsStmt.run(now, chat.id)?.changes || 0);
+        } else if (Array.isArray(data.eventIds) && data.eventIds.length) {
+          for (const rawId of data.eventIds) {
+            const eid = String(rawId || '').trim();
+            if (!eid) continue;
+            ackedCount += Number(ackChildEventByIdStmt.run(now, eid, chat.id)?.changes || 0);
+          }
+        }
+        refreshUnackedChildCountsFromDb();
+        const unackedCount = unackedChildEventCounts.get(chat.id) || 0;
+        broadcast({
+          type: 'child_events_changed',
+          parentChatId: chat.id,
+          unackedCount
+        });
+        return json(res, 200, { ok: true, ackedCount, unackedCount });
+      }
     }
 
     if (action === 'commands' && req.method === 'GET') {
@@ -8013,6 +9340,9 @@ const server = createServer(async (req, res) => {
       };
       if (ext === '.svg') {
         headers['Content-Security-Policy'] = "default-src 'none'; style-src 'unsafe-inline'; img-src data:; sandbox; frame-ancestors 'self'";
+      }
+      if (reqUrl.searchParams.get('download') === '1') {
+        headers['Content-Disposition'] = `attachment; filename*=UTF-8''${encodeURIComponent(basename(resolved.absPath) || 'artifact')}`;
       }
       res.writeHead(200, headers);
       createReadStream(resolved.absPath).pipe(res);
@@ -8134,6 +9464,9 @@ const server = createServer(async (req, res) => {
       } else if (ext === '.pdf') {
         headers['Content-Disposition'] = 'inline';
       }
+      if (reqUrl.searchParams.get('download') === '1') {
+        headers['Content-Disposition'] = `attachment; filename*=UTF-8''${encodeURIComponent(basename(resolved.target) || 'file')}`;
+      }
       res.writeHead(200, headers);
       createReadStream(resolved.target).pipe(res);
       return;
@@ -8244,7 +9577,7 @@ const server = createServer(async (req, res) => {
       return json(res, 200, result);
     }
 
-    if (live(chat) && !active.has(chat.remote) && !['files', 'dirs', 'tree', 'file', 'file-raw', 'changes', 'commands', 'open-in', 'swarm', 'swarm-member', 'swarm-frame', 'overview', 'artifact', 'artifact-raw', 'subagent', 'context-breakdown', 'messages', 'flags', 'title', 'dispatch'].includes(action)) {
+    if (live(chat) && !active.has(chat.remote) && !['files', 'dirs', 'tree', 'file', 'file-raw', 'changes', 'commands', 'open-in', 'swarm', 'swarm-member', 'swarm-frame', 'overview', 'artifact', 'artifact-raw', 'subagent', 'context-breakdown', 'messages', 'flags', 'title', 'dispatch', 'plan', 'brief-raw', 'child-events'].includes(action)) {
       return json(res, 409, { error: '该会话正在另一个窗口运行。' });
     }
 
@@ -8326,14 +9659,12 @@ const server = createServer(async (req, res) => {
         const resumeTools = restoreActiveToolsFromMeta(resumeTask.userMsg.toolsMeta);
         const resumeText = buildResumePromptText(resumeTask);
         let prompt;
-        const memoryTrace = {};
         try {
-          prompt = await buildPromptForMessage(chat, resumeText, resumeAttachments, resumeTools, memoryTrace);
+          prompt = await buildPromptForMessage(chat, resumeText, resumeAttachments, resumeTools);
         } catch {
           // If an earlier @file reference was moved/deleted meanwhile, fallback without file-ref expansion
-          prompt = await buildPromptForMessage(chat, resumeText.replace(/@\{[^}\n]+\}/g, ''), resumeAttachments, resumeTools, memoryTrace);
+          prompt = await buildPromptForMessage(chat, resumeText.replace(/@\{[^}\n]+\}/g, ''), resumeAttachments, resumeTools);
         }
-        turn.memoryTrace = memoryTrace;
         chat.pending = process.pid;
         delete chat.lastError;
         save(chat, { touchUpdatedAt: true });
@@ -8385,7 +9716,11 @@ const server = createServer(async (req, res) => {
       let cwdFallback = false;
       if (hasArchive) {
         current.archived = data.archived;
-        if (data.archived === true) quarantineSensitiveOnArchive(current);
+        if (data.archived === true) {
+          quarantineSensitiveOnArchive(current);
+          disconnectGeminiBridgeLink(current);
+          ackChildEventsForChild(current.id, current.parentChatId);
+        }
         // When unarchiving, if original folder no longer exists on disk, gracefully restore into default workspace.
         if (data.archived === false) {
           const existsDir = Boolean(current.cwd && statSync(current.cwd, { throwIfNoEntry: false })?.isDirectory());
@@ -8430,9 +9765,18 @@ const server = createServer(async (req, res) => {
         current.topicSummary = deriveTopicSummaryFallback(current);
         current.topicTags = deriveReadableTopicsFallback(current);
       }
+      const wasEphemeral = Boolean(current.ephemeral);
+      if (wasEphemeral && (current.pinned || current.projectPinned || current.archived || current.colorTag)) {
+        delete current.ephemeral;
+      }
       const activeTurn = current.remote ? active.get(current.remote) : null;
       if (activeTurn?.chat && activeTurn.chat.id === current.id) {
-        if (hasArchive) activeTurn.chat.archived = data.archived;
+        if (hasArchive) {
+          activeTurn.chat.archived = data.archived;
+          if (data.archived === true && current.geminiDirect) {
+            activeTurn.chat.geminiDirect = { ...current.geminiDirect };
+          }
+        }
         if (hasPin || (hasProjectPin && data.projectPinned && !hasPin)) activeTurn.chat.pinned = current.pinned;
         if (hasProjectPin) activeTurn.chat.projectPinned = current.projectPinned;
         if (hasColorTag) {
@@ -8451,10 +9795,12 @@ const server = createServer(async (req, res) => {
           activeTurn.chat.cwd = current.cwd;
           activeTurn.chat.managed = current.managed;
         }
+        if (wasEphemeral && !current.ephemeral) delete activeTurn.chat.ephemeral;
       }
       save(current);
       const summary = plain(current, { includeMessages: false });
       broadcast({ type: 'chat_updated', chatId: current.id, chat: summary });
+      if (wasEphemeral && !current.ephemeral) broadcast({ type: 'chats_changed' });
       return json(res, 200, { ...summary, ...(cwdFallback ? { cwdFallback: true } : {}) });
     }
 
@@ -8488,7 +9834,7 @@ const server = createServer(async (req, res) => {
       }
       opened.delete(current.id);
       save(current);
-      if (current.managed) {
+      if (current.managed && !current.ephemeral) {
         try { archiveChat(current); } catch {}
       }
       if (prevManaged && prevCwd) {
@@ -8562,15 +9908,19 @@ const server = createServer(async (req, res) => {
       }
       current.title = title;
       current.customTitle = data.unlockAuto === true ? false : true;
+      const wasEphemeral = Boolean(current.ephemeral);
+      if (wasEphemeral) delete current.ephemeral;
       const activeTurn = current.remote ? active.get(current.remote) : null;
       if (activeTurn?.chat && activeTurn.chat.id === current.id) {
         activeTurn.chat.title = title;
         activeTurn.chat.customTitle = current.customTitle;
         activeTurn.chat.titleHistory = current.titleHistory;
+        if (wasEphemeral) delete activeTurn.chat.ephemeral;
       }
       save(current, { touchUpdatedAt: false });
       try { archiveChat(current); } catch {}
       broadcast({ type: 'chat_updated', chatId: current.id, chat: plain(current, { includeMessages: false }) });
+      if (wasEphemeral) broadcast({ type: 'chats_changed' });
       return json(res, 200, {
         title,
         customTitle: current.customTitle,
@@ -8613,6 +9963,25 @@ const server = createServer(async (req, res) => {
         writeDefaultSelection(chat.selection);
         return json(res, 200, { options: entry.options });
       } finally { entry.busy = false; }
+    }
+
+    if (action === 'gemini-direct') {
+      const data = await body(req);
+      const current = readChat(get.get(chat.id));
+      if (!current) return json(res, 404, { error: '找不到该会话。' });
+      const prev = current.geminiDirect || {};
+      const next = {
+        enabled: typeof data.enabled === 'boolean' ? data.enabled : Boolean(prev.enabled),
+        mode: data.mode === 'task' || data.mode === 'chat' ? data.mode : (prev.mode === 'task' ? 'task' : 'chat'),
+        model: typeof data.model === 'string' ? data.model.trim() : (prev.model || ''),
+        lastTaskId: data.resetTask ? '' : (typeof prev.lastTaskId === 'string' ? prev.lastTaskId : ''),
+        pendingReleaseTaskId: data.clearPending ? '' : (typeof prev.pendingReleaseTaskId === 'string' ? prev.pendingReleaseTaskId : '')
+      };
+      if (data.mode && data.mode !== prev.mode) next.lastTaskId = '';
+      current.geminiDirect = next;
+      save(current, { touchUpdatedAt: false });
+      broadcast({ type: 'chat_updated', chatId: current.id, chat: plain(current, { includeMessages: false }) });
+      return json(res, 200, { ok: true, geminiDirect: next });
     }
 
     if (action === 'send') return await sendTurn(req, res, chat);
@@ -8668,6 +10037,11 @@ const server = createServer(async (req, res) => {
     }
 
     if (action === 'cancel') {
+      const bridgeCtrl = geminiDirectActive.get(chat.id);
+      if (bridgeCtrl) {
+        bridgeCtrl.abort();
+        return json(res, 200, { ok: true });
+      }
       const turn = active.get(chat.remote);
       if (turn && !turn.cancelRequested) {
         turn.cancelRequested = true;
@@ -8729,30 +10103,34 @@ const server = createServer(async (req, res) => {
     }
     if (!code) code = defaultCodeForHttpStatus(statusCode);
     const upstreamCode = error?.rpcCode != null ? `RPC_${error.rpcCode}` : rawErrno;
-    if (!res.headersSent) {
+    const skipIncident = Boolean(error?.skipIncident);
+    if (!res.headersSent && !res.destroyed) {
       json(res, statusCode, {
         error: message,
         code,
         upstreamCode,
         rawDetail: error?.rawDetail || error?.message || ''
       }, {
+        skipIncident,
         stack: error?.stack || '',
         upstreamCode,
         rawDetail: error?.rawDetail || ''
       });
     } else {
-      incidentLogger.recordIncident({
-        severity: 'error',
-        layer: 'server',
-        code,
-        httpStatus: statusCode,
-        upstreamCode,
-        requestId: res.__reqMeta?.requestId || null,
-        message,
-        rawDetail: error?.rawDetail || '',
-        stack: error?.stack || '',
-        context: { method: res.__reqMeta?.method, route: res.__reqMeta?.path, headersSent: true }
-      });
+      if (!skipIncident) {
+        incidentLogger.recordIncident({
+          severity: 'error',
+          layer: 'server',
+          code,
+          httpStatus: statusCode,
+          upstreamCode,
+          requestId: res.__reqMeta?.requestId || null,
+          message,
+          rawDetail: error?.rawDetail || '',
+          stack: error?.stack || '',
+          context: { method: res.__reqMeta?.method, route: res.__reqMeta?.path, headersSent: true }
+        });
+      }
       if (!res.writableEnded) res.end();
     }
   }

@@ -164,6 +164,7 @@
 
       <div class="compose-area">
         <button type="button" id="scroll-bottom-btn" class="scroll-bottom-btn" hidden title="回到底部" aria-label="回到底部"></button>
+        <div id="thread-plan-dock" class="thread-plan-dock" hidden></div>
         <div id="todo-dock" class="todo-dock" hidden></div>
         <div id="approval-dock" class="approval-dock" hidden></div>
         <div id="question-dock" class="question-dock" hidden></div>
@@ -184,10 +185,17 @@
         <div id="queue-dock" class="queue-dock" hidden></div>
 
         <form id="compose" class="composer-card">
+          <div id="composer-drop-hint" class="composer-drop-hint" hidden aria-live="polite">
+            <span class="composer-drop-pill">
+              <span id="composer-drop-hint-icon" class="composer-drop-hint-icon"></span>
+              <span id="composer-drop-hint-text" class="composer-drop-hint-text"></span>
+            </span>
+          </div>
           <div id="ref-results" class="popup-menu" hidden aria-label="引用或命令候选"></div>
           <div id="active-tools" class="active-tools-rail" hidden></div>
           <div id="attached" class="attachment-rail" hidden></div>
           <div class="composer-editor-wrap">
+            <div id="voice-input-mirror" class="voice-input-mirror" aria-hidden="true"></div>
             <textarea id="input" placeholder="发消息，输入 / 命令或 @ 引用…" rows="1" maxlength="180000"></textarea>
           </div>
           <div class="composer-controls">
@@ -209,6 +217,10 @@
                 <span id="perm-icon" class="chip-icon"></span>
                 <span id="perm-label" class="chip-label">Turbo</span>
                 <span id="perm-chev" class="chip-chev"></span>
+              </button>
+              <button type="button" id="gemini-direct-chip" class="chip-trigger gemini-direct-chip" aria-pressed="false" title="开启后本对话直接调用本机 Gemini 桌面端算力（消耗 Gemini 独立额度，不扣 Antigravity 额度）">
+                <span id="gemini-direct-icon" class="chip-icon"></span>
+                <span id="gemini-direct-label" class="chip-label">Gemini 桌面端</span>
               </button>
               <button type="button" id="plan-chip" class="plan-chip" hidden title="点击退出规划模式">
                 <span id="plan-chip-icon" class="plan-chip-glyph"></span>
@@ -297,7 +309,7 @@
           <div class="settings-brand-row">
             <h2 id="settings-title">设置</h2>
             <span id="settings-version-wrap" class="settings-version-wrap" tabindex="0" aria-label="当前版本与更新说明">
-              <span id="settings-version-pill" class="settings-version-pill">v3.0.0</span>
+              <span id="settings-version-pill" class="settings-version-pill">v3.1.0</span>
               <div id="settings-version-popover" class="settings-version-popover" role="tooltip"></div>
             </span>
           </div>
@@ -401,6 +413,18 @@
         <span class="dialog-actions-spacer"></span>
         <button type="button" id="close-topics" class="pill-btn">取消</button>
         <button type="submit" class="pill-btn is-primary">保存</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="partition-dialog" class="modal-dialog modal-sm" aria-labelledby="partition-dialog-title">
+    <form id="partition-form" class="small-dialog">
+      <h2 id="partition-dialog-title">新建分区</h2>
+      <label for="partition-name-input">分区名称（用于归类项目文件夹或对话）</label>
+      <input id="partition-name-input" maxlength="40" placeholder="例如：客户项目、个人研发、灵感收集" required>
+      <div class="dialog-actions">
+        <button type="button" id="close-partition" class="pill-btn">取消</button>
+        <button type="submit" id="submit-partition" class="pill-btn is-primary">创建分区</button>
       </div>
     </form>
   </dialog>
@@ -529,6 +553,7 @@
         </div>
         <div class="lightbox-actions">
           <button type="button" id="lightbox-zoom" class="lightbox-tool-btn" title="切换缩放 (100% / 适应窗口)" aria-label="切换缩放"></button>
+          <button type="button" id="lightbox-copy" class="lightbox-tool-btn" title="复制图片" aria-label="复制图片"></button>
           <button type="button" id="lightbox-download" class="lightbox-tool-btn" title="下载原图" aria-label="下载原图" hidden></button>
           <button type="button" id="close-lightbox" class="lightbox-tool-btn is-close" title="关闭预览 (Esc)" aria-label="关闭图片预览"></button>
         </div>
@@ -539,6 +564,7 @@
         <button type="button" id="lightbox-next" class="lightbox-nav-btn is-next" aria-label="下一张" hidden></button>
       </div>
     </div>
+    <div id="lightbox-context-menu" class="popover-menu session-menu" hidden></div>
   </dialog>
 
   <dialog id="global-search-dialog" class="gsearch-dialog" aria-label="全局对话检索">

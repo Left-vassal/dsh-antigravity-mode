@@ -9,7 +9,10 @@ import {
 } from '../speech/postprocess.mjs';
 import {
   extractCompletedSpeechClauses,
-  extractUnrefinedTail
+  extractUnrefinedTail,
+  computeMinimalTextEdits,
+  segmentSpeechArrivalRanges,
+  mapVisualSpansAcrossEdits
 } from '../web/speech-patch.js';
 
 test('screenshot transcript: fixes tken->token, strips fillers, preserves questions', () => {
@@ -203,4 +206,98 @@ test('expanded tech terms & custom vocab hot-reload fixes', () => {
   });
   assert.deepEqual(sanitized.terms, ['Agent', 'Token']);
   assert.deepEqual(sanitized.fixes, { '托肯': 'token' });
+});
+
+function applyEditHunks(text, hunks) {
+  let out = text;
+  for (let i = hunks.length - 1; i >= 0; i--) {
+    const h = hunks[i];
+    out = out.slice(0, h.oldStart) + h.text + out.slice(h.oldEnd);
+  }
+  return out;
+}
+
+test('computeMinimalTextEdits: patches only corrected word without wiping trailing text', () => {
+  const shown = '我给你看下第三个字这里好像有点问题啊';
+  const revised = '我给你查下第三个字这里好像有点问题啊';
+  const d1 = computeMinimalTextEdits(shown, revised);
+  assert.equal(d1.hasInPlaceEdits, true);
+  assert.equal(d1.isPureAppend, false);
+  assert.equal(d1.hunks.length, 1);
+  assert.deepEqual(
+    { oldStart: d1.hunks[0].oldStart, oldEnd: d1.hunks[0].oldEnd, text: d1.hunks[0].text, kind: d1.hunks[0].kind },
+    { oldStart: 3, oldEnd: 4, text: '查', kind: 'replace' }
+  );
+  assert.equal(applyEditHunks(shown, d1.hunks), revised);
+
+  // Simultaneous mid-sentence fix + tail append keeps the middle body untouched
+  const revisedWithAppend = '我给你查下第三个字这里好像有点问题啊然后我们再测';
+  const d2 = computeMinimalTextEdits(shown, revisedWithAppend);
+  assert.equal(d2.hasInPlaceEdits, true);
+  assert.equal(d2.hunks.length, 2);
+  assert.equal(d2.hunks[0].kind, 'replace');
+  assert.equal(d2.hunks[0].text, '查');
+  assert.equal(d2.hunks[1].kind, 'append');
+  assert.equal(d2.hunks[1].text, '然后我们再测');
+  assert.equal(applyEditHunks(shown, d2.hunks), revisedWithAppend);
+});
+
+test('computeMinimalTextEdits: handles mixed CN/EN edits, deletions, pure append, and large fallback', () => {
+  const cases = [
+    ['使用tken查一下命中换存', '使用token查一下命中缓存'],
+    ['这个呃问题啊需要优化', '这个问题需要优化'],
+    ['', '你好世界'],
+    ['你好', '你好世界，今天不错！'],
+    ['voice.js', 'voice.ts'],
+    ['我说A B C D', '我说A X B C Y'],
+    // Large (>120 token diffs) fallback verification
+    [
+      Array.from({ length: 160 }, (_, i) => `词${i}`).join(' '),
+      Array.from({ length: 160 }, (_, i) => `新${i}`).join(' ')
+    ]
+  ];
+  for (const [a, b] of cases) {
+    const res = computeMinimalTextEdits(a, b);
+    assert.equal(applyEditHunks(a, res.hunks), b);
+  }
+  assert.equal(computeMinimalTextEdits('同一句话', '同一句话').hunks.length, 0);
+  const pureAppend = computeMinimalTextEdits('你好', '你好世界');
+  assert.equal(pureAppend.isPureAppend, true);
+  assert.equal(pureAppend.hasInPlaceEdits, false);
+});
+
+test('segmentSpeechArrivalRanges & mapVisualSpansAcrossEdits: ChatGPT-style word arrival & non-overlapping spans', () => {
+  const words = segmentSpeechArrivalRanges('语音识别，hello world！');
+  assert.ok(words.length >= 4);
+  assert.equal(words[0].delay, 0);
+  assert.ok(words.every((w, i) => i === 0 || w.delay >= words[i - 1].delay));
+  assert.ok(words.every(w => w.delay <= 150));
+
+  const t0 = 1000;
+  const firstDiff = computeMinimalTextEdits('', '我给你看下这个问题');
+  let spans = mapVisualSpansAcrossEdits([], firstDiff.hunks, '我给你看下这个问题', 0, t0);
+  assert.ok(spans.length >= 3);
+  assert.ok(spans.every(s => s.kind === 'arrival'));
+
+  // At t0 + 180ms: char 3 changes "看"->"查" AND "，然后测试" arrives at tail.
+  // Surviving arrival spans after char 4 must shift cleanly without restarting,
+  // "查" gets kind='corrected', and tail gets kind='arrival'.
+  const prevText = '我给你看下这个问题';
+  const nextText = '我给你查下这个问题，然后测试';
+  const secondDiff = computeMinimalTextEdits(prevText, nextText);
+  spans = mapVisualSpansAcrossEdits(spans, secondDiff.hunks, nextText, 0, t0 + 180);
+
+  for (let i = 1; i < spans.length; i++) {
+    assert.ok(spans[i].start >= spans[i - 1].end, 'visual spans must never overlap');
+  }
+  const corrected = spans.filter(s => s.kind === 'corrected');
+  assert.ok(corrected.length >= 1);
+  assert.ok(corrected.some(s => nextText.slice(s.start, s.end).includes('查')));
+  const tailArrivals = spans.filter(s => s.kind === 'arrival' && s.startedAt === t0 + 180);
+  assert.ok(tailArrivals.length >= 1);
+  assert.ok(tailArrivals.every(s => s.start >= 9));
+
+  // After maxLifetimeMs, all spans expire cleanly
+  const expired = mapVisualSpansAcrossEdits(spans, [], nextText, 0, t0 + 2000);
+  assert.equal(expired.length, 0);
 });

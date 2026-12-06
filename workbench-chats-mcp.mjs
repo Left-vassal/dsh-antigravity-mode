@@ -12,11 +12,33 @@
  */
 import { createInterface } from 'node:readline';
 import { WORKBENCH_VERSION } from './config.mjs';
+import {
+  foldThreadListResult,
+  foldThreadReadResult,
+  serializeToolResult
+} from './mcp-scratch.mjs';
+import {
+  ChildThreadValidationError,
+  isNoOpAckMessage,
+  isSensitiveFilePath,
+  normalizeAutonomyMode,
+  summarizeThreadPlan,
+  validateFollowupKind,
+  validateOpeningText
+} from './child-thread-runtime.mjs';
 
 const API_URL = String(process.env.WORKBENCH_API_URL || '').replace(/\/+$/, '');
 const API_KEY = String(process.env.WORKBENCH_API_KEY || '');
 const CURRENT_CHAT_ID = String(process.env.WORKBENCH_CHAT_ID || '');
 const CURRENT_CHAT_CWD = String(process.env.WORKBENCH_CHAT_CWD || '');
+const CHAT_ROLE = String(process.env.WORKBENCH_CHAT_ROLE || '').trim().toLowerCase();
+const CURATION_TOOL_NAMES = new Set([
+  'list_pending_memory_threads',
+  'list_memory_cards',
+  'save_memory_card',
+  'preview_memory_curation',
+  'apply_memory_curation'
+]);
 
 function writeMessage(msg) {
   process.stdout.write(JSON.stringify(msg) + '\n');
@@ -73,7 +95,8 @@ function formatThreadSummary(c) {
     isCurrent: c.id === CURRENT_CHAT_ID,
     ...(c.createdBy ? { createdBy: c.createdBy } : {}),
     ...(c.parentChatId ? { parentChatId: c.parentChatId } : {}),
-    ...(c.parentChatTitle ? { parentChatTitle: c.parentChatTitle } : {})
+    ...(c.parentChatTitle ? { parentChatTitle: c.parentChatTitle } : {}),
+    ...(c.threadPlan ? { threadPlan: summarizeThreadPlan(c.threadPlan) } : {})
   };
 }
 
@@ -139,6 +162,10 @@ const TOOLS = [
         includeToolCalls: {
           type: 'boolean',
           description: '可选，是否附带工具调用摘要，默认 false。'
+        },
+        cleanReplies: {
+          type: 'boolean',
+          description: '可选，为 true 时剥离 AI 回复末尾无意义的纯客套邀约（如“如果你需要我还可以帮你……”），保留代码与真实追问。'
         }
       }
     }
@@ -146,9 +173,8 @@ const TOOLS = [
   {
     name: 'send_message_to_thread',
     description:
-      '向另一个已有对话发送消息并触发对方执行。' +
-      '目标空闲时立即启动运行；目标忙碌时自动进入其消息队列；目标若处于已归档状态，默认会自动取消归档移回活跃列表。' +
-      '用户明确要求或在多任务协作中有必要时可直接调用，无需额外请示。',
+      '向另一个已有对话发送简短自然的跟进消息并触发对方执行（正文限 1,200 字以内，长背景材料放进 brief）。' +
+      '禁发“收到/正在处理”等纯确认回执；若任务已偏离成全新独立课题请改用 create_thread（设 followupKind="new_task" 会被提醒分流）。',
     inputSchema: {
       type: 'object',
       required: ['threadId', 'message'],
@@ -159,7 +185,25 @@ const TOOLS = [
         },
         message: {
           type: 'string',
-          description: '要发送给目标对话的消息内容。'
+          description: '要发送给目标对话的简短正文（限 1,200 字以内）。'
+        },
+        followupKind: {
+          type: 'string',
+          enum: ['context', 'new_task'],
+          description: '默认 context（延续或纠偏当前任务）；若已变成独立新专题应另开子对话（传 new_task 会拦截并提示使用 create_thread）。'
+        },
+        idempotencyKey: {
+          type: 'string',
+          description: '可选，稳定幂等键（防止网络或工具重试时重复投递同一条消息）。'
+        },
+        brief: {
+          type: 'string',
+          description: '可选，超长参考资料或原话片段；系统会无损存为本地 brief.md 并自动挂载给目标对话，绝不截断。'
+        },
+        references: {
+          type: 'array',
+          items: { type: 'string' },
+          description: '可选，提供给目标对话查看的文件或目录路径列表。'
         },
         mode: {
           type: 'string',
@@ -184,7 +228,8 @@ const TOOLS = [
   {
     name: 'create_thread',
     description:
-      '在指定项目目录（默认当前对话所在目录）下创建一个新对话，可选指定标题并立即发送首条消息启动任务。',
+      '创建一个独立推进的自规划子对话。严禁一次性往 initialMessage 倾倒几千字长步骤流水账（开场白限 1,000 字以内）：' +
+      '只需用几句话说清「核心目标、关键红线、第一步方向」，把拆解规划权交给子对话自己；长资料请放入 brief（系统无损存为 brief.md）。',
     inputSchema: {
       type: 'object',
       properties: {
@@ -198,11 +243,145 @@ const TOOLS = [
         },
         initialMessage: {
           type: 'string',
-          description: '可选首条消息；提供后将立即在后台触发该新对话执行。'
+          description: '简短的任务开场白（限 1,000 字以内；超长将被拦截）。默认触发子对话先做只读摸底并自主制定 2–5 个执行阶段。'
+        },
+        brief: {
+          type: 'string',
+          description: '可选，长背景资料、用户原话或详细规格说明（无字数限制，自动无损落盘为本地 brief.md 供子对话随时读取）。'
+        },
+        constraints: {
+          type: 'array',
+          items: { type: 'string' },
+          description: '可选，最多 6 条关键红线约束（简短条款）。'
+        },
+        references: {
+          type: 'array',
+          items: { type: 'string' },
+          description: '可选，推荐子对话先阅读的文件或目录路径列表。'
+        },
+        mode: {
+          type: 'string',
+          enum: ['phased_auto', 'plan_first', 'quick'],
+          description: '推进模式：phased_auto（默认，自主规划后分阶段推进，遇发布/配图等检查点自动停下验收）、plan_first（先出计划等你确认再动）、quick（单轮轻问答，不启用阶段计划）。'
+        },
+        idempotencyKey: {
+          type: 'string',
+          description: '可选，稳定幂等键（防止重试时重复创建两个一模一样的子对话）。'
         },
         waitForReply: {
           type: 'boolean',
           description: '提供 initialMessage 时，是否等待其首次回复完成，默认 false。'
+        },
+        timeoutSeconds: {
+          type: 'number',
+          description: 'waitForReply 为 true 时的最长等待秒数，默认 120，最大 300。'
+        }
+      }
+    }
+  },
+  {
+    name: 'set_thread_plan',
+    description:
+      '由子对话自己调用，登记或动态修订自己的 2–5 个执行阶段（首次摸底后规划，或收到用户新想法/纠偏时改后续计划；已完成的阶段会自动保留）。' +
+      '涉及对外发布（建仓/推送/发版/部署）或视觉/受众文案定稿（配图/官网/首页文案）的阶段请设置 checkpoint: true。展示给用户的标题/目标/等待原因须用成熟大白话，禁放代码变量名或文件路径。',
+    inputSchema: {
+      type: 'object',
+      required: ['phases'],
+      properties: {
+        threadId: {
+          type: 'string',
+          description: '目标对话 ID（默认 "current" 表示当前对话）。'
+        },
+        goal: {
+          type: 'string',
+          description: '可选，精炼后的总目标描述（用通俗大白话说明要达成什么结果与好处）。'
+        },
+        phases: {
+          type: 'array',
+          description: '执行阶段列表（1–6 项），每阶段只聚焦做一件事。',
+          items: {
+            type: 'object',
+            required: ['title', 'goal'],
+            properties: {
+              id: { type: 'string', description: '可选阶段 ID（如 P1、P2）。' },
+              title: { type: 'string', description: '简短阶段标题（直接给用户看的人话，≤80字，禁写代码变量或路径）。' },
+              goal: { type: 'string', description: '本阶段要完成的具体交付（直接给用户看，用成熟大白话写清做什么与好处，≤400字，禁写代码变量与状态码）。' },
+              verify: { type: 'string', description: '可选，本阶段自检/验收标准。' },
+              checkpoint: { type: 'boolean', description: '是否为检查点（完成后暂停等待用户或父对话验收/拍板）。' },
+              checkpointReason: { type: 'string', description: '可选，停在检查点时展示给用户的提示原因（用成熟人话直接说清要用户看什么、拍板什么）。' }
+            }
+          }
+        },
+        replaceAll: {
+          type: 'boolean',
+          description: '默认 false（保留已完成阶段，只更新或追加后续阶段）；传 true 可全量重置。'
+        }
+      }
+    }
+  },
+  {
+    name: 'complete_thread_phase',
+    description:
+      '子对话在完成并自检当前专注阶段后调用，登记阶段成果摘要。工作台会根据阶段是否属于检查点，决定自动切入下一干净阶段或暂停等待用户检视。',
+    inputSchema: {
+      type: 'object',
+      required: ['summary'],
+      properties: {
+        threadId: {
+          type: 'string',
+          description: '目标对话 ID（默认 "current" 表示当前对话）。'
+        },
+        phaseId: {
+          type: 'string',
+          description: '可选，要完成的阶段 ID（默认当前正在进行的阶段）。'
+        },
+        summary: {
+          type: 'string',
+          description: '本阶段成果摘要（直接展示在用户界面卡片上，必填）：用 1–2 句成熟简练的大白话（5 岁能懂）讲清解决了什么、带来什么实际好处；严禁写入代码变量名、英文状态字段或文件路径（路径只放 artifacts）。'
+        },
+        artifacts: {
+          type: 'array',
+          items: { type: 'string' },
+          description: '可选，本阶段产出或修改的关键文件路径/链接列表。'
+        },
+        needsReview: {
+          type: 'boolean',
+          description: '即使不是预设检查点，如果发现关键分歧、跑偏风险或值得人先看效果拍板，传 true 暂停等待验收。'
+        },
+        reviewNote: {
+          type: 'string',
+          description: '可选，暂停等待验收时显示给用户的说明（用成熟人话直接说清要用户看什么、拍板什么，禁放代码变量名）。'
+        }
+      }
+    }
+  },
+  {
+    name: 'list_child_events',
+    description:
+      '静默巡检当前对话派发的全部 AI 子对话最新状态事件（到达检查点待验收、已完成、异常失败、收到新反馈暂停），绝不向用户聊天刷屏；查看处理后可传 ackEventIds 或 ackAll=true 消号。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        threadId: {
+          type: 'string',
+          description: '父对话 ID（默认 "current" 表示当前对话）。'
+        },
+        includeAcked: {
+          type: 'boolean',
+          description: '是否包含已消号确认的历史事件，默认 false（仅看未处理事件）。'
+        },
+        limit: {
+          type: 'number',
+          description: '最多返回条数，默认 20，最大 100。'
+        },
+        ackEventIds: {
+          type: 'array',
+          items: { type: 'string' },
+          description: '可选，要顺便标记为已处理消号的事件 ID 列表。'
+        },
+        ackAll: {
+          type: 'boolean',
+          description: '可选，为 true 时将当前父对话名下全部未处理事件一键消号。'
         }
       }
     }
@@ -466,9 +645,11 @@ async function handleReadThread(args = {}) {
   if (args.tail === false) qs.set('tail', '0');
   if (args.offset !== undefined) qs.set('offset', String(args.offset));
   if (args.includeToolCalls === true) qs.set('includeToolCalls', '1');
+  if (args.cleanReplies === true) qs.set('cleanReplies', '1');
   const res = await apiRequest(`/api/chats/${encodeURIComponent(threadId)}/messages?${qs.toString()}`);
   return {
     thread: formatThreadSummary(res.chat || { id: threadId }),
+    threadPlan: res.threadPlan || res.chat?.threadPlan || null,
     totalMessages: res.totalMessages,
     offset: res.offset,
     limit: res.limit,
@@ -478,19 +659,42 @@ async function handleReadThread(args = {}) {
   };
 }
 
+function assertSafeReferences(references) {
+  if (!Array.isArray(references)) return;
+  const blocked = references.map((r) => String(r ?? '').trim()).filter((r) => r && isSensitiveFilePath(r));
+  if (blocked.length) {
+    throw new ChildThreadValidationError(
+      'SENSITIVE_REFERENCE_BLOCKED',
+      `引用列表中包含敏感凭证或私钥文件路径，已拦截：${blocked.join('、')}`
+    );
+  }
+}
+
 async function handleSendMessageToThread(args = {}) {
   const threadId = resolveThreadId(args.threadId);
-  const message = String(args.message || '').trim();
+  const followupKind = validateFollowupKind(args.followupKind);
+  const message = validateOpeningText(args.message, { isFirstTurn: false });
   if (!threadId) throw new Error('请提供有效的 threadId。');
-  if (!message) throw new Error('请提供要发送的 message 内容。');
   if (threadId === CURRENT_CHAT_ID) {
     throw new Error('不能给当前对话自身发送跨对话消息。');
   }
+  if (!String(args.brief || '').trim() && !(Array.isArray(args.references) && args.references.length) && isNoOpAckMessage(message)) {
+    throw new ChildThreadValidationError(
+      'NOOP_ACK_BLOCKED',
+      '禁止向其他对话发送“收到/正在处理”等纯确认回执，以免引发无意义循环；仅在需要对方继续行动或交付成果时发送具体内容。'
+    );
+  }
+  assertSafeReferences(args.references);
   const timeoutMs = Math.max(1000, Math.min(300000, (Number(args.timeoutSeconds) || 120) * 1000));
+  const idempotencyKey = String(args.idempotencyKey || '').trim() || undefined;
   return await apiRequest(`/api/chats/${encodeURIComponent(threadId)}/dispatch`, {
     method: 'POST',
     body: {
       text: message,
+      followupKind,
+      ...(idempotencyKey ? { idempotencyKey } : {}),
+      ...(args.brief !== undefined ? { brief: String(args.brief || '') } : {}),
+      ...(Array.isArray(args.references) ? { references: args.references } : {}),
       fromChatId: CURRENT_CHAT_ID || undefined,
       mode: args.mode === 'queue' ? 'queue' : 'auto',
       unarchiveIfNeeded: args.unarchiveIfNeeded !== false,
@@ -503,29 +707,45 @@ async function handleSendMessageToThread(args = {}) {
 async function handleCreateThread(args = {}) {
   const cwd = String(args.cwd || '').trim() || CURRENT_CHAT_CWD || undefined;
   const title = String(args.title || '').trim() || undefined;
+  const initialMessageRaw = String(args.initialMessage || '').trim();
+  const initialMessage = initialMessageRaw
+    ? validateOpeningText(initialMessageRaw, { isFirstTurn: true })
+    : '';
+  assertSafeReferences(args.references);
+  const mode = normalizeAutonomyMode(args.mode);
+  const idempotencyKey = String(args.idempotencyKey || '').trim() || undefined;
   const created = await apiRequest('/api/chats', {
     method: 'POST',
     body: {
       cwd,
       title,
       createdBy: 'ai',
-      parentChatId: CURRENT_CHAT_ID || undefined
+      parentChatId: CURRENT_CHAT_ID || undefined,
+      threadMode: mode,
+      ...(idempotencyKey ? { idempotencyKey } : {})
     }
   });
-  const initialMessage = String(args.initialMessage || '').trim();
-  if (!initialMessage) {
+  if (!initialMessage || created.reused === true) {
     return {
       ok: true,
+      ...(created.reused ? { reused: true } : {}),
       thread: formatThreadSummary(created)
     };
   }
+  const timeoutMs = Math.max(1000, Math.min(300000, (Number(args.timeoutSeconds) || 120) * 1000));
   const dispatched = await apiRequest(`/api/chats/${encodeURIComponent(created.id)}/dispatch`, {
     method: 'POST',
     body: {
       text: initialMessage,
+      ...(idempotencyKey ? { idempotencyKey: `${idempotencyKey}:init` } : {}),
+      ...(args.brief !== undefined ? { brief: String(args.brief || '') } : {}),
+      ...(Array.isArray(args.constraints) ? { constraints: args.constraints } : {}),
+      ...(Array.isArray(args.references) ? { references: args.references } : {}),
+      threadMode: mode,
       fromChatId: CURRENT_CHAT_ID || undefined,
       mode: 'auto',
-      waitForReply: args.waitForReply === true
+      waitForReply: args.waitForReply === true,
+      timeoutMs
     }
   });
   return {
@@ -533,6 +753,59 @@ async function handleCreateThread(args = {}) {
     thread: formatThreadSummary(created),
     dispatch: dispatched
   };
+}
+
+async function handleListChildEvents(args = {}) {
+  const threadId = resolveThreadId(args.threadId || 'current');
+  if (!threadId) throw new Error('请提供有效的 threadId。');
+  let ackResult = null;
+  if (args.ackAll === true || (Array.isArray(args.ackEventIds) && args.ackEventIds.length)) {
+    ackResult = await apiRequest(`/api/chats/${encodeURIComponent(threadId)}/child-events`, {
+      method: 'POST',
+      body: {
+        action: 'ack',
+        ...(args.ackAll === true ? { all: true } : { eventIds: args.ackEventIds })
+      }
+    });
+  }
+  const qs = new URLSearchParams();
+  if (args.includeAcked === true) qs.set('includeAcked', '1');
+  if (args.limit !== undefined) qs.set('limit', String(args.limit));
+  const res = await apiRequest(`/api/chats/${encodeURIComponent(threadId)}/child-events?${qs.toString()}`);
+  return {
+    ...res,
+    ...(ackResult ? { acked: ackResult } : {})
+  };
+}
+
+async function handleSetThreadPlan(args = {}) {
+  const threadId = resolveThreadId(args.threadId || 'current');
+  if (!threadId) throw new Error('请提供有效的 threadId。');
+  return await apiRequest(`/api/chats/${encodeURIComponent(threadId)}/plan`, {
+    method: 'POST',
+    body: {
+      action: 'set',
+      goal: args.goal,
+      phases: args.phases,
+      replaceAll: args.replaceAll === true
+    }
+  });
+}
+
+async function handleCompleteThreadPhase(args = {}) {
+  const threadId = resolveThreadId(args.threadId || 'current');
+  if (!threadId) throw new Error('请提供有效的 threadId。');
+  return await apiRequest(`/api/chats/${encodeURIComponent(threadId)}/plan`, {
+    method: 'POST',
+    body: {
+      action: 'complete_phase',
+      phaseId: args.phaseId,
+      summary: args.summary,
+      artifacts: args.artifacts,
+      needsReview: args.needsReview === true,
+      reviewNote: args.reviewNote
+    }
+  });
 }
 
 async function handleSetArchived(args = {}, archived) {
@@ -606,6 +879,7 @@ async function handleRerouteMistakenTurn(args = {}) {
     method: 'POST',
     body: {
       text: message,
+      reroute: true,
       fromChatId: CURRENT_CHAT_ID || undefined,
       mode: 'auto',
       unarchiveIfNeeded: args.unarchiveTarget !== false
@@ -686,12 +960,25 @@ async function handleApplyMemoryCuration(args = {}) {
   });
 }
 
+function getVisibleTools(role = CHAT_ROLE) {
+  if (role === 'normal') {
+    return TOOLS.filter((t) => !CURATION_TOOL_NAMES.has(t.name));
+  }
+  return TOOLS;
+}
+
 async function callTool(name, args) {
+  if (CHAT_ROLE === 'normal' && CURATION_TOOL_NAMES.has(name)) {
+    throw new Error('普通对话不开放记忆卡片与规则整理工具；请专注完成当前任务交付。');
+  }
   switch (name) {
-    case 'list_threads': return await handleListThreads(args);
-    case 'read_thread': return await handleReadThread(args);
+    case 'list_threads': return foldThreadListResult(await handleListThreads(args));
+    case 'read_thread': return foldThreadReadResult(await handleReadThread(args));
     case 'send_message_to_thread': return await handleSendMessageToThread(args);
     case 'create_thread': return await handleCreateThread(args);
+    case 'set_thread_plan': return await handleSetThreadPlan(args);
+    case 'complete_thread_phase': return await handleCompleteThreadPhase(args);
+    case 'list_child_events': return await handleListChildEvents(args);
     case 'archive_thread': return await handleSetArchived(args, true);
     case 'unarchive_thread': return await handleSetArchived(args, false);
     case 'update_thread': return await handleUpdateThread(args);
@@ -725,7 +1012,7 @@ async function handleRequest(msg) {
     return hasId ? sendResult(id, {}) : undefined;
   }
   if (method === 'tools/list') {
-    return sendResult(id, { tools: TOOLS });
+    return sendResult(id, { tools: getVisibleTools() });
   }
   if (method === 'tools/call') {
     const toolName = String(params?.name || '');
@@ -733,7 +1020,7 @@ async function handleRequest(msg) {
     try {
       const result = await callTool(toolName, toolArgs);
       return sendResult(id, {
-        content: [{ type: 'text', text: JSON.stringify(result, null, 2) }]
+        content: [{ type: 'text', text: serializeToolResult(result) }]
       });
     } catch (err) {
       return sendResult(id, {
