@@ -1,0 +1,107 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1120 350" width="1120" height="350" role="img" aria-label="开发试错与避坑全景图">
+  <defs>
+    <linearGradient id="lBg" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#0b1020"/>
+      <stop offset="100%" stop-color="#11182c"/>
+    </linearGradient>
+    <linearGradient id="cBg" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#151f38"/>
+      <stop offset="100%" stop-color="#0f172a"/>
+    </linearGradient>
+  </defs>
+
+  <rect x="0" y="0" width="1120" height="350" rx="18" fill="url(#lBg)" stroke="#1e293b" stroke-width="1.5"/>
+
+  <!-- Header -->
+  <text x="32" y="40" fill="#f8fafc" font-family="-apple-system, BlinkMacSystemFont, 'PingFang SC', sans-serif" font-size="18" font-weight="700">开发试错与避坑地图：做减法、修深坑、给二开指方向</text>
+  <text x="1088" y="40" text-anchor="end" fill="#94a3b8" font-family="-apple-system, BlinkMacSystemFont, 'PingFang SC', sans-serif" font-size="12.5">完整细节见 LESSONS_LEARNED.md</text>
+
+  <!-- Column 1: Dropped -->
+  <g transform="translate(32, 62)">
+    <rect width="332" height="258" rx="14" fill="url(#cBg)" stroke="#f59e0b" stroke-opacity="0.45" stroke-width="1.5"/>
+    <rect x="18" y="18" width="116" height="24" rx="12" fill="#f59e0b" fill-opacity="0.16"/>
+    <text x="30" y="34" fill="#fbbf24" font-family="-apple-system, BlinkMacSystemFont, 'PingFang SC', sans-serif" font-size="12" font-weight="700">主动砍掉的 4 件事</text>
+
+    <g transform="translate(18, 56)" font-family="-apple-system, BlinkMacSystemFont, 'PingFang SC', sans-serif">
+      <rect width="296" height="40" rx="9" fill="#0b1222" stroke="#334155"/>
+      <text x="12" y="17" fill="#fde68a" font-size="12.5" font-weight="700">1. 砍掉 3D/4D 立体舞台</text>
+      <text x="12" y="33" fill="#94a3b8" font-size="11">易眩晕耗电 → 回归 3 秒看懂平面图</text>
+
+      <rect y="48" width="296" height="40" rx="9" fill="#0b1222" stroke="#334155"/>
+      <text x="12" y="65" fill="#fde68a" font-size="12.5" font-weight="700">2. 砍掉果冻晃动与彩虹光圈</text>
+      <text x="12" y="81" fill="#94a3b8" font-size="11">久看眼累 → 回归克制毛玻璃</text>
+
+      <rect y="96" width="296" height="40" rx="9" fill="#0b1222" stroke="#334155"/>
+      <text x="12" y="113" fill="#fde68a" font-size="12.5" font-weight="700">3. 砍掉满屏追踪按钮与死板栏目</text>
+      <text x="12" y="129" fill="#94a3b8" font-size="11">减少干扰 → 让 AI 自然说人话</text>
+
+      <rect y="144" width="296" height="40" rx="9" fill="#0b1222" stroke="#334155"/>
+      <text x="12" y="161" fill="#fde68a" font-size="12.5" font-weight="700">4. 放弃纯代码画车与弹窗切场</text>
+      <text x="12" y="177" fill="#94a3b8" font-size="11">换 AI 四方向车队 + 60fps 实景静默回收</text>
+    </g>
+  </g>
+
+  <!-- Arrow 1 -->
+  <g stroke="#38bdf8" stroke-width="2" fill="none" opacity="0.75">
+    <line x1="372" y1="191" x2="394" y2="191"/>
+    <polyline points="388,185 395,191 388,197"/>
+  </g>
+
+  <!-- Column 2: Fixed Pitfalls -->
+  <g transform="translate(402, 62)">
+    <rect width="340" height="258" rx="14" fill="url(#cBg)" stroke="#38bdf8" stroke-opacity="0.45" stroke-width="1.5"/>
+    <rect x="18" y="18" width="128" height="24" rx="12" fill="#38bdf8" fill-opacity="0.16"/>
+    <text x="30" y="34" fill="#7dd3fc" font-family="-apple-system, BlinkMacSystemFont, 'PingFang SC', sans-serif" font-size="12" font-weight="700">踩过并修好的深坑</text>
+
+    <g transform="translate(18, 56)" font-family="-apple-system, BlinkMacSystemFont, 'PingFang SC', sans-serif" font-size="12">
+      <rect width="304" height="27" rx="7" fill="#0b1222" stroke="#334155"/>
+      <text x="12" y="18" fill="#e2e8f0">• 工具吐出几万字 → <tspan fill="#38bdf8" font-weight="700">自动落盘留首尾预览</tspan></text>
+
+      <rect y="32" width="304" height="27" rx="7" fill="#0b1222" stroke="#334155"/>
+      <text x="12" y="50" fill="#e2e8f0">• 记忆太勤快添乱 → <tspan fill="#38bdf8" font-weight="700">收紧门槛 + 工具隔离</tspan></text>
+
+      <rect y="64" width="304" height="27" rx="7" fill="#0b1222" stroke="#334155"/>
+      <text x="12" y="82" fill="#e2e8f0">• 对话越攒越卡 → <tspan fill="#38bdf8" font-weight="700">差异补丁 + zstd 省 96%</tspan></text>
+
+      <rect y="96" width="304" height="27" rx="7" fill="#0b1222" stroke="#334155"/>
+      <text x="12" y="114" fill="#e2e8f0">• 玻璃闪烁 / 巨型箭头 → <tspan fill="#38bdf8" font-weight="700">隔离层 + 锁像素</tspan></text>
+
+      <rect y="128" width="304" height="27" rx="7" fill="#0b1222" stroke="#334155"/>
+      <text x="12" y="146" fill="#e2e8f0">• 切窗光标跳回开头 → <tspan fill="#38bdf8" font-weight="700">四路径守护 + 单测</tspan></text>
+
+      <rect y="160" width="304" height="27" rx="7" fill="#0b1222" stroke="#334155"/>
+      <text x="12" y="178" fill="#e2e8f0">• 换机开箱幽灵坑 → <tspan fill="#38bdf8" font-weight="700">动态探测 + 空机冷启测</tspan></text>
+    </g>
+  </g>
+
+  <!-- Arrow 2 -->
+  <g stroke="#34d399" stroke-width="2" fill="none" opacity="0.75">
+    <line x1="750" y1="191" x2="772" y2="191"/>
+    <polyline points="766,185 773,191 766,197"/>
+  </g>
+
+  <!-- Column 3: Open-Source Directions -->
+  <g transform="translate(780, 62)">
+    <rect width="308" height="258" rx="14" fill="url(#cBg)" stroke="#34d399" stroke-opacity="0.45" stroke-width="1.5"/>
+    <rect x="18" y="18" width="144" height="24" rx="12" fill="#34d399" fill-opacity="0.16"/>
+    <text x="30" y="34" fill="#6ee7b7" font-family="-apple-system, BlinkMacSystemFont, 'PingFang SC', sans-serif" font-size="12" font-weight="700">给开源二开者的 4 条路</text>
+
+    <g transform="translate(18, 56)" font-family="-apple-system, BlinkMacSystemFont, 'PingFang SC', sans-serif">
+      <rect width="272" height="40" rx="9" fill="#064e3b" fill-opacity="0.28" stroke="#10b981" stroke-opacity="0.4"/>
+      <text x="12" y="17" fill="#a7f3d0" font-size="12.5" font-weight="700">1. 接入自有模型 / 本地桥</text>
+      <text x="12" y="33" fill="#cbd5e1" font-size="11">可探测、可开关、未装自动隐藏</text>
+
+      <rect y="48" width="272" height="40" rx="9" fill="#064e3b" fill-opacity="0.28" stroke="#10b981" stroke-opacity="0.4"/>
+      <text x="12" y="65" fill="#a7f3d0" font-size="12.5" font-weight="700">2. 定制专属视觉主题</text>
+      <text x="12" y="81" fill="#cbd5e1" font-size="11">改 tokens.css + doctor 自动验收</text>
+
+      <rect y="96" width="272" height="40" rx="9" fill="#064e3b" fill-opacity="0.28" stroke="#10b981" stroke-opacity="0.4"/>
+      <text x="12" y="113" fill="#a7f3d0" font-size="12.5" font-weight="700">3. 联动你的个人知识库</text>
+      <text x="12" y="129" fill="#cbd5e1" font-size="11">把停车场收尾接到 Obsidian / Notion</text>
+
+      <rect y="144" width="272" height="40" rx="9" fill="#064e3b" fill-opacity="0.28" stroke="#10b981" stroke-opacity="0.4"/>
+      <text x="12" y="161" fill="#a7f3d0" font-size="12.5" font-weight="700">4. 新 MCP 工具接入瘦身护栏</text>
+      <text x="12" y="177" fill="#cbd5e1" font-size="11">复用 mcp-scratch.mjs 防止撑爆上下文</text>
+    </g>
+  </g>
+</svg>

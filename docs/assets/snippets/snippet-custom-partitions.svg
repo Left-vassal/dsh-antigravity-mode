@@ -1,0 +1,50 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 560 220" width="560" height="220" role="img" aria-label="侧边栏自定义分区与空白新对话自动回收">
+  <defs>
+    <style>
+      .bg { fill: #12151e; stroke: rgba(255,255,255,0.1); }
+      .panel { fill: #181c28; stroke: rgba(255,255,255,0.08); }
+      .row { fill: rgba(255,255,255,0.035); }
+      .row-active { fill: rgba(79,140,255,0.14); stroke: rgba(79,140,255,0.35); }
+      .t-head { fill: #9aa4bf; font: 600 11px -apple-system, BlinkMacSystemFont, "PingFang SC", sans-serif; }
+      .t-main { fill: #eef2ff; font: 500 12.5px -apple-system, BlinkMacSystemFont, "PingFang SC", sans-serif; }
+      .t-sub { fill: #8b95b0; font: 400 11px -apple-system, BlinkMacSystemFont, "PingFang SC", sans-serif; }
+    </style>
+  </defs>
+
+  <rect x="0.5" y="0.5" width="559" height="219" rx="14" class="bg"/>
+
+  <!-- Left: Custom Partitions Sidebar -->
+  <rect x="16" y="16" width="268" height="188" rx="11" class="panel"/>
+  <text x="30" y="38" class="t-head">自由自定义分区 · 拖拽归位</text>
+  <rect x="218" y="24" width="54" height="20" rx="10" fill="rgba(56,189,248,0.16)" stroke="rgba(56,189,248,0.4)"/>
+  <text x="245" y="38" text-anchor="middle" fill="#7dd3fc" font-family="-apple-system, BlinkMacSystemFont, 'PingFang SC', sans-serif" font-size="10.5" font-weight="600">+ 分区</text>
+
+  <rect x="26" y="52" width="248" height="28" rx="7" class="row-active"/>
+  <rect x="34" y="60" width="4" height="12" rx="2" fill="#38bdf8"/>
+  <text x="46" y="70" class="t-main">核心研发 · 4 条对话</text>
+
+  <rect x="26" y="86" width="248" height="28" rx="7" class="row"/>
+  <rect x="34" y="94" width="4" height="12" rx="2" fill="#34d399"/>
+  <text x="46" y="104" class="t-main">日常调研与灵感 · 6 条对话</text>
+
+  <rect x="26" y="120" width="248" height="28" rx="7" class="row"/>
+  <rect x="34" y="128" width="4" height="12" rx="2" fill="#a78bfa"/>
+  <text x="46" y="138" class="t-main">独立小工具 · 3 条对话</text>
+
+  <rect x="26" y="156" width="248" height="36" rx="8" fill="rgba(16,185,129,0.1)" stroke="rgba(16,185,129,0.35)" stroke-dasharray="4 3"/>
+  <text x="150" y="178" text-anchor="middle" fill="#6ee7b7" font-family="-apple-system, BlinkMacSystemFont, 'PingFang SC', sans-serif" font-size="11.5" font-weight="600">对话拖入任意分区 / 文件夹不重叠</text>
+
+  <!-- Right: Auto Clean Ephemeral Blank Chats -->
+  <rect x="300" y="16" width="244" height="188" rx="11" class="panel"/>
+  <text x="316" y="38" class="t-head">空白新对话自动回收</text>
+
+  <rect x="314" y="54" width="216" height="34" rx="8" fill="rgba(248,113,113,0.08)" stroke="rgba(248,113,113,0.3)"/>
+  <text x="326" y="75" fill="#fca5a5" font-family="-apple-system, BlinkMacSystemFont, 'PingFang SC', sans-serif" font-size="12" text-decoration="line-through">新对话（未发消息 · 无草稿）</text>
+
+  <rect x="314" y="96" width="216" height="34" rx="8" fill="rgba(248,113,113,0.08)" stroke="rgba(248,113,113,0.3)"/>
+  <text x="326" y="117" fill="#fca5a5" font-family="-apple-system, BlinkMacSystemFont, 'PingFang SC', sans-serif" font-size="12" text-decoration="line-through">新对话（误点切走 · 自动收走）</text>
+
+  <rect x="314" y="142" width="216" height="48" rx="9" fill="rgba(59,130,246,0.12)" stroke="rgba(59,130,246,0.35)"/>
+  <text x="326" y="162" fill="#93c5fd" font-family="-apple-system, BlinkMacSystemFont, 'PingFang SC', sans-serif" font-size="12" font-weight="700">切走即静默清理</text>
+  <text x="326" y="180" class="t-sub">留了草稿或已发消息绝不误删</text>
+</svg>

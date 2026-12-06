@@ -1,0 +1,49 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 560 220" width="560" height="220" role="img" aria-label="官方 Gemini 桌面端直连桥与超长工具输出自动落盘瘦身">
+  <defs>
+    <style>
+      .bg { fill: #12151e; stroke: rgba(255,255,255,0.1); }
+      .panel { fill: #181c28; stroke: rgba(255,255,255,0.08); }
+      .t-head { fill: #9aa4bf; font: 600 11px -apple-system, BlinkMacSystemFont, "PingFang SC", sans-serif; }
+      .t-main { fill: #eef2ff; font: 500 12.5px -apple-system, BlinkMacSystemFont, "PingFang SC", sans-serif; }
+      .t-sub { fill: #8b95b0; font: 400 11px -apple-system, BlinkMacSystemFont, "PingFang SC", sans-serif; }
+    </style>
+  </defs>
+
+  <rect x="0.5" y="0.5" width="559" height="219" rx="14" class="bg"/>
+
+  <!-- Left: Gemini Desktop Direct Bridge -->
+  <rect x="16" y="16" width="256" height="188" rx="11" class="panel"/>
+  <text x="30" y="38" class="t-head">官方 Gemini 桌面端直连（可选）</text>
+
+  <rect x="30" y="52" width="228" height="36" rx="9" fill="rgba(96,165,250,0.14)" stroke="rgba(96,165,250,0.4)"/>
+  <circle cx="48" cy="70" r="5" fill="#60a5fa"/>
+  <text x="62" y="74" class="t-main">直连开关 · 已开启</text>
+  <rect x="210" y="61" width="36" height="18" rx="9" fill="#2563eb"/>
+  <circle cx="236" cy="70" r="6.5" fill="#ffffff"/>
+
+  <text x="32" y="112" class="t-sub">5 小时额度剩余</text>
+  <text x="256" y="112" text-anchor="end" fill="#6ee7b7" font-family="ui-monospace, Menlo, monospace" font-size="11.5" font-weight="700">92%</text>
+  <rect x="30" y="119" width="228" height="8" rx="4" fill="#0b1222"/>
+  <rect x="30" y="119" width="208" height="8" rx="4" fill="#10b981"/>
+
+  <text x="32" y="148" class="t-sub">本周总额度剩余</text>
+  <text x="256" y="148" text-anchor="end" fill="#7dd3fc" font-family="ui-monospace, Menlo, monospace" font-size="11.5" font-weight="700">88%</text>
+  <rect x="30" y="155" width="228" height="8" rx="4" fill="#0b1222"/>
+  <rect x="30" y="155" width="198" height="8" rx="4" fill="#38bdf8"/>
+
+  <text x="30" y="188" class="t-sub">继承工作台规则 · 未安装自动隐藏</text>
+
+  <!-- Right: Oversized Output Scratch Offloading -->
+  <rect x="288" y="16" width="256" height="188" rx="11" class="panel"/>
+  <text x="302" y="38" class="t-head">超长工具输出自动落盘瘦身</text>
+
+  <rect x="302" y="54" width="228" height="36" rx="8" fill="rgba(245,158,11,0.12)" stroke="rgba(245,158,11,0.35)"/>
+  <text x="314" y="76" fill="#fcd34d" font-family="-apple-system, BlinkMacSystemFont, 'PingFang SC', sans-serif" font-size="12" font-weight="600">原始输出：48,000 字长日志</text>
+
+  <path d="M416 94 L416 112 M410 106 L416 113 L422 106" stroke="#38bdf8" stroke-width="2" fill="none" stroke-linecap="round" stroke-linejoin="round"/>
+
+  <rect x="302" y="118" width="228" height="72" rx="9" fill="rgba(16,185,129,0.12)" stroke="rgba(16,185,129,0.4)"/>
+  <text x="314" y="139" fill="#6ee7b7" font-family="-apple-system, BlinkMacSystemFont, 'PingFang SC', sans-serif" font-size="12" font-weight="700">自动存临时文件 + 首尾精简预览</text>
+  <text x="314" y="159" class="t-sub">只给模型看 1,200 字关键首尾</text>
+  <text x="314" y="177" class="t-sub">想细看再按行取 · 上下文不爆不贵</text>
+</svg>

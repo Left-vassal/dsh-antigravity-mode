@@ -49,10 +49,10 @@
     <polyline points="500,186 509,193 500,200"/>
   </g>
 
-  <!-- Right: Workbench v2.2.0 -->
+  <!-- Right: Workbench Smart Compaction -->
   <g transform="translate(516, 70)">
     <rect width="528" height="246" rx="14" fill="url(#sCard)" stroke="#34d399" stroke-opacity="0.55" stroke-width="1.5"/>
-    <text x="20" y="34" fill="#6ee7b7" font-family="-apple-system, BlinkMacSystemFont, 'PingFang SC', sans-serif" font-size="14" font-weight="700">v2.2.0 智能瘦身 + 秒开引擎（省下 96% 空间）</text>
+    <text x="20" y="34" fill="#6ee7b7" font-family="-apple-system, BlinkMacSystemFont, 'PingFang SC', sans-serif" font-size="14" font-weight="700">智能瘦身 + 秒开引擎（省下 96% 空间）</text>
 
     <rect x="20" y="54" width="380" height="26" rx="8" fill="#1e293b"/>
     <rect x="20" y="54" width="22" height="26" rx="8" fill="url(#barGreen)" class="shrink"/>

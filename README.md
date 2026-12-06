@@ -149,6 +149,20 @@ flowchart LR
       <sub>百轮长对话滑过左侧边缘即可预览每轮摘要并秒跳；修改历史提问时锁定原宽、右下锚定舒展，重发自动重灌上下文不失忆。</sub>
     </td>
   </tr>
+  <tr>
+    <td width="50%" valign="top">
+      <img src="./docs/assets/snippets/snippet-custom-partitions.svg" alt="侧边栏自定义分区与空白新对话自动回收" width="100%" />
+      <br /><br />
+      <b>侧边栏自定义分区 + 空白新对话自动回收</b><br />
+      <sub>支持自由新建分区并拖拽整理对话，入夹不重叠；点开后未发消息也没留草稿的空白对话切走即自动收走，侧边栏永远干净。</sub>
+    </td>
+    <td width="50%" valign="top">
+      <img src="./docs/assets/snippets/snippet-gemini-and-scratch.svg" alt="官方 Gemini 桌面端直连桥与超长工具输出自动落盘瘦身" width="100%" />
+      <br /><br />
+      <b>Gemini 桌面端直连（可选）+ 超长输出自动瘦身</b><br />
+      <sub>装有本地桥接即可直连官方 Gemini 桌面端并查看实时额度（未装自动隐藏）；超长工具输出自动落盘只留首尾预览，不再撑爆上下文。</sub>
+    </td>
+  </tr>
 </table>
 
 ---
@@ -165,11 +179,11 @@ flowchart LR
   <tr>
     <td width="50%" align="center" valign="top">
       <img src="./docs/assets/parking/parking-hero-diorama.png" alt="像素停车场 16-bit 全景：5 级车型、4 档热度、路灯道闸与知识回收厂" width="100%" />
-      <br /><sub><b>5 级车型一眼看体量 · 4 档热度红温冒烟报警 · 收起后 0% 耗电</b></sub>
+      <br /><sub><b>四方向 AI 像素车队 · 10 车位双出口 · 60 帧实景行车 · 收起后 0% 耗电</b></sub>
     </td>
     <td width="50%" align="center" valign="top">
       <img src="./docs/assets/parking/parking-release-vs-recycle.png" alt="左半边放行清场 vs 右半边液压重锤砸扁回收 6 颗知识晶体" width="100%" />
-      <br /><sub><b>左：无用对话点「放行」出闸清场 · 右：精华对话「液压回收」只留 5% 核心经验</b></sub>
+      <br /><sub><b>左：抬杆放行错峰驶离 · 右：原地液压砸扁 + 后台静默回收不弹窗打断</b></sub>
     </td>
   </tr>
 </table>
@@ -497,6 +511,10 @@ flowchart LR
 ## 五、开发试错与避坑记：我们踩过的坑与主动放弃的方案
 
 做工具最容易走弯路的地方，往往不是「写不出来」，而是做了不少看起来炫酷、天天用却添乱的设计。我们专门单开了一份 **[开发试错与避坑笔记（LESSONS_LEARNED.md）](./LESSONS_LEARNED.md)**，把开发时踩过的坑、修好的问题和亲手砍掉的功能原原本本摊出来，给拿到开源版本的你省时间、指方向：
+
+<p align="center">
+  <img src="./docs/assets/lessons-roadmap.svg" alt="开发试错与避坑全景图：主动砍掉的4件事、修好的6个深坑与给二开者的4条路" width="98%" />
+</p>
 
 <table>
   <tr>

@@ -33,12 +33,12 @@
   <!-- Box 2: Workbench Server -->
   <g transform="translate(352, 42)">
     <rect width="310" height="196" rx="14" fill="url(#boxBg)" stroke="#818cf8" stroke-opacity="0.55" stroke-width="1.5"/>
-    <text x="20" y="34" fill="#a5b4fc" font-family="-apple-system, BlinkMacSystemFont, sans-serif" font-size="12" font-weight="700" letter-spacing="0.6">CORE · 零依赖本地服务</text>
+    <text x="20" y="34" fill="#a5b4fc" font-family="-apple-system, BlinkMacSystemFont, sans-serif" font-size="12" font-weight="700" letter-spacing="0.6">CORE · 零依赖本地服务 (v3.1.0)</text>
     <text x="20" y="64" fill="#f8fafc" font-family="-apple-system, BlinkMacSystemFont, 'PingFang SC', sans-serif" font-size="18" font-weight="700">server.mjs (纯 Node 内置)</text>
-    <text x="20" y="92" fill="#cbd5e1" font-family="-apple-system, BlinkMacSystemFont, 'PingFang SC', sans-serif" font-size="13">• SQLite + FTS5 本地对话库（隐私不出本机）</text>
-    <text x="20" y="116" fill="#cbd5e1" font-family="-apple-system, BlinkMacSystemFont, 'PingFang SC', sans-serif" font-size="13">• 项目分区 / 拖拽 / 产物面板 / 中文动态标题</text>
-    <text x="20" y="140" fill="#cbd5e1" font-family="-apple-system, BlinkMacSystemFont, 'PingFang SC', sans-serif" font-size="13">• 原生蜂群看板实时解析 + SSE 广播</text>
-    <text x="20" y="164" fill="#cbd5e1" font-family="-apple-system, BlinkMacSystemFont, 'PingFang SC', sans-serif" font-size="13">• 异常中心 + AI 交接日志 (doctor.mjs)</text>
+    <text x="20" y="92" fill="#cbd5e1" font-family="-apple-system, BlinkMacSystemFont, 'PingFang SC', sans-serif" font-size="12.5">• SQLite + FTS5 + zstd 瘦身 96%（数据不出本机）</text>
+    <text x="20" y="116" fill="#cbd5e1" font-family="-apple-system, BlinkMacSystemFont, 'PingFang SC', sans-serif" font-size="12.5">• 自定义分区 / 像素停车场 / 归档密钥保险箱</text>
+    <text x="20" y="140" fill="#cbd5e1" font-family="-apple-system, BlinkMacSystemFont, 'PingFang SC', sans-serif" font-size="12.5">• 原生蜂群看板 + 超长工具输出自动落盘瘦身</text>
+    <text x="20" y="164" fill="#cbd5e1" font-family="-apple-system, BlinkMacSystemFont, 'PingFang SC', sans-serif" font-size="12.5">• 12 项自动体检 + 跨机动态探测 (doctor.mjs)</text>
   </g>
 
   <!-- Arrow 2A (top) & 2B (bottom) -->
@@ -60,8 +60,8 @@
   <!-- Box 3B: Speech Engine -->
   <g transform="translate(752, 148)">
     <rect width="292" height="90" rx="14" fill="url(#boxBg)" stroke="#34d399" stroke-opacity="0.45" stroke-width="1.5"/>
-    <text x="18" y="28" fill="#6ee7b7" font-family="-apple-system, BlinkMacSystemFont, sans-serif" font-size="11.5" font-weight="700" letter-spacing="0.6">OPTIONAL · 按需离线语音</text>
-    <text x="18" y="54" fill="#f8fafc" font-family="-apple-system, BlinkMacSystemFont, 'PingFang SC', sans-serif" font-size="16" font-weight="700">SenseVoice INT8 + Silero VAD</text>
-    <text x="18" y="76" fill="#94a3b8" font-family="-apple-system, BlinkMacSystemFont, 'PingFang SC', sans-serif" font-size="12.5">独立 Python 进程 · 闲置 5 分钟自动释放</text>
+    <text x="18" y="28" fill="#6ee7b7" font-family="-apple-system, BlinkMacSystemFont, sans-serif" font-size="11.5" font-weight="700" letter-spacing="0.6">OPTIONAL · 按需可选扩展（未装自动隐藏）</text>
+    <text x="18" y="54" fill="#f8fafc" font-family="-apple-system, BlinkMacSystemFont, 'PingFang SC', sans-serif" font-size="15.5" font-weight="700">离线语音 + Gemini 桌面端直连桥</text>
+    <text x="18" y="76" fill="#94a3b8" font-family="-apple-system, BlinkMacSystemFont, 'PingFang SC', sans-serif" font-size="12">SenseVoice 双语续录 · 直连额度监控与规则继承</text>
   </g>
 </svg>
